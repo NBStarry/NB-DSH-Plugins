@@ -50,7 +50,7 @@ export const TOOLS = [
           type: 'object', description: 'Optional return address of your current Antigravity conversation. Omit if its exact ID is unknown; never guess a recent conversation.',
           required: ['conversationId'], additionalProperties: false,
           properties: {
-            conversationId: { type: 'string', minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]*(?![\\s\\S])' },
+            conversationId: { type: 'string', minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]*$' },
             title: { type: 'string', maxLength: 120, description: 'Display label of the originating conversation.' },
             surface: { type: 'string', enum: RELAY_SURFACES, description: 'Originating Antigravity surface.' },
           },

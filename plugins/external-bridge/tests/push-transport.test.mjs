@@ -55,6 +55,7 @@ test('MCP 0.3 offers an optional exact return address and preserves legacy calls
   assert.equal(r.additionalProperties, false); assert.deepEqual(r.required, ['conversationId']);
   assert.deepEqual(r.properties.surface.enum, ['app', 'cli', 'ide']); assert.equal(r.properties.title.maxLength, 120);
   assert.equal(r.properties.conversationId.maxLength, 128);
+  assert.equal(r.properties.conversationId.pattern, '^[A-Za-z0-9][A-Za-z0-9._:-]*$');
   for (const [id, valid] of [['a._:-Z99', true], ['a\n', false], [' abc', false], ['-x', false]]) assert.equal(new RegExp(r.properties.conversationId.pattern).test(id), valid);
   const calls = [], mcp = createMcpHandler({ rpc: (method, params) => { calls.push([method, params]); return { accepted: true }; } });
   const init = await mcp({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }); assert.equal(init.result.serverInfo.version, '0.3.0');
