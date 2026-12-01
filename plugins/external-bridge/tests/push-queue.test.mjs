@@ -25,7 +25,7 @@ function fixture(t) {
   function open(overrides = {}) {
     const q = createPushQueue({ directory, route: () => ({ ...binding, mode: PULL }),
       prepare: content, deliver: async () => OK, globalIntervalMs: 0, sessionIntervalMs: 0,
-      backoffMs: 30, leaseMs: 2000, pullMs: 120, ...overrides });
+      backoffMs: 30, leaseMs: 2000, pullMs: 2000, ...overrides });
     openQueues.add(q);
     return q;
   }
@@ -49,9 +49,10 @@ async function until(check, label) {
     await delay(5);
   }
 }
-const pull = q => bounded(q.pull(signal()), 'pull');
+// Negative probes need only a short observation window; lease claims must also allow cursor fsync.
+const probeEmpty = q => bounded(q.pull(AbortSignal.timeout(120)), 'empty probe');
 async function lease(q) {
-  const reply = await pull(q);
+  const reply = await bounded(q.pull(signal()), 'lease', 4000);
   assert.deepEqual(Object.keys(reply), ['leaseId']);
   assert.equal(typeof reply.leaseId, 'string');
   assert.ok(reply.leaseId.length > 0);
@@ -64,6 +65,19 @@ async function take(q, event) {
   assert.equal(ongoing.aborted, false);
   assert.deepEqual(q.ack({ leaseId, code: OK }), { accepted: true });
 }
+
+test('empty pull reaches the queue timeout without cancellation', async t => {
+  const q = fixture(t).open({ pullMs: 120, maxPulls: 1 });
+  const waiting = bounded(q.pull(signal()), 'empty queue timeout');
+  await assert.rejects(q.pull(signal()), { code: 'RATE_LIMITED' });
+  assert.deepEqual(await waiting, { leaseId: null });
+});
+
+test('positive lease stays pending beyond the short empty-probe window', async t => {
+  const q = fixture(t).open();
+  const [, accepted] = await Promise.all([take(q, turn(1)), delay(200).then(() => q.enqueue(turn(1)))]);
+  assert.equal(accepted, true);
+});
 
 test('baseline and consumed turn/pending IDs survive close; cursor and status contain metadata only', async t => {
   const { open, close, directory } = fixture(t);
@@ -98,7 +112,7 @@ test('baseline and consumed turn/pending IDs survive close; cursor and status co
   }
   const next = open();
   for (const event of [turn(6), ...events]) assert.equal(next.enqueue(event), false);
-  assert.deepEqual(await pull(next), { leaseId: null });
+  assert.deepEqual(await probeEmpty(next), { leaseId: null });
   assert.equal(next.enqueue(turn(8)), true);
   await take(next, turn(8));
 });
@@ -113,7 +127,7 @@ test('close flushes the latest baseline and queued IDs without waiting for a wor
   const next = open();
   assert.equal(next.enqueue(turn(42, 'other-session')), false);
   assert.equal(next.enqueue(request), false);
-  assert.deepEqual(await pull(next), { leaseId: null });
+  assert.deepEqual(await probeEmpty(next), { leaseId: null });
 });
 
 for (const change of ['revoke', 'agentapiPath', 'conversationId', 'mode', 'cancel']) {
@@ -135,7 +149,7 @@ for (const change of ['revoke', 'agentapiPath', 'conversationId', 'mode', 'cance
     await until(() => watched.signal.aborted, 'abort stale watch');
     assert.deepEqual(q.ack({ leaseId: id, code: OK }), { accepted: false });
     await take(q, another);
-    assert.deepEqual(await pull(q), { leaseId: null });
+    assert.deepEqual(await probeEmpty(q), { leaseId: null });
     assert.equal(q.status().queueLength, 0);
   });
 }
@@ -204,7 +218,7 @@ test('expiry closes a watched lease; late watch and ack cannot revive it', async
   await until(() => watched.signal.aborted, 'expire lease');
   await assert.rejects(() => q.watch(id, signal()), { code: 'INVALID_LEASE' });
   assert.deepEqual(q.ack({ leaseId: id, code: OK }), { accepted: false });
-  assert.deepEqual(await pull(q), { leaseId: null });
+  assert.deepEqual(await probeEmpty(q), { leaseId: null });
   assert.equal(q.enqueue(event), false);
 });
 
@@ -217,7 +231,7 @@ for (const [gate, session] of [['globalIntervalMs', 'session-b'], ['sessionInter
     await take(q, turn(1));
     assert.equal(q.enqueue(next), true);
     clock += 199;
-    assert.deepEqual(await pull(q), { leaseId: null });
+    assert.deepEqual(await probeEmpty(q), { leaseId: null });
     clock += 1;
     await take(q, next);
   });
@@ -239,7 +253,7 @@ for (const code of ['DELIVERY_UNKNOWN', 'CLI_FAILED']) {
     assert.equal(q.enqueue(second), true);
     clock += 2000;
     await take(q, second);
-    assert.deepEqual(await pull(q), { leaseId: null });
+    assert.deepEqual(await probeEmpty(q), { leaseId: null });
     await close(q);
     const restarted = open();
     assert.equal(restarted.enqueue(first), false);
@@ -259,12 +273,12 @@ for (const code of ['SPAWN_BUSY', 'CONNECT_UNAVAILABLE']) test(`${code} backs of
     if (backoff !== null) {
       assert.equal(q.status().backoffUntil, clock + backoff);
       clock += backoff - 1;
-      assert.deepEqual(await pull(q), { leaseId: null });
+      assert.deepEqual(await probeEmpty(q), { leaseId: null });
       clock++;
     }
   }
   clock += 1000;
-  assert.deepEqual(await pull(q), { leaseId: null });
+  assert.deepEqual(await probeEmpty(q), { leaseId: null });
   assert.equal(q.enqueue(event), false);
 });
 
@@ -283,7 +297,7 @@ test('queue overflow does not bypass a closed route or leave replayable work aft
   assert.equal(q.status().queueLength, 2);
   allowed = false;
   q.reconcile();
-  assert.deepEqual(await pull(q), { leaseId: null });
+  assert.deepEqual(await probeEmpty(q), { leaseId: null });
   assert.deepEqual(prepared, []);
   assert.equal(q.status().queueLength, 0);
   await close(q);
@@ -332,12 +346,12 @@ test('watch disconnect makes the outcome unknown and drops the lease without red
   assert.ok(w.signal.aborted);
   assert.equal(q.status().lastErrorCode, 'DELIVERY_UNKNOWN');
   assert.deepEqual(q.ack({ leaseId, code: OK }), { accepted: false });
-  assert.deepEqual(await pull(q), { leaseId: null });
+  assert.deepEqual(await probeEmpty(q), { leaseId: null });
   assert.equal(q.enqueue(turn(1)), false);
 });
 
 test('before-watch lease timeout retries under one budget; watched expiry never does', async t => {
-  const q = fixture(t).open({ leaseMs: 45, backoffMs: 5, pullMs: 100 });
+  const q = fixture(t).open({ leaseMs: 45, backoffMs: 5 });
   const ids = new Set();
   q.enqueue(turn(1));
   for (let attempt = 1; attempt <= 3; attempt++) {
@@ -349,7 +363,7 @@ test('before-watch lease timeout retries under one budget; watched expiry never 
     await assert.rejects(q.watch(id, signal()), { code: 'INVALID_LEASE' });
   }
   assert.equal(q.status().queueLength, 0);
-  assert.deepEqual(await pull(q), { leaseId: null });
+  assert.deepEqual(await probeEmpty(q), { leaseId: null });
 });
 
 test('read-only owner cursor remains readable without replay', async t => {

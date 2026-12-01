@@ -116,7 +116,7 @@ export function apply(ctx, config = {}) {
       if (typeof ctx.sessionQuery?.readTitle === 'function') {
         try {
           const res = await ctx.sessionQuery.readTitle(sessionId, signal);
-          if (typeof res?.title === 'string' && res.title.trim()) title = res.title.trim().slice(0, 200);
+          if (typeof res?.title === 'string') title = res.title.trim();
         } catch { /* ignore */ }
       }
       sessions.push({

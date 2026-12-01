@@ -368,7 +368,7 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     if (typeof ctx.sessionQuery?.readTitle !== 'function') return null;
     try {
       const res = await ctx.sessionQuery.readTitle(sessionId, signal);
-      return typeof res?.title === 'string' && res.title.trim() ? res.title.trim().slice(0, 200) : null;
+      return typeof res?.title === 'string' ? res.title.trim() || null : null;
     } catch {
       return null;
     }
@@ -412,7 +412,7 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
       const latestSeq = events && events.length > 0 ? (events[events.length - 1]?.seq ?? -1) : null;
       sessions.push({
         sessionId,
-        title,
+        title: title?.slice(0, 200) ?? null,
         cwd: header?.cwd ?? null,
         status: sessionStatusOf(sessionId, liveAgent),
         live: Boolean(liveAgent),

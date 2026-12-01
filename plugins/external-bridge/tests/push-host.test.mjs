@@ -65,6 +65,9 @@ function pending(f, type, text) {
 test('private sidecar: authorized turn → explicit override → ACK; no replay, ambient chat or content in audit/cursors', async t => {
   const f = await setup(t, 'sidecar');
   await post(f, '/sessions/push', { sessionId: id, mode: 'inherit', conversationId: 'AGY-Override' });
+  const titlePrefix = 'Release notes: '.repeat(7);
+  const titleJwt = `eyJ${'abc'.repeat(80)}.fixture.signature`;
+  f.ctx.sessionQuery.readTitle = async () => ({ title: titlePrefix + titleJwt });
   let listReads = 0, resolutions = 0;
   f.ctx.sessionQuery.listSessions = async () => { listReads++; return []; };
   f.ctx.sessionController.resolveAgent = async () => { resolutions++; throw new Error('no waking or creating'); };
@@ -77,9 +80,13 @@ test('private sidecar: authorized turn → explicit override → ACK; no replay,
     const args = calls[0].args; assert.equal(args.length, 5); assert.equal(args[0], 'send-message');
     assert.match(args[1], /^--title=/); assert.deepEqual(args.slice(2, 4), ['--', 'AGY-Override']);
     assert.match(args[4], /VISIBLE_result/); assert.doesNotMatch(args[4], /PRIVATE_USER_INPUT|PRIVATE_THOUGHT/);
+    const redactedTitle = titlePrefix + '[redacted]…[truncated]';
+    assert.equal(args[1], '--title=DSH · turn/end · ' + redactedTitle);
+    assert.equal(JSON.parse(args[4].split('\n').at(-1)).title, redactedTitle);
     assert.equal(resolutions, 0); assert.equal(listReads, 0);
     assert.equal(TOOLS.length, 7); assert.ok(!TOOLS.some(t => /create|push/i.test(t.name)));
     const s = await status(f);
+    assert.equal(s.authorizedSessions.find(row => row.sessionId === id).title, redactedTitle);
     assert.doesNotMatch(JSON.stringify([s.pushStatus, s.audit, s.sidecarConfigSnippet]), /VISIBLE_result|PRIVATE_USER_INPUT|PRIVATE_THOUGHT/);
     const cursors = await readFile(join(f.root, 'storage', 'push-cursors.json'), 'utf8');
     assert.doesNotMatch(cursors, /VISIBLE_result|AGY-Override|PRIVATE_USER_INPUT|PRIVATE_THOUGHT/);
