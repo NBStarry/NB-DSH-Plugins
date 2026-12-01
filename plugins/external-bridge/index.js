@@ -54,7 +54,10 @@ export function apply(ctx, config = {}) {
   const socketPath = typeof config.socketPath === 'string' && config.socketPath ? config.socketPath : resolveSocketPath(home);
 
   const store = createBridgeStore({ directory, logger: ctx.logger });
-  const core = createBridgeCore(ctx, store, { onPending: e => push.pending(e), onSettled: e => push.settled(e) });
+  const core = createBridgeCore(ctx, store, {
+    onPending: e => push.pending(e), onSettled: e => push.settled(e),
+    pushSummary: () => push.summary(), describePush: id => push.describe(id),
+  });
   const push = createReversePush(ctx, store, core);
 
   let server = null;
@@ -123,6 +126,7 @@ export function apply(ctx, config = {}) {
         sessionId,
         title: safeText(title, 200) || null,
         push: auth.push,
+        ...push.describe(sessionId),
         live: Boolean(live),
         status: live ? (live.status === 'running' ? 'running' : 'idle') : 'persisted',
         authorizedAt: auth.authorizedAt,
@@ -193,7 +197,7 @@ export function apply(ctx, config = {}) {
         allowApproval: auth?.allowApproval ?? true,
         authorizedAt: auth?.authorizedAt ?? null,
         sessionPush: auth?.push ?? null,
-        pushEnabled: eligible && push.configured(sessionId),
+        ...(eligible ? push.describe(sessionId) : { pushEnabled: false, recentPeers: [] }),
       });
     } catch (error) {
       return jsonResponse(500, { ok: false, error: String(error?.message ?? error) });
@@ -223,7 +227,10 @@ export function apply(ctx, config = {}) {
     try {
       await push.change(() => store.getPushConfig().mode === 'sidecar', async () => {
         await store.rotateToken();
-        if (server) await store.writeEndpoint({ socketPath: server.socketPath });
+        if (server) {
+          await server.disconnect();
+          await store.writeEndpoint({ socketPath: server.socketPath });
+        }
       });
       return jsonResponse(200, await buildUiStatus(request.signal));
     } catch (error) {
@@ -283,14 +290,15 @@ export function apply(ctx, config = {}) {
         const auth = store.getAuthorization(sessionId);
         if (!auth) return jsonResponse(403, { ok: false, error: 'Explicit session authorization required' });
         sessionPush(patch, auth.push); // Reject bad input before touching queued notifications.
-        await push.change(e => e.sessionId === sessionId, () => store.setSessionPush(sessionId, patch));
+        await push.change(e => e.sessionId === sessionId && (Object.hasOwn(patch, 'mode') || !e.peer),
+          () => store.setSessionPush(sessionId, patch));
       } else {
         pushConfig(body, store.getPushConfig());
         // A prior edit may still be waiting for disk. Gate the fields actually requested,
         // not a diff against a snapshot which that edit is about to replace.
         const affects = e => ['enabled', 'mode', 'agentapiPath'].some(k => Object.hasOwn(body, k)) ||
           Object.hasOwn(body.events ?? {}, e.type) ||
-          (Object.hasOwn(body, 'defaultConversationId') && !store.getAuthorization(e.sessionId)?.push.conversationId);
+          (Object.hasOwn(body, 'defaultConversationId') && !e.peer && !store.getAuthorization(e.sessionId)?.push.conversationId);
         await push.change(affects, () => store.setPushConfig(body), true);
       }
       return jsonResponse(200, await buildUiStatus(request.signal));
@@ -331,6 +339,7 @@ export function apply(ctx, config = {}) {
     try { core.onSessionEvent(session, event); push.onEvent(session, event); } catch { /* never disrupt session stream */ }
   });
   ctx.on('agent/created', ({ agent }) => { push.baseline(agent.id, agent.session); });
+  ctx.on('agent/disposed', ({ agent }) => { push.detached(agent); });
   ctx.on('domain/changed', change => {
     if (change.domain === 'workspace' && change.table === '' && change.operation === 'put') push.archived(change.value?.archivedSessionIds);
   });

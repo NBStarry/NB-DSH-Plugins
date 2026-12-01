@@ -19,6 +19,9 @@ export function classifyPushError(errorOrCode) {
   return typeof code === 'string' && Object.hasOwn(PUSH_ERRORS, code) ? code : 'DELIVERY_UNKNOWN';
 }
 
+export const RELAY_SURFACES = Object.freeze(['app', 'cli', 'ide']);
+export const isRelaySurface = value => RELAY_SURFACES.includes(value);
+
 export function validConversationId(s) {
   return typeof s === 'string' && s.length >= 1 && s.length <= 128
     && /^[A-Za-z0-9]/.test(s) && !/[^A-Za-z0-9._:-]/.test(s);

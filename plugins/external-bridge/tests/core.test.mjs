@@ -96,7 +96,7 @@ test('enforces explicit authorization, hides unauthorized sessions, blocks subag
 
     await h.store.setEnabled(true);
     // Neither session authorized yet -> empty list and FORBIDDEN on send.
-    assert.deepEqual(await h.core.listAuthorizedSessions(), { sessions: [] });
+    assert.deepEqual(await h.core.listAuthorizedSessions(), { sessions: [], push: { enabled: false, mode: 'direct', relays: [] } });
     await assert.rejects(() => h.core.sendMessage({ sessionId: 's-1', text: 'hi' }), (err) => err.code === 'FORBIDDEN');
 
     // Subagent and archived sessions cannot pass eligibility inspection.
@@ -167,6 +167,36 @@ test('send defaults to steer, supports followup and idempotency, wakes cold auth
   } finally {
     h.cleanup();
   }
+});
+
+test('replyTo is optional, validates only an existing address, and scopes idempotency by DSH and AGY IDs', async () => {
+  const h = makeHarness();
+  try {
+    await h.store.setEnabled(true);
+    const s = h.makeAgent('s-1'); h.liveAgents.set(s.id, s);
+    await h.store.setSessionAuthorization(s.id, { authorized: true });
+    const base = { sessionId: s.id, text: 'original task', requestId: 'same-key' };
+    for (const replyTo of [null, [], {}, { conversationId: 'x\n' }, { conversationId: '-x' }, { conversationId: 'z'.repeat(129) },
+      { conversationId: 'x', title: 12 }, { conversationId: 'x', title: 'z'.repeat(121) },
+      { conversationId: 'x', surface: 'desktop' }, { conversationId: 'x', agentapiPath: '/not-allowed' }]) {
+      await assert.rejects(() => h.core.sendMessage({ ...base, replyTo }), { code: 'INVALID_REQUEST' });
+    }
+    assert.equal(s.steered.length, 0);
+    const a = { ...base, replyTo: { conversationId: 'caller:A', title: 'Lab\u0000control\u202e', surface: 'ide' } };
+    const pair = await Promise.all([h.core.sendMessage(a), h.core.sendMessage(a)]);
+    assert.equal(pair.filter(result => result.deduplicated).length, 1);
+    assert.equal(pair[0].messageId, pair[1].messageId);
+    assert.equal(s.steered.length, 1);
+    assert.deepEqual(s.steered[0].source, { kind: MESSAGE_SOURCE_KIND, mode: 'steer', requestId: 'same-key',
+      senderConversationId: 'caller:A', senderTitle: 'Lab control', senderSurface: 'ide' });
+    assert.match(s.steered[0].content[0].text, /^\[From Antigravity: caller:A\]\n\noriginal task$/);
+    const b = await h.core.sendMessage({ ...base, replyTo: { conversationId: 'caller:B' }, mode: 'followup' });
+    const legacy = await h.core.sendMessage(base);
+    assert.equal(new Set([pair[0].messageId, b.messageId, legacy.messageId]).size, 3);
+    assert.equal(s.followups[0].source.senderConversationId, 'caller:B');
+    assert.equal(s.steered[1].source.senderConversationId, undefined);
+    assert.equal(s.steered[1].content[0].text, base.text);
+  } finally { h.cleanup(); }
 });
 
 test('approval waterfall races Desktop UI and MCP, aborts UI when MCP decides, and works when UI is unavailable', async () => {

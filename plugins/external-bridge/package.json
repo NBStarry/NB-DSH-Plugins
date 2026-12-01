@@ -1,9 +1,9 @@
 {
   "name": "@local/dsh-external-bridge",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
-  "description": "Private local MCP bridge for explicitly authorized DSH sessions, with opt-in reverse notifications to existing Antigravity conversations.",
+  "description": "Private local MCP bridge for authorized DSH sessions, with opt-in replies to originating Antigravity conversations.",
   "engines": {
     "node": ">=20.0.0",
     "dsh": "^0.2.2-alpha.2"

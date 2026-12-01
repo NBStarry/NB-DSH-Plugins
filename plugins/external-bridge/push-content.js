@@ -58,6 +58,10 @@ export function safeText(value, limit) {
   return value.length > limit || clean.length > limit ? clean.slice(0, limit) + '…[truncated]' : clean.trim();
 }
 
+export function peerTitle(value) {
+  return safeText(value, 120).replace(/[\p{Cc}\p{Cf}\u2028\u2029]+/gu, ' ').trim().slice(0, 120) || undefined;
+}
+
 export function assistantText(blocks) {
   const max = ASSISTANT_LIMIT + LOOKAHEAD + 1; // One extra character tells safeText whether its sample was cut.
   let text = '';
@@ -86,6 +90,8 @@ export function formatPush(event, rawTitle) {
   const eventName = LABELS[event.type];
   const title = safeText(rawTitle, 128).replace(/\s+/gu, ' ') || '(untitled)';
   const data = { sessionId: event.sessionId, title, event: eventName };
+  const requestKey = event.requestId?.trim();
+  if (requestKey && safeText(requestKey, 128) === requestKey) data.requestId = event.requestId;
   let hint = '';
   if (event.type === 'turnEnd') Object.assign(data, { turn: event.turn, seq: event.seq, reason: event.reason,
     ...(event.error ? { error: event.error } : {}), assistant: event.assistant || '' });

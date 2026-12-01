@@ -9,9 +9,9 @@ import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { setTimeout as pause } from 'node:timers/promises';
 import { deliverAgentapi, validAgentapiPath, validConversationId, PUSH_ERRORS, classifyPushError } from '../push-transport.js';
-import { sidecarTarget, processOne } from '../push-sidecar.mjs';
+import { sidecarTarget, processOne, relayOptions } from '../push-sidecar.mjs';
 import { startSocketServer } from '../socket-server.js';
-import { TOOLS } from '../mcp-server.mjs';
+import { TOOLS, callBridgeRpc, createMcpHandler } from '../mcp-server.mjs';
 
 async function fixture(t) {
   const dir = await mkdtemp(join(tmpdir(), 'dsh-push-'));
@@ -31,6 +31,52 @@ async function host(t, f, dispatchRpc) {
   t.after(server.stop);
   return { server, endpoint, target: sidecarTarget(endpoint) };
 }
+
+test('relay resolves exact surface and executable priorities without reading AGY executable hints', () => {
+  const env = { ANTIGRAVITY_APP_DATA_DIR: '/local/antigravity-cli',
+    get ANTIGRAVITY_AGENTAPI_EXE() { assert.fail('not an executable source'); } };
+  assert.deepEqual(relayOptions([], env), { surface: 'cli', agentapiPath: '/local/antigravity-cli/bin/agentapi' });
+  env.DSH_BRIDGE_AGENTAPI_PATH = '/custom/bin/agentapi'; env.DSH_BRIDGE_SURFACE = 'ide';
+  assert.deepEqual(relayOptions([], env), { surface: 'ide', agentapiPath: '/custom/bin/agentapi' });
+  for (const argv of [['--surface=app'], ['--surface', 'app']]) assert.equal(relayOptions(argv, env).surface, 'app');
+  for (const [dir, expected] of [['/x/antigravity-ide/', 'ide'], ['/x/antigravity-cli', 'cli'], ['/antigravity-cli/unknown', 'app'], ['/x/ANTIGRAVITY-CLI', 'app']]) {
+    assert.equal(relayOptions([], { ANTIGRAVITY_APP_DATA_DIR: dir }).surface, expected);
+  }
+  assert.deepEqual(relayOptions([], { ANTIGRAVITY_APP_DATA_DIR: 'relative' }), { surface: 'app', agentapiPath: undefined });
+  assert.equal(relayOptions().surface, 'app');
+  for (const argv of [['--surface=CLI'], ['--surface', 'auto'], ['--surface'], ['--surface=']]) assert.throws(() => relayOptions(argv, env));
+  assert.throws(() => relayOptions([], { DSH_BRIDGE_SURFACE: 'unknown' }));
+});
+
+test('MCP 0.3 offers an optional exact return address and preserves legacy calls', async () => {
+  const tool = TOOLS.find(t => t.name === 'dsh_send'), schema = tool.inputSchema;
+  assert.deepEqual(schema.required, ['sessionId', 'text']); assert.match(tool.description, /not completed/);
+  const r = schema.properties.replyTo;
+  assert.equal(r.additionalProperties, false); assert.deepEqual(r.required, ['conversationId']);
+  assert.deepEqual(r.properties.surface.enum, ['app', 'cli', 'ide']); assert.equal(r.properties.title.maxLength, 120);
+  assert.equal(r.properties.conversationId.maxLength, 128);
+  for (const [id, valid] of [['a._:-Z99', true], ['a\n', false], [' abc', false], ['-x', false]]) assert.equal(new RegExp(r.properties.conversationId.pattern).test(id), valid);
+  const calls = [], mcp = createMcpHandler({ rpc: (method, params) => { calls.push([method, params]); return { accepted: true }; } });
+  const init = await mcp({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }); assert.equal(init.result.serverInfo.version, '0.3.0');
+  const base = { sessionId: 'dsh-target', text: 'test task' };
+  for (const args of [base, { ...base, replyTo: { conversationId: 'origin-7', title: 'Caller', surface: 'ide' } }]) {
+    await mcp({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'dsh_send', arguments: args } });
+    assert.deepEqual(calls.at(-1), ['send_message', { mode: 'steer', ...args }]);
+  }
+});
+
+test('invalidation aborts long pull but leaves the private listener open', async t => {
+  const f = await fixture(t), entered = Promise.withResolvers(); let observed = false;
+  const { target, server } = await host(t, f, (method, params, signal) => {
+    if (method !== 'push_pull') return { ready: true };
+    entered.resolve(); return new Promise(resolve => signal.addEventListener('abort', () => {
+      observed = true; resolve({ leaseId: null });
+    }, { once: true }));
+  });
+  const rejected = assert.rejects(callBridgeRpc('push_pull', {}, { target })); await entered.promise;
+  await server.disconnect(); await rejected; assert.equal(observed, true);
+  assert.deepEqual(await callBridgeRpc('probe', {}, { target }), { ready: true });
+});
 
 test('validates literal IDs and explicit executable paths', () => {
   for (const id of ['a', 'a._:-Z09', 'y'.repeat(128)]) assert.equal(validConversationId(id), true);
@@ -87,15 +133,22 @@ test('private socket sidecar watches before starting and acks once; bearer is re
   await f.stub(`require('fs').writeFileSync(${JSON.stringify(f.record)}, JSON.stringify(process.argv.slice(2)))`);
   const { target, endpoint } = await host(t, f, (method, params, disconnect) => {
     steps.push([method, params]);
-    if (method === 'push_pull') return { leaseId: 'lease-1' };
-    if (method === 'push_watch') return { job: f.job, signal: lease.signal };
-    assert.equal(method, 'push_ack'); assert.deepEqual(params, { leaseId: 'lease-1', code: 'OK' });
+    const workerId = steps[0][1].workerId;
+    assert.match(workerId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    if (method === 'push_pull') {
+      assert.deepEqual(params, { workerId, surface: 'ide' }); return { leaseId: 'lease-1' };
+    }
+    if (method === 'push_watch') {
+      assert.deepEqual(params, { workerId, leaseId: 'lease-1' });
+      return { job: { ...f.job, agentapiPath: '/synthetic-missing' }, signal: lease.signal };
+    }
+    assert.equal(method, 'push_ack'); assert.deepEqual(params, { workerId, leaseId: 'lease-1', code: 'OK' });
     lease.abort(); return { accepted: true };
   });
   const signal = new AbortController().signal;
   await assert.rejects(() => processOne({ ...target, token: 'bad' }, signal), /UNAUTHORIZED/);
   assert.deepEqual(steps, []);
-  assert.equal(await processOne(target, signal), true);
+  assert.equal(await processOne(target, signal, { surface: 'ide', agentapiPath: f.job.agentapiPath }), true);
   assert.deepEqual(steps.map(([m]) => m), ['push_pull', 'push_watch', 'push_ack']);
   assert.deepEqual(JSON.parse(await readFile(f.record)), ['send-message', `--title=${f.job.title}`, '--', f.job.conversationId, f.job.body]);
   assert.equal(TOOLS.length, 7); assert.equal(TOOLS.some(t => /push/.test(t.name)), false);

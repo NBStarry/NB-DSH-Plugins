@@ -1,10 +1,11 @@
 import http from 'node:http';
+import { randomUUID } from 'node:crypto';
 import { constants, closeSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs';
-import { dirname, isAbsolute, join } from 'node:path';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as pause } from 'node:timers/promises';
 import { callBridgeRpc } from './mcp-server.mjs';
-import { classifyPushError, deliverAgentapi } from './push-transport.js';
+import { classifyPushError, deliverAgentapi, isRelaySurface } from './push-transport.js';
 
 const unavailable = () => new Error('Private bridge endpoint unavailable.');
 function privateOwner(stat) {
@@ -39,7 +40,7 @@ export function sidecarTarget(endpointPath) {
 }
 
 // A watch grants exactly one start. Its socket must stay open until ack or cancellation.
-function watchLease(target, leaseId, lifecycle) {
+function watchLease(target, leaseId, workerId, lifecycle) {
   const live = new AbortController();
   const signal = AbortSignal.any([live.signal, lifecycle]);
   let req;
@@ -66,42 +67,59 @@ function watchLease(target, leaseId, lifecycle) {
       });
     });
     req.on('error', lost); req.once('close', lost); req.once('timeout', lost);
-    req.end(JSON.stringify({ method: 'push_watch', params: { leaseId } }));
+    req.end(JSON.stringify({ method: 'push_watch', params: { leaseId, workerId } }));
   });
   return { firstFrame, signal, close: () => { live.abort(); req.destroy(); } };
 }
 
-export async function processOne(target, signal) {
+const workerId = randomUUID();
+
+export function relayOptions(argv = [], env = {}) {
+  let surface;
+  if (argv.length === 2 && argv[0] === '--surface') surface = argv[1];
+  else if (argv.length === 1 && argv[0].startsWith('--surface=')) surface = argv[0].slice(10);
+  else if (argv.length) throw new Error('Invalid --surface option.');
+  const dataDir = env.ANTIGRAVITY_APP_DATA_DIR;
+  const name = dataDir && basename(dataDir);
+  surface ??= env.DSH_BRIDGE_SURFACE ?? (name === 'antigravity-cli' ? 'cli' : name === 'antigravity-ide' ? 'ide' : 'app');
+  if (!isRelaySurface(surface)) throw new Error('Invalid --surface option.');
+  const agentapiPath = env.DSH_BRIDGE_AGENTAPI_PATH ??
+    (dataDir && isAbsolute(dataDir) ? join(dataDir, 'bin', 'agentapi') : undefined);
+  return { surface, agentapiPath };
+}
+
+export async function processOne(target, signal, { surface = 'app', agentapiPath } = {}) {
   const rpc = (method, params) => callBridgeRpc(method, params, { target, signal, timeoutMs: 30_000 });
-  const { leaseId } = await rpc('push_pull', {});
+  const { leaseId } = await rpc('push_pull', { surface, workerId });
   if (leaseId === null) return false;
   if (typeof leaseId !== 'string' || !leaseId || leaseId.length > 256) throw unavailable();
-  const watch = watchLease(target, leaseId, signal);
+  const watch = watchLease(target, leaseId, workerId, signal);
   try {
     const job = await watch.firstFrame;
     if (watch.signal.aborted) return false;
     let code = 'OK';
-    try { await deliverAgentapi(job, watch.signal); }
+    try { await deliverAgentapi({ ...job, agentapiPath: agentapiPath ?? job.agentapiPath }, watch.signal); }
     catch (error) { code = classifyPushError(error); }
     if (watch.signal.aborted) return false;
-    const receipt = await rpc('push_ack', { leaseId, code });
+    const receipt = await rpc('push_ack', { leaseId, code, workerId });
     return receipt?.accepted === true;
   } finally { watch.close(); }
 }
 
 async function main() {
+  const options = relayOptions(process.argv.slice(2), process.env);
   const endpoint = process.env.DSH_BRIDGE_ENDPOINT;
   if (!endpoint || !isAbsolute(endpoint)) throw unavailable();
   const lifecycle = new AbortController();
   const stop = () => lifecycle.abort();
   process.once('SIGINT', stop); process.once('SIGTERM', stop); process.once('SIGHUP', stop); process.once('exit', stop);
   while (!lifecycle.signal.aborted) {
-    try { if (await processOne(sidecarTarget(endpoint), lifecycle.signal)) continue; }
+    try { if (await processOne(sidecarTarget(endpoint), lifecycle.signal, options)) continue; }
     catch { /* Reopen the endpoint after restart/rotation; never replay a leased job. */ }
     await pause(1000, undefined, { signal: lifecycle.signal }).catch(() => {});
   }
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
-  main().catch(() => { process.stderr.write('Private DSH bridge endpoint required.\n'); process.exitCode = 1; });
+  main().catch(() => { process.stderr.write('Invalid sidecar configuration: check DSH_BRIDGE_ENDPOINT and surface.\n'); process.exitCode = 1; });
 }

@@ -43,7 +43,8 @@ test('end-to-end Host UI routes -> Unix socket auth -> MCP stdio handler (steer,
 
     // 5. Before explicit authorization, session-alpha is hidden and rejected.
     const beforeAuth = await mcp({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'dsh_list_authorized_sessions', arguments: {} } });
-    assert.deepEqual(JSON.parse(beforeAuth.result.content[0].text), { sessions: [] });
+    assert.deepEqual(JSON.parse(beforeAuth.result.content[0].text), { sessions: [], push: { enabled: false, mode: 'direct',
+      relays: ['app', 'cli', 'ide'].map(surface => ({ surface, count: 0 })) } });
 
     const deniedSend = await mcp({
       jsonrpc: '2.0', id: 4, method: 'tools/call',

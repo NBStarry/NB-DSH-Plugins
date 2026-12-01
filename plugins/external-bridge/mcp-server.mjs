@@ -21,13 +21,15 @@ import { join, resolve } from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
-const SERVER_INFO = { name: 'dsh-external-bridge', version: '0.2.0' };
+import { RELAY_SURFACES } from './push-transport.js';
+
+const SERVER_INFO = { name: 'dsh-external-bridge', version: '0.3.0' };
 const SUPPORTED_PROTOCOL_VERSIONS = ['2025-03-26', '2024-11-05'];
 
 export const TOOLS = [
   {
     name: 'dsh_list_authorized_sessions',
-    description: 'List ONLY the DSH desktop sessions that the user has explicitly authorized for external control, along with their status, title, cwd, and any pending tool approvals or interactive questions. Unauthorized sessions are never returned. Never creates sessions.',
+    description: 'List ONLY the DSH desktop sessions that the user has explicitly authorized for external control, along with their status, pending approvals or questions, whether reverse push is permitted, and recent Antigravity peers. Includes online relay counts by surface. Unauthorized sessions are never returned.',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -36,14 +38,23 @@ export const TOOLS = [
   },
   {
     name: 'dsh_send',
-    description: 'Send an instruction to an explicitly authorized existing DSH session. Defaults to mode="steer" (injects on next step if busy, wakes if idle). Optional mode="followup" queues for next turn. Optional waitMs waits immediately for turn end or a pending approval/question. Cannot create new sessions.',
+    description: 'Send an instruction to an explicitly authorized existing DSH session. Acceptance means queued or steered, not completed.',
     inputSchema: {
       type: 'object',
       properties: {
         sessionId: { type: 'string', description: 'Exact authorized DSH session ID from dsh_list_authorized_sessions.' },
         text: { type: 'string', description: 'Instruction text to send to the session.' },
-        mode: { type: 'string', enum: ['steer', 'followup'], description: 'Delivery mode; defaults to "steer".' },
+        mode: { type: 'string', enum: ['steer', 'followup'], description: 'steer (default) injects at the next step or wakes an idle session; followup queues for the next turn.' },
         requestId: { type: 'string', description: 'Optional idempotency key to prevent duplicate sends on retry.' },
+        replyTo: {
+          type: 'object', description: 'Optional return address of your current Antigravity conversation. Omit if its exact ID is unknown; never guess a recent conversation.',
+          required: ['conversationId'], additionalProperties: false,
+          properties: {
+            conversationId: { type: 'string', minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]*(?![\\s\\S])' },
+            title: { type: 'string', maxLength: 120, description: 'Display label of the originating conversation.' },
+            surface: { type: 'string', enum: RELAY_SURFACES, description: 'Originating Antigravity surface.' },
+          },
+        },
         waitMs: { type: 'integer', minimum: 0, maximum: 300000, description: 'Optional milliseconds to wait after sending for turn end or pending approval/question.' },
       },
       required: ['sessionId', 'text'],

@@ -15,9 +15,12 @@
  *      `allowApproval` is enabled, racing cleanly with the Desktop UI.
  */
 import { randomUUID } from 'node:crypto';
-import { pendingEvent, safeText } from './push-content.js';
+import { peerTitle, pendingEvent, safeText } from './push-content.js';
+import { isRelaySurface, validConversationId } from './push-transport.js';
 
 export const MESSAGE_SOURCE_KIND = 'plugin:@local/dsh-external-bridge';
+const peerEnvelope = id => '[From Antigravity: ' + id + ']\n\n';
+export const validRequestId = id => typeof id === 'string' && id.length > 0 && id.length <= 128 && !/[\u0000-\u001f\u007f]/u.test(id);
 const MAX_MESSAGE_LENGTH = 32_000;
 const RATE_LIMIT = 20;
 const RATE_WINDOW_MS = 60_000;
@@ -47,6 +50,18 @@ export function isOrdinaryLiveAgent(agent, id) {
   const runtimeDepth = agent.options?.subagentDepth;
   if (runtimeDepth !== undefined && (!Number.isSafeInteger(runtimeDepth) || runtimeDepth !== 0)) return false;
   return true;
+}
+
+function replyAddress(value) {
+  if (value === undefined) return null;
+  if (!value || typeof value !== 'object' || Array.isArray(value) || !validConversationId(value.conversationId) ||
+      Object.keys(value).some(key => !['conversationId', 'title', 'surface'].includes(key)) ||
+      (value.title !== undefined && (typeof value.title !== 'string' || value.title.length > 120)) ||
+      (value.surface !== undefined && !isRelaySurface(value.surface))) {
+    throw bridgeError('INVALID_REQUEST', 'replyTo must name an existing Antigravity conversation, with an optional title (max 120 chars) and surface app, cli or ide');
+  }
+  const title = peerTitle(value.title);
+  return { conversationId: value.conversationId, title, surface: value.surface };
 }
 
 function truncateText(text, limit) {
@@ -196,7 +211,7 @@ function defaultValidateQuestionAnswers(questions, answers) {
   return normalized;
 }
 
-export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSettled } = {}) {
+export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSettled, pushSummary, describePush } = {}) {
   const rateLog = new Map();
   const seenRequests = new Map();
   const pendingApprovals = new Map(); // approvalId -> entry
@@ -242,22 +257,20 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     rateLog.set(sessionId, times);
   }
 
-  function checkIdempotency(sessionId, requestId) {
+  function checkIdempotency(key, requestId) {
     if (requestId === undefined) return null;
-    if (typeof requestId !== 'string' || !requestId || requestId.length > 128 || /[\u0000-\u001f\u007f]/u.test(requestId)) {
+    if (!validRequestId(requestId)) {
       throw bridgeError('INVALID_REQUEST', 'requestId must be a non-empty string (max 128 chars)', 400);
     }
     const t = now();
     for (const [k, entry] of seenRequests) {
       if (t - entry.at > REQUEST_ID_TTL_MS) seenRequests.delete(k);
     }
-    const key = `${sessionId}:${requestId}`;
     return seenRequests.get(key)?.result ?? null;
   }
 
-  function rememberIdempotency(sessionId, requestId, result) {
+  function rememberIdempotency(key, requestId, result) {
     if (!requestId) return;
-    const key = `${sessionId}:${requestId}`;
     seenRequests.set(key, { at: now(), result });
     while (seenRequests.size > MAX_REQUEST_IDS) {
       seenRequests.delete(seenRequests.keys().next().value);
@@ -384,7 +397,8 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
   async function listAuthorizedSessions(signal) {
     assertEnabled();
     const ids = store.authorizedSessionIds();
-    if (ids.length === 0) return { sessions: [] };
+    const push = () => pushSummary?.() ?? { enabled: store.getPushConfig().enabled, mode: store.getPushConfig().mode, relays: [] };
+    if (ids.length === 0) return { sessions: [], push: push() };
     const records = await ctx.sessionQuery.listSessions(signal);
     const byId = new Map();
     for (const record of records) {
@@ -424,7 +438,8 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
       });
     }
     assertEnabled();
-    return { sessions: sessions.filter(row => store.isAuthorized(row.sessionId) && !isArchived(row.sessionId)) };
+    return { sessions: sessions.filter(row => store.isAuthorized(row.sessionId) && !isArchived(row.sessionId))
+      .map(row => ({ ...row, ...(describePush?.(row.sessionId) ?? { pushEnabled: false, recentPeers: [] }) })), push: push() };
   }
 
   async function resolveAuthorizedAgent(sessionId, signal) {
@@ -456,7 +471,7 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     return target;
   }
 
-  async function sendMessage({ sessionId, text, mode = 'steer', requestId, signal } = {}) {
+  async function sendMessage({ sessionId, text, mode = 'steer', requestId, replyTo, signal } = {}) {
     assertAuthorized(sessionId);
     if (typeof text !== 'string' || !text.trim() || text.length > MAX_MESSAGE_LENGTH) {
       throw bridgeError('INVALID_REQUEST', `text must be non-empty and at most ${MAX_MESSAGE_LENGTH} characters`, 400);
@@ -464,16 +479,21 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     if (mode !== 'steer' && mode !== 'followup') {
       throw bridgeError('INVALID_REQUEST', 'mode must be "steer" or "followup"', 400);
     }
-    const duplicate = checkIdempotency(sessionId, requestId);
+    const peer = replyAddress(replyTo);
+    const key = JSON.stringify([sessionId, peer?.conversationId ?? null, requestId]);
+    const duplicate = checkIdempotency(key, requestId);
     if (duplicate) return { ...duplicate, deduplicated: true };
 
     const target = await resolveAuthorizedAgent(sessionId, signal);
+    signal?.throwIfAborted();
+    assertAuthorized(sessionId);
+    const concurrent = checkIdempotency(key, requestId);
+    if (concurrent) return { ...concurrent, deduplicated: true };
     if (typeof target.steer !== 'function' || typeof target.followup !== 'function') {
       throw bridgeError('UNAVAILABLE', 'Target agent does not expose steer/followup', 502);
     }
 
-    const eventsBefore = typeof target.session?.snapshotEvents === 'function' ? target.session.snapshotEvents() : [];
-    const beforeSeq = eventsBefore.length > 0 ? (eventsBefore[eventsBefore.length - 1]?.seq ?? -1) : -1;
+    const beforeSeq = Number.isSafeInteger(target.session.seq) ? target.session.seq - 1 : target.session.snapshotEvents?.().at(-1)?.seq ?? -1;
 
     chargeRate(sessionId);
     const message = createUserMessage({
@@ -481,8 +501,10 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
         kind: MESSAGE_SOURCE_KIND,
         mode,
         ...(requestId ? { requestId } : {}),
+        ...(peer ? { senderConversationId: peer.conversationId,
+          ...(peer.title ? { senderTitle: peer.title } : {}), ...(peer.surface ? { senderSurface: peer.surface } : {}) } : {}),
       },
-      content: [{ type: 'text', text }],
+      content: [{ type: 'text', text: peer ? peerEnvelope(peer.conversationId) + text : text }],
     });
     const wasRunning = target.status === 'running';
     if (mode === 'steer') target.steer(message);
@@ -499,7 +521,7 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
       pendingApprovals: publicApprovalsFor(sessionId),
       pendingQuestions: publicQuestionsFor(sessionId),
     };
-    rememberIdempotency(sessionId, requestId, result);
+    rememberIdempotency(key, requestId, result);
     store.recordAudit({ action: `mcp.send.${mode}`, sessionId, ok: true, detail: `chars=${text.length}` });
     return result;
   }

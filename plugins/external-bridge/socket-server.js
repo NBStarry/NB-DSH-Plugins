@@ -181,6 +181,11 @@ export async function startSocketServer({ socketPath, verifyToken, dispatchRpc, 
     throw error;
   }
 
+  // Invalidate in-flight pulls/watches on token rotation, without closing the listener.
+  const disconnect = () => Promise.all([...sockets].map(socket => new Promise(resolve => {
+    socket.once('close', resolve);
+    socket.destroy();
+  })));
   let stopping = null;
   const stop = () => {
     if (stopping) return stopping;
@@ -194,5 +199,5 @@ export async function startSocketServer({ socketPath, verifyToken, dispatchRpc, 
     return stopping;
   };
 
-  return Object.freeze({ socketPath, stop });
+  return Object.freeze({ socketPath, stop, disconnect });
 }

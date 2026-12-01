@@ -16,7 +16,7 @@ const status = { ok: true, enabled: false, tokenConfigured: true, tokenPrefix: '
 // Exercise registered component callbacks in isolation, without a browser or a live bridge.
 function fixture(lang = 'en') {
   const slots = {}, calls = [], copies = [];
-  let mod, dictionaries, tick, state, index, effect, nextResponse;
+  let mod, eventDef, dictionaries, tick, state, index, effect, nextResponse;
   const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) });
   const react = { createElement: h, Fragment: Symbol(),
     useState(value) {
@@ -43,7 +43,7 @@ function fixture(lang = 'en') {
     if (name === 'react-dom') return { createPortal: (x) => x };
     assert.fail(`Unexpected import: ${name}`);
   }).apply({
-    effect: (f) => f(), uiConversation: { events: { register() {} } },
+    effect: (f) => f(), uiConversation: { events: { register(def) { eventDef = def; } } },
     slots: { inject: (_, f) => f(), register: (opts, component) => { slots[opts.name] = component; } },
     locale: { register: (_, d) => { dictionaries = d; }, bind: () => (key) => {
       assert.ok(dictionaries[lang][key], `Missing ${lang} translation for ${key}`);
@@ -54,7 +54,7 @@ function fixture(lang = 'en') {
   const panelElement = slots['settings.section']();
   const panelCells = [];
   return { render, panel: () => render(panelElement, panelCells), mount: () => effect(), tick: () => tick(),
-    respond: (v) => { nextResponse = v; }, calls, copies, dictionaries };
+    respond: (v) => { nextResponse = v; }, calls, copies, dictionaries, eventDef, slots };
 }
 
 function* tree(n) {
@@ -69,7 +69,55 @@ const words = (root) => [...tree(root)].filter((x) => typeof x === 'string').joi
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 const submit = (form) => form.props.onSubmit({ preventDefault() {} });
 
+const pluginKind = 'plugin:@local/dsh-external-bridge';
+const sender = { kind: pluginKind, senderConversationId: 'AGY:42', senderTitle: 'Review', senderSurface: 'cli', mode: 'followup' };
+const prefix = '[From Antigravity: AGY:42]\n\n';
+test('native user bubble strips only the exact first text envelope with matching persisted source', () => {
+  const { eventDef } = fixture();
+  const text = Object.freeze({ type: 'text', text: prefix + '  message\n', other: 42 });
+  const image = { type: 'image' }, later = { type: 'text', text: prefix + 'later' };
+  const content = Object.freeze([image, text, later]);
+  const event = (source, blocks) => ({ type: 'user/message', surfaceOp: 'append', data: { source, content: blocks, id: 7 } });
+  const project = (source, blocks) => eventDef.start({}, { event: event(source, blocks) });
+  assert.ok(eventDef.match(event(sender, content)).exclusive);
+  const state = project(sender, content);
+  assert.equal(state.kind, 'user'); assert.equal(state.source, sender);
+  assert.equal(state.content[0], image); assert.equal(state.content[2], later);
+  assert.equal(state.content[1].text, '  message\n'); assert.equal(state.content[1].other, 42);
+  assert.equal(text.text, prefix + '  message\n');
+  assert.equal(eventDef.match(event({ kind: 'user' }, content)), null);
+  for (const source of [undefined, {kind: pluginKind}, {...sender, senderConversationId:'other'}, {...sender, kind:'user'}]) {
+    assert.equal(project(source, content).content, content);
+  }
+  for (const body of [' ' + prefix, prefix.replace('\n\n','\n'), prefix.replace('AGY:42','Review')]) {
+    const blocks = [{ type: 'text', text: body }, later];
+    assert.equal(project(sender, blocks).content, blocks);
+  }
+});
+
 for (const lang of ['en', 'zh']) {
+  test(`sender badge, recent peers and relay connectivity (${lang})`, async () => {
+    const f = fixture(lang), d = f.dictionaries[lang];
+    const badge = (matched) => f.slots['conversation.chat.user.before']({ matched });
+    assert.equal(words(badge(sender)), [d.agyBadge, 'Review', d.surface_cli, 'followup'].join(' · '));
+    assert.equal(badge(sender).props.title, sender.senderConversationId);
+    assert.ok(words(badge({ ...sender, senderTitle: undefined })).includes(sender.senderConversationId));
+    assert.equal(words(badge({ kind: pluginKind, mode: 'steer' })), d.badgePrefix + ' · steer');
+    const peers = [{ conversationId: 'AGY:2', title: 'Newest', surface: 'ide', lastAt: 1900000000000, token: 'HIDDEN' }, {conversationId: 'AGY:1'}];
+    f.respond({ ...status, authorizedSessions: [{...authorized, recentPeers: peers}] });
+    f.panel(); f.mount(); await settle();
+    const panel = f.panel();
+    assert.ok(words(panel).includes('replyTo'));
+    const summary = f.render(node(panel, n => n.props.peers === peers), []);
+    assert.deepEqual([...tree(summary)].filter(n => n?.type === 'li').map(words), ['Newest · AGY:2 · ' + d.surface_ide + ' · ' + new Date(peers[0].lastAt).toLocaleString(), 'AGY:1']);
+    const statusView = () => words(f.render(node(f.panel(), n => n.type.name === 'PushStatus'), []));
+    assert.ok(statusView().includes(d.noRelays));
+    f.respond({ ...status, pushStatus: {...status.pushStatus, pausedChannels: ['ide'], relays: [{surface:'app',count:2}, {surface:'cli',count:1}, {surface:'HIDDEN',count:99}]} });
+    f.tick(); await settle();
+    assert.ok(statusView().includes(d.surface_app + ': 2 · ' + d.surface_cli + ': 1'));
+    assert.ok(statusView().includes(d.surface_ide));
+    assert.ok(!statusView().includes('HIDDEN'));
+  });
   test(`ModuleLoader: bilingual push status, redaction and standalone sidecar snippet (${lang})`, async () => {
     const f = fixture(lang);
     f.panel(); const unmount = f.mount(); await settle();

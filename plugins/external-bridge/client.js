@@ -13,6 +13,14 @@ window.__ModuleLoader__.load({
         nav: '外部会话控制桥',
         headerDesc: '允许本机受控 MCP 客户端指挥你显式授权的 DSH 会话（默认 steer、可中止失控回合、可代审审批），绝不允许新建会话。',
         badgePrefix: '来自外部 MCP',
+        agyBadge: '来自 Antigravity',
+        recentPeers: '最近联系的 AGY 会话',
+        noPeers: '暂无联系记录',
+        onlineRelays: '在线中继',
+        noRelays: '暂无在线中继',
+        surface_app: '应用',
+        surface_cli: '命令行',
+        surface_ide: 'IDE',
         triggerOff: '外部控制',
         triggerOn: '外部已授权',
         panelTitle: '当前会话的外部控制授权',
@@ -44,18 +52,18 @@ window.__ModuleLoader__.load({
         appliedMode: '已保存的传输方式',
         onValue: '已开启',
         offValue: '已关闭',
-        pausedLabel: '队列是否暂停',
+        pausedLabel: '暂停的投递渠道',
         yesValue: '是',
         noValue: '否',
         CONNECT_UNAVAILABLE: 'agentapi 未能建立连接，消息尚未投递。',
         LEASE_UNUSED: 'sidecar 未打开投递通道，租约已过期。消息尚未投递。',
-        pushHint: '启用后，已授权的 DSH 会话会向已有的 AGY 会话发送所选回合结果或待处理请求。默认目标可留空；此时仅向逐会话指定的目标推送。',
+        pushHint: '启用后可将所选通知发回派单的 AGY 会话。replyTo 指定原会话；使用原路回推无需填写全局或逐会话的静态目标。',
         pushMode: '传输方式',
         direct: '直连（direct）',
         sidecar: '伴随进程（sidecar）',
         transportHint: '直连需要 DSH 继承 AGY 环境。独立启动的桌面端请选择 sidecar，并在目标 AGY 环境中启动它。',
         agentapiPath: 'agentapi 可执行文件路径（以 / 或 ~/ 开头）',
-        defaultConversationId: '默认 AGY 会话 ID（可选）',
+        defaultConversationId: '默认静态 AGY 目标 ID（可选）',
         eventsLabel: '推送事件',
         turnEnd: '回合结束',
         approvalRequest: '审批请求',
@@ -63,14 +71,14 @@ window.__ModuleLoader__.load({
         sessionPush: '本会话推送',
         inherit: '使用全局设置',
         off: '关闭本会话推送',
-        conversationId: '目标 AGY 会话 ID（留空使用默认值）',
+        conversationId: '本会话的静态 AGY 目标 ID（可选）',
         idFormat: '最多 128 个字符，以英文字母或数字开头，其余可用英文字母、数字、点、下划线、冒号或连字符。',
         pushSave: '保存推送设置',
         pushDiscard: '放弃草稿',
         pushSaved: '推送设置已保存。',
         pushFailed: '推送设置未保存。请检查配置和会话授权后重试。',
-        pushReady: '反向推送：已就绪',
-        pushNotReady: '反向推送：未就绪。请检查桥接和推送开关、会话设置及目标。',
+        pushReady: '此会话允许原路回推。能否投递取决于对应的 AGY 连接。',
+        pushNotReady: '此会话不允许原路回推。请检查桥接、推送和会话开关。',
         sidecarTitle: 'AGY sidecar 配置（sidecar.json）',
         sidecarHint: '将片段保存到 ~/.gemini/config/sidecars/dsh-external-bridge-push/sidecar.json，然后在 AGY 的 Automations → Sidecars 中手动启用。无需复制任何密钥。',
         copyFailed: '未能复制。请手动复制下方片段。',
@@ -130,6 +138,14 @@ window.__ModuleLoader__.load({
         nav: 'External session bridge',
         headerDesc: 'Allow a local MCP client to steer, cancel, inspect, and approve explicitly authorized DSH sessions. Never creates new sessions.',
         badgePrefix: 'From external MCP',
+        agyBadge: 'From Antigravity',
+        recentPeers: 'Recent AGY conversations',
+        noPeers: 'No recent contacts',
+        onlineRelays: 'Online relays',
+        noRelays: 'No relays online',
+        surface_app: 'App',
+        surface_cli: 'CLI',
+        surface_ide: 'IDE',
         triggerOff: 'External',
         triggerOn: 'External ON',
         panelTitle: 'External control for this session',
@@ -161,18 +177,18 @@ window.__ModuleLoader__.load({
         appliedMode: 'Applied transport',
         onValue: 'On',
         offValue: 'Off',
-        pausedLabel: 'Queue paused',
+        pausedLabel: 'Paused delivery channels',
         yesValue: 'Yes',
         noValue: 'No',
         CONNECT_UNAVAILABLE: 'agentapi could not connect. The message was not delivered.',
         LEASE_UNUSED: 'The lease expired before the sidecar opened the delivery channel. The message was not delivered.',
-        pushHint: 'When enabled, authorized DSH sessions send selected turn results or pending requests to existing AGY conversations. Leave the default destination blank to deliver only to destinations set per session.',
+        pushHint: 'Send selected notifications back to the originating AGY conversation identified by replyTo. Neither a global nor a per-session static destination is required for replies.',
         pushMode: 'Transport',
         direct: 'Direct',
         sidecar: 'Sidecar',
         transportHint: 'Direct requires DSH to inherit the AGY environment. For a standalone desktop, choose sidecar and start it in the target AGY environment.',
         agentapiPath: 'agentapi executable path (starting with / or ~/)',
-        defaultConversationId: 'Default AGY conversation ID (optional)',
+        defaultConversationId: 'Default static AGY destination ID (optional)',
         eventsLabel: 'Events to send',
         turnEnd: 'Turn ended',
         approvalRequest: 'Approval request',
@@ -180,14 +196,14 @@ window.__ModuleLoader__.load({
         sessionPush: 'Push for this session',
         inherit: 'Use global settings',
         off: 'Off for this session',
-        conversationId: 'Destination AGY conversation ID (blank uses default)',
+        conversationId: 'Static AGY destination ID for this session (optional)',
         idFormat: 'Up to 128 characters. Start with an ASCII letter or number; dots, underscores, colons and hyphens are also allowed after it.',
         pushSave: 'Save push settings',
         pushDiscard: 'Discard changes',
         pushSaved: 'Push settings saved.',
         pushFailed: 'Push settings were not saved. Check the configuration and session authorization, then retry.',
-        pushReady: 'Reverse push: ready',
-        pushNotReady: 'Reverse push: not ready. Check the bridge, push switch, session settings and destination.',
+        pushReady: 'Replies to the originating AGY conversation are permitted. Delivery depends on a matching AGY connection.',
+        pushNotReady: 'Replies are disabled for this session. Check the bridge, push and session switches.',
         sidecarTitle: 'AGY sidecar config (sidecar.json)',
         sidecarHint: 'Save this snippet to ~/.gemini/config/sidecars/dsh-external-bridge-push/sidecar.json, then enable it manually under AGY Automations → Sidecars. No secrets are needed in the file.',
         copyFailed: 'Copy failed. Select and copy the snippet below.',
@@ -293,6 +309,37 @@ window.__ModuleLoader__.load({
       return data;
     }
 
+    function senderId(source) {
+      const id = source?.senderConversationId;
+      return source?.kind === SOURCE && typeof id === 'string' && id.length > 0 && id.length <= 128
+        && /^[a-z0-9]/i.test(id) && !/[^a-z0-9._:-]/i.test(id) ? id : null;
+    }
+
+    function displayedContent({ source, content }) {
+      const id = senderId(source);
+      if (!id || !Array.isArray(content)) return content;
+      const i = content.findIndex(block => block?.type === 'text');
+      const text = content[i]?.text;
+      const prefix = `[From Antigravity: ${id}]\n\n`;
+      if (typeof text !== 'string' || !text.startsWith(prefix)) return content;
+      const displayed = content.slice();
+      displayed[i] = { ...content[i], text: text.slice(prefix.length) };
+      return displayed;
+    }
+
+    function surfaceName(surface, t) {
+      return ['app', 'cli', 'ide'].includes(surface) ? t(`surface_${surface}`) : '';
+    }
+
+    function RecentPeers({ peers, t }) {
+      if (!peers) return null;
+      return h('details', { style: { fontSize: 12, overflowWrap: 'anywhere' } },
+        h('summary', null, `${t('recentPeers')} (${peers.length})`),
+        peers.length === 0 ? h('p', null, t('noPeers')) : h('ul', null, peers.slice(0, 5).map(p =>
+          h('li', { key: p.conversationId }, [p.title, p.conversationId, surfaceName(p.surface, t),
+            Number.isFinite(p.lastAt) && new Date(p.lastAt).toLocaleString()].filter(Boolean).join(' · ')))));
+    }
+
     const chatEventDefinition = {
       kind: 'external-bridge-input',
       target: 'chat',
@@ -308,7 +355,7 @@ window.__ModuleLoader__.load({
           messageId: event.data.id,
           seq: event.seq,
           time: event.time,
-          content: event.data.content,
+          content: displayedContent(event.data),
           source: event.data.source,
         };
       },
@@ -461,6 +508,7 @@ window.__ModuleLoader__.load({
               left: position.left,
               top: position.top,
               width: position.width,
+              maxHeight: `calc(100vh - ${position.top + 8}px)`, overflowY: 'auto',
               boxSizing: 'border-box',
               padding: 14,
               borderRadius: 12,
@@ -483,6 +531,7 @@ window.__ModuleLoader__.load({
             h('div', { style: { fontSize: 12, color: authorized ? 'var(--dsw-alias-state-success-primary)' : 'var(--dsw-alias-label-secondary)' } },
               t(authorized ? 'authorizedStatus' : 'unauthorizedStatus')),
             authorized && info.sessionPush && h('div', { style: { fontSize: 12 } }, t(info.pushEnabled ? 'pushReady' : 'pushNotReady')),
+            authorized && h(RecentPeers, { peers: info.recentPeers, t }),
             authorized && h('label', { style: { display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: 'pointer' } },
               h('input', {
                 type: 'checkbox',
@@ -592,11 +641,14 @@ window.__ModuleLoader__.load({
 
     function PushStatus({ t, status, push }) {
       const time = (at) => Number.isFinite(at) ? new Date(at).toLocaleString() : '—';
+      const relays = (status.relays ?? []).filter(r => r.count > 0 && surfaceName(r.surface, t));
+      const paused = (status.pausedChannels ?? []).map(c => c === 'direct' ? t('direct') : surfaceName(c, t)).filter(Boolean);
       return h('section', { className: 'eb-card' },
         h('h3', { className: 'eb-title' }, t('pushStatus')),
         h('dl', { className: 'eb-stats' }, [
           ['appliedEnabled', t(push.enabled ? 'onValue' : 'offValue')], ['appliedMode', t(push.mode)],
-          ['pausedLabel', t(status.paused ? 'yesValue' : 'noValue')], ['queueLength', status.queueLength], ['backoffUntil', time(status.backoffUntil)],
+          ['onlineRelays', relays.length ? relays.map(r => surfaceName(r.surface, t) + ': ' + r.count).join(' · ') : t('noRelays')],
+          ['pausedLabel', paused.join(' · ') || t(status.paused ? 'yesValue' : 'noValue')], ['queueLength', status.queueLength], ['backoffUntil', time(status.backoffUntil)],
           ['lastSuccessAt', time(status.lastSuccessAt)], ['lastError', status.lastErrorCode && Object.hasOwn(dictionaries.en, status.lastErrorCode)
             ? t(status.lastErrorCode) : status.lastError || '—'],
         ].map(([key, value]) => h('div', { key }, h('dt', { className: 'eb-muted' }, t(key)), h('dd', null, value)))),
@@ -762,6 +814,7 @@ window.__ModuleLoader__.load({
                         disabled: busy,
                         onClick: () => post('/sessions/authorize', { sessionId: item.sessionId, authorized: false }),
                       }, t('revokeOne')))),
+                  h(RecentPeers, { t, peers: item.recentPeers }),
                   item.push && h(PushForm, { t, settings: item.push, sessionId: item.sessionId, busy, post }))))),
 
           h('section', { className: 'eb-card' },
@@ -796,8 +849,12 @@ window.__ModuleLoader__.load({
         function ExternalMessageBadge({ matched }) {
           React.useSyncExternalStore((fn) => ctx.locale.subscribe(fn), () => ctx.locale.getSnapshot());
           const mode = matched?.mode === 'followup' ? 'followup' : 'steer';
+          const id = senderId(matched);
+          const label = id ? [t('agyBadge'), matched.senderTitle || id, surfaceName(matched.senderSurface, t), mode].filter(Boolean).join(' · ')
+            : t('badgePrefix') + ' · ' + mode;
           return h('div', {
             'data-external-bridge-source': mode,
+            title: id || undefined,
             style: {
               fontSize: '12px',
               lineHeight: '18px',
@@ -805,7 +862,7 @@ window.__ModuleLoader__.load({
               marginBottom: '4px',
               fontWeight: 500,
             },
-          }, `${t('badgePrefix')} · ${mode}`);
+          }, label);
         }
 
         ctx.slots.inject('conversation.chat.user.before', () => ctx.slots.register({

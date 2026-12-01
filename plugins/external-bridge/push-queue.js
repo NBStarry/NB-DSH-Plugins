@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { ensurePrivateDir, writeAtomicPrivate } from './store.js';
-import { classifyPushError, PUSH_ERRORS } from './push-transport.js';
+import { classifyPushError, PUSH_ERRORS, validConversationId, RELAY_SURFACES, isRelaySurface } from './push-transport.js';
 
 const MAX_SESSIONS = 1024, MAX_PENDING = 512;
 const ERRORS = { ...PUSH_ERRORS, LEASE_UNUSED: 'Lease expired before the worker opened its watch.', CURSOR_UNAVAILABLE: 'Push cursor unavailable', CURSOR_FULL: 'Push cursor capacity reached', QUEUE_FULL: 'Push queue is full' };
@@ -14,7 +15,7 @@ const validType = t => t === 'turnEnd' || t === 'approvalRequest' || t === 'ques
 
 // Only positive evidence of a missing file starts an empty cursor. A corrupt or
 // unexpectedly large cursor must never make an old notification deliverable.
-function loadCursors(path, turns, pending) {
+function loadCursors(path, floors, turns, pending) {
   let fd;
   try {
     const dir = lstatSync(dirname(path));
@@ -23,18 +24,26 @@ function loadCursors(path, turns, pending) {
     const stat = fstatSync(fd);
     if (!stat.isFile() || !privateToOwner(stat, 0o600) || stat.size > 4 * 1024 * 1024) throw error('CURSOR_UNAVAILABLE');
     const data = JSON.parse(readFileSync(fd, 'utf8'));
-    if (data?.version !== 1 || !Array.isArray(data.turns) || !Array.isArray(data.pending) ||
-      data.turns.length > MAX_SESSIONS || data.pending.length > MAX_PENDING) throw error('CURSOR_UNAVAILABLE');
-    for (const entry of data.turns) {
-      if (!Array.isArray(entry) || entry.length !== 2) throw error('CURSOR_UNAVAILABLE');
-      const [id, seq] = entry;
-      if (!validId(id) || !validSeq(seq) || turns.has(id)) throw error('CURSOR_UNAVAILABLE');
-      turns.set(id, seq);
+    const v1 = data?.version === 1;
+    const floorRows = v1 ? data.turns : data?.floors, turnRows = v1 ? [] : data?.turns;
+    if ((!v1 && data?.version !== 2) || !Array.isArray(floorRows) || floorRows.length > MAX_SESSIONS ||
+      !Array.isArray(turnRows) || turnRows.length > MAX_SESSIONS || !Array.isArray(data.pending) || data.pending.length > MAX_PENDING) throw error('CURSOR_UNAVAILABLE');
+    for (const row of floorRows) {
+      if (!Array.isArray(row) || row.length !== 2 || !validId(row[0]) || !validSeq(row[1]) || floors.has(row[0])) throw error('CURSOR_UNAVAILABLE');
+      floors.set(row[0], row[1]);
     }
-    for (const entry of data.pending) {
-      if (!Array.isArray(entry) || entry.length !== 3) throw error('CURSOR_UNAVAILABLE');
-      const [sessionId, type, id] = entry, key = JSON.stringify(entry);
-      if (!validId(sessionId) || !validType(type) || type === 'turnEnd' || !validId(id) || pending.has(key)) throw error('CURSOR_UNAVAILABLE');
+    for (const row of turnRows) {
+      if (!Array.isArray(row) || row.length !== 3 || !validId(row[0]) || !validConversationId(row[1]) || !validSeq(row[2])) throw error('CURSOR_UNAVAILABLE');
+      const key = JSON.stringify(row.slice(0, 2));
+      if (turns.has(key)) throw error('CURSOR_UNAVAILABLE');
+      turns.set(key, row);
+    }
+    for (const row of data.pending) {
+      if (!Array.isArray(row) || row.length !== (v1 ? 3 : 4)) throw error('CURSOR_UNAVAILABLE');
+      // Legacy reservations have no recipient. A wildcard consumes them for every target.
+      const entry = v1 ? [...row, null] : row, [sessionId, type, id, recipient] = entry, key = JSON.stringify(entry);
+      if (!validId(sessionId) || !validType(type) || type === 'turnEnd' || !validId(id) ||
+        (recipient !== null && !validConversationId(recipient)) || pending.has(key)) throw error('CURSOR_UNAVAILABLE');
       pending.set(key, entry);
     }
   } catch (e) { if (e.code !== 'ENOENT') throw e; }
@@ -45,12 +54,14 @@ export function createPushQueue({ directory, route, prepare, deliver, isPending,
   maxQueue = 64, maxAttempts = 3, maxPulls = 4, globalIntervalMs = 1000, sessionIntervalMs = 3000,
   backoffMs = 1000, leaseMs = 30_000, pullMs = 25_000, maxPending = MAX_PENDING }) {
   const path = join(directory, 'push-cursors.json');
-  const turns = new Map(), pending = new Map(), jobs = new Set(), pulls = new Set(), nextSession = new Map();
-  const recent = [];
-  let closed = false, broken = false, paused = false, nextGlobal = 0, backoffUntil = 0;
-  let lastErrorCode = null, lastSuccessAt = null, active = null, timer, scheduled = false;
+  const floors = new Map(), turns = new Map(), pending = new Map(), jobs = new Set(), pulls = new Set(), nextSession = new Map();
+  const active = new Map(), nextDelivery = new Map();
+  let nextDeliveryGlobal = 0;
+  const pausedChannels = new Set(), backoffs = new Map(), recent = [];
+  let closed = false, broken = false, nextGlobal = 0;
+  let lastErrorCode = null, lastSuccessAt = null, timer, scheduled = false;
   let revision = 0, saved = 0, writing = null;
-  try { loadCursors(path, turns, pending); } catch { broken = true; lastErrorCode = 'CURSOR_UNAVAILABLE'; }
+  try { loadCursors(path, floors, turns, pending); } catch { broken = true; lastErrorCode = 'CURSOR_UNAVAILABLE'; }
 
   function record(event, status) {
     recent.unshift({ at: now(), sessionId: event.sessionId, type: event.type, status });
@@ -69,7 +80,7 @@ export function createPushQueue({ directory, route, prepare, deliver, isPending,
       await ensurePrivateDir(directory);
       while (saved < revision) {
         const version = revision;
-        await writeAtomicPrivate(path, JSON.stringify({ version: 1, turns: [...turns], pending: [...pending.values()] }));
+        await writeAtomicPrivate(path, JSON.stringify({ version: 2, floors: [...floors], turns: [...turns.values()], pending: [...pending.values()] }));
         saved = version;
         schedule();
       }
@@ -79,27 +90,28 @@ export function createPushQueue({ directory, route, prepare, deliver, isPending,
     }).finally(() => { writing = null; if (!broken && saved < revision) changed(); });
   }
   function baseline(id, seq) {
-    if (closed || broken || !validId(id) || !validSeq(seq) || seq <= (turns.get(id) ?? -1)) return false;
-    if (!turns.has(id) && turns.size >= MAX_SESSIONS) { lastErrorCode = 'CURSOR_FULL'; return false; }
-    turns.set(id, seq); changed(); return true;
+    if (closed || broken || !validId(id) || !validSeq(seq) || seq <= (floors.get(id) ?? -1)) return false;
+    if (!floors.has(id) && floors.size >= MAX_SESSIONS) { lastErrorCode = 'CURSOR_FULL'; return false; }
+    floors.set(id, seq); changed(); return true;
   }
   function destination(event) {
     try {
       const r = route(event);
-      if ((r?.mode === 'direct' || r?.mode === 'sidecar') && typeof r.agentapiPath === 'string' && typeof r.conversationId === 'string')
-        return { mode: r.mode, agentapiPath: r.agentapiPath, conversationId: r.conversationId };
+      if ((r?.mode === 'direct' || r?.mode === 'sidecar') && typeof r.agentapiPath === 'string' && validConversationId(r.conversationId) &&
+        (r.surface === undefined || isRelaySurface(r.surface)))
+        return { mode: r.mode, agentapiPath: r.agentapiPath, conversationId: r.conversationId, surface: r.surface };
     } catch { /* failure to establish authorization is a denial */ }
     return null;
   }
   function valid(item) {
     if (closed || broken || !jobs.has(item)) return false;
     const r = destination(item.event);
-    return r && r.mode === item.route.mode &&
+    return r && r.mode === item.route.mode && r.surface === item.route.surface &&
       r.agentapiPath === item.route.agentapiPath && r.conversationId === item.route.conversationId;
   }
   function remove(item, status) {
     if (!jobs.delete(item)) return;
-    if (active === item) active = null;
+    if (active.get(item.channel) === item) active.delete(item.channel);
     clearTimeout(item.expiry);
     item.unwatch?.();
     item.controller?.abort();
@@ -109,16 +121,37 @@ export function createPushQueue({ directory, route, prepare, deliver, isPending,
     if (valid(item)) return true;
     remove(item, 'cancelled'); return false;
   }
+  function channels(r) {
+    return r.mode === 'direct' ? ['direct'] : r.surface ? [r.surface] : RELAY_SURFACES;
+  }
+  function pausedRoute(r) { return channels(r).every(c => pausedChannels.has(c)); }
+  // At capacity, give an unrepresented route one slot in place of the newest
+  // waiting job on an overrepresented route. Never preempt a live lease/send.
+  function makeRoom(r) {
+    if (jobs.size < Math.min(64, maxQueue)) return true;
+    const lane = r => r.mode === 'direct' ? 'direct' : (r.surface ?? 'auto');
+    const counts = new Map();
+    for (const j of jobs) counts.set(lane(j.route), (counts.get(lane(j.route)) ?? 0) + 1);
+    if (counts.has(lane(r))) return false;
+    const donor = [...jobs].reverse().find(j => counts.get(lane(j.route)) > 1 && active.get(j.channel) !== j);
+    if (!donor) return false;
+    remove(donor, 'dropped'); return true;
+  }
   function enqueue(event) {
     if (closed || broken || !validId(event?.sessionId) || !validType(event.type) ||
       (event.type === 'turnEnd' ? !validSeq(event.seq) : !validId(event.id))) return false;
     const r = destination(event);
-    if (!r || paused) return false;
+    if (!r) return false;
     if (event.type === 'turnEnd') {
-      if (!baseline(event.sessionId, event.seq)) return false;
+      // If a new session's baseline could not fit, never treat it as an empty floor.
+      if (!floors.has(event.sessionId) && floors.size >= MAX_SESSIONS) { lastErrorCode = 'CURSOR_FULL'; return false; }
+      const pair = [event.sessionId, r.conversationId], key = JSON.stringify(pair);
+      if (event.seq <= Math.max(floors.get(event.sessionId) ?? -1, turns.get(key)?.[2] ?? -1)) return false;
+      if (!turns.has(key) && turns.size >= MAX_SESSIONS) { lastErrorCode = 'CURSOR_FULL'; return false; }
+      turns.set(key, [...pair, event.seq]); changed();
     } else {
-      const entry = [event.sessionId, event.type, event.id], key = JSON.stringify(entry);
-      if (pending.has(key)) return false;
+      const prefix = [event.sessionId, event.type, event.id], entry = [...prefix, r.conversationId], key = JSON.stringify(entry);
+      if (pending.has(key) || pending.has(JSON.stringify([...prefix, null]))) return false;
       const cap = Math.min(maxPending, MAX_PENDING);
       if (pending.size >= cap && isPending) {
         // Core UUIDs are never reused. Only the authoritative pending map (not
@@ -131,7 +164,8 @@ export function createPushQueue({ directory, route, prepare, deliver, isPending,
       pending.set(key, entry); changed();
     }
     // Even dropped events consume their cursor; they must not leak through on replay.
-    if (jobs.size >= Math.min(64, maxQueue)) { lastErrorCode = 'QUEUE_FULL'; record(event, 'dropped'); return false; }
+    if (pausedRoute(r)) { record(event, 'dropped'); return false; }
+    if (!makeRoom(r)) { lastErrorCode = 'QUEUE_FULL'; record(event, 'dropped'); return false; }
     jobs.add({ event: { ...event }, route: r, revision, attempts: 0 });
     schedule(); return true;
   }
@@ -141,10 +175,12 @@ export function createPushQueue({ directory, route, prepare, deliver, isPending,
   function forget(sessionId) {
     if (closed || broken || !validId(sessionId)) return;
     cancel(e => e.sessionId === sessionId);
-    if (turns.delete(sessionId)) changed();
+    let dirty = floors.delete(sessionId);
+    for (const [k, [id]] of turns) if (id === sessionId) { turns.delete(k); dirty = true; }
+    if (dirty) changed();
   }
   function reconcile({ resetBackoff = false } = {}) {
-    if (resetBackoff) { paused = false; backoffUntil = 0; }
+    if (resetBackoff) { pausedChannels.clear(); backoffs.clear(); }
     for (const item of jobs) check(item);
     schedule();
   }
@@ -153,14 +189,14 @@ export function createPushQueue({ directory, route, prepare, deliver, isPending,
     if (code === 'OK') { lastSuccessAt = now(); lastErrorCode = null; remove(item, 'sent'); return; }
     lastErrorCode = code;
     if (['SPAWN_BUSY', 'CONNECT_UNAVAILABLE', 'LEASE_UNUSED'].includes(code) && item.attempts < Math.min(3, maxAttempts)) {
-      backoffUntil = now() + backoffMs * 2 ** (item.attempts - 1);
+      backoffs.set(item.channel, now() + backoffMs * 2 ** (item.attempts - 1));
       clearTimeout(item.expiry); item.unwatch?.(); item.controller.abort();
-      item.leaseId = null; item.phase = null; active = null;
+      item.leaseId = null; item.phase = null; active.delete(item.channel);
       record(item.event, 'retry'); schedule(); return;
     }
-    if (['CLI_NOT_FOUND', 'CLI_DENIED', 'MISSING_ENV'].includes(code)) paused = true;
+    if (['CLI_NOT_FOUND', 'CLI_DENIED', 'MISSING_ENV'].includes(code)) pausedChannels.add(item.channel);
     remove(item, 'failed');
-    if (paused) cancel(() => true);
+    for (const other of jobs) if (pausedRoute(other.route)) remove(other, 'cancelled');
   }
   async function payload(item) {
     if (!check(item)) throw error('ABORTED');
@@ -173,9 +209,23 @@ export function createPushQueue({ directory, route, prepare, deliver, isPending,
     nextGlobal = time + globalIntervalMs;
     nextSession.set(item.event.sessionId, time + sessionIntervalMs);
   }
+  // Preparations on different lanes can finish together despite spaced leases.
+  // Reserve the actual delivery slot before releasing any body, rechecking on wake.
+  async function deliverySlot(item) {
+    while (check(item)) {
+      const time = now(), id = item.event.sessionId;
+      const wait = Math.max(nextDeliveryGlobal, nextDelivery.get(id) ?? 0) - time;
+      if (wait > 0) { await delay(wait, undefined, { signal: item.controller.signal }); continue; }
+      for (const [key, until] of nextDelivery) if (until <= time) nextDelivery.delete(key);
+      nextDeliveryGlobal = time + globalIntervalMs; nextDelivery.set(id, time + sessionIntervalMs);
+      return;
+    }
+    throw error('ABORTED');
+  }
   async function direct(item) {
     try {
       const job = await payload(item);
+      await deliverySlot(item);
       if (!check(item)) return;
       charge(item);
       await deliver(job, item.controller.signal);
@@ -184,42 +234,57 @@ export function createPushQueue({ directory, route, prepare, deliver, isPending,
   }
   function pump() {
     clearTimeout(timer);
-    if (closed || broken || active || paused) return;
+    if (closed || broken) return;
     const time = now();
     for (const [id, until] of nextSession) if (until <= time) nextSession.delete(id);
     let next = Infinity;
     for (const item of jobs) {
-      if (item.revision > saved || !check(item)) continue;
-      const worker = item.route.mode === 'sidecar' ? pulls.values().next().value : null;
-      if (item.route.mode === 'sidecar' && !worker) continue;
-      const due = Math.max(nextGlobal, nextSession.get(item.event.sessionId) ?? 0, backoffUntil);
-      if (due > time) { next = Math.min(next, due); continue; }
+      if (item.revision > saved || !check(item) || active.get(item.channel) === item) continue;
+      let worker, channel;
+      // Try a ready App pull first for unpinned work. A paused/backing-off App
+      // must not mask another eligible worker or a later direct job.
+      for (const c of channels(item.route)) {
+        if (pausedChannels.has(c) || active.has(c)) continue;
+        const candidate = c === 'direct' ? null : [...pulls].find(w => w.surface === c);
+        if (c !== 'direct' && !candidate) continue;
+        const due = Math.max(nextGlobal, nextSession.get(item.event.sessionId) ?? 0, backoffs.get(c) ?? 0);
+        if (due > time) { next = Math.min(next, due); continue; }
+        channel = c; worker = candidate; break;
+      }
+      if (!channel) continue;
+      item.channel = channel; item.worker = worker;
       charge(item);
-      item.attempts++; active = item; item.controller = new AbortController();
+      item.attempts++; active.set(channel, item); item.controller = new AbortController();
       if (worker) {
         item.leaseId = randomUUID(); item.phase = 'leased';
         item.expiry = setTimeout(() => finish(item, item.phase === 'leased' ? 'LEASE_UNUSED' : 'DELIVERY_UNKNOWN'), leaseMs);
-        worker(item.leaseId);
+        worker.done(item.leaseId);
       } else void direct(item);
-      return;
     }
     if (Number.isFinite(next)) timer = setTimeout(schedule, Math.max(1, next - time));
   }
-  async function pull(signal) {
+  async function pull(signal, surface = 'app', workerId) {
+    if (!isRelaySurface(surface) || (workerId !== undefined && !validId(workerId))) throw error('INVALID_REQUEST');
     if (closed || signal?.aborted) return { leaseId: null };
-    if (pulls.size >= maxPulls) throw error('RATE_LIMITED');
+    if (pulls.size >= maxPulls) {
+      const waiting = [...pulls];
+      const donor = !waiting.some(w => w.surface === surface) && waiting.find(w => waiting.some(v => w !== v && w.surface === v.surface));
+      if (!donor) throw error('RATE_LIMITED');
+      donor.done(null);
+    }
     return new Promise(resolve => {
+      const worker = { surface, workerId, done };
       const abort = () => done(null);
       function done(leaseId) {
-        clearTimeout(timeout); signal?.removeEventListener('abort', abort); pulls.delete(done); resolve({ leaseId });
+        clearTimeout(timeout); signal?.removeEventListener('abort', abort); pulls.delete(worker); resolve({ leaseId });
       }
       const timeout = setTimeout(abort, pullMs);
-      pulls.add(done); signal?.addEventListener('abort', abort, { once: true }); schedule();
+      pulls.add(worker); signal?.addEventListener('abort', abort, { once: true }); schedule();
     });
   }
-  async function watch(leaseId, signal) {
-    const item = active;
-    if (!item || item.phase !== 'leased' || item.leaseId !== leaseId || !check(item)) throw error('INVALID_LEASE');
+  async function watch(leaseId, signal, workerId) {
+    const item = [...active.values()].find(i => i.leaseId === leaseId);
+    if (!item || item.phase !== 'leased' || item.worker.workerId !== workerId || item.leaseId !== leaseId || !check(item)) throw error('INVALID_LEASE');
     item.phase = 'preparing';
     const disconnect = () => finish(item, 'DELIVERY_UNKNOWN');
     item.unwatch = () => signal?.removeEventListener('abort', disconnect);
@@ -227,25 +292,31 @@ export function createPushQueue({ directory, route, prepare, deliver, isPending,
     if (signal?.aborted) disconnect();
     try {
       const job = await payload(item);
+      await deliverySlot(item);
       if (!check(item)) throw error('ABORTED');
       charge(item);
       item.phase = 'watching';
       return { job, signal: item.controller.signal };
     } catch (e) { finish(item, classifyPushError(e)); throw error('INVALID_LEASE'); }
   }
-  function ack({ leaseId, code } = {}) {
-    const item = active;
-    if (!item || item.phase !== 'watching' || item.leaseId !== leaseId || !check(item)) return { accepted: false };
+  function ack({ leaseId, code, workerId } = {}) {
+    const item = [...active.values()].find(i => i.leaseId === leaseId);
+    if (!item || item.phase !== 'watching' || item.worker.workerId !== workerId || item.leaseId !== leaseId || !check(item)) return { accepted: false };
     finish(item, code === 'OK' ? 'OK' : classifyPushError(typeof code === 'string' ? code : 'DELIVERY_UNKNOWN'));
     return { accepted: true };
   }
   async function close() {
     closed = true; clearTimeout(timer); cancel(() => true);
-    for (const end of pulls) end(null);
+    for (const w of pulls) w.done(null);
     while (writing) await writing;
   }
   function status() {
-    return { queueLength: jobs.size, paused: paused || broken, backoffUntil: backoffUntil > now() ? backoffUntil : null,
+    const workers = [...pulls, ...[...active.values()].flatMap(i => i.worker ? [i.worker] : [])];
+    const relays = RELAY_SURFACES.map(surface => ({ surface,
+      count: new Set(workers.filter(w => w.surface === surface).map(w => w.workerId ?? w)).size }));
+    const backoffUntil = Math.max(0, ...backoffs.values());
+    return { queueLength: jobs.size, relays, pausedChannels: [...pausedChannels], paused: broken || pausedChannels.size > 0,
+      backoffUntil: backoffUntil > now() ? backoffUntil : null,
       lastSuccessAt, lastErrorCode, lastError: ERRORS[lastErrorCode] ?? null, recent: recent.map(r => ({ ...r })) };
   }
   return { enqueue, baseline, forget, reconcile, cancel, close, status, pull, watch, ack };
