@@ -41,15 +41,12 @@ function isLiveUnixSocket(socketPath) {
 async function prepareSocketPath(socketPath) {
   const dir = dirname(socketPath);
   await mkdir(dir, { recursive: true, mode: 0o700 });
-  await chmod(dir, 0o700).catch(() => {});
   const dirStat = await lstat(dir);
   if (!dirStat.isDirectory()) throw new Error('Bridge socket parent is not a directory');
   if (typeof process.getuid === 'function' && dirStat.uid !== process.getuid()) {
     throw new Error('Bridge socket parent is not owned by the current user');
   }
-  if ((dirStat.mode & 0o077) !== 0) {
-    throw new Error('Bridge socket parent permissions are not private (expected 0700)');
-  }
+  if ((dirStat.mode & 0o777) !== 0o700) await chmod(dir, 0o700);
   let existing;
   try {
     existing = await lstat(socketPath);
@@ -134,7 +131,25 @@ export async function startSocketServer({ socketPath, verifyToken, dispatchRpc, 
 
     try {
       const body = await readJsonBody(req);
+      const stillAuthorized = () => {
+        if (verifyToken(token)) return true;
+        cancel();
+        sendJson(res, 401, { ok: false, error: { code: 'UNAUTHORIZED', message: 'Bridge access revoked' } });
+        return false;
+      };
+      if (!stillAuthorized()) return;
       const result = await dispatchRpc(body.method, body.params ?? {}, controller.signal);
+      if (!stillAuthorized()) return;
+      if (body.method === 'push_watch') {
+        // The open response is the sidecar's execution permit. Closing it kills the local child.
+        const close = () => res.destroy();
+        if (controller.signal.aborted || result.signal.aborted) return close();
+        result.signal.addEventListener('abort', close, { once: true });
+        res.once('close', () => result.signal.removeEventListener('abort', close));
+        res.writeHead(200, { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store' });
+        res.write(`${JSON.stringify({ leaseId: body.params.leaseId, job: result.job })}\n`);
+        return;
+      }
       sendJson(res, 200, { ok: true, result });
     } catch (error) {
       const status = Number.isInteger(error?.statusCode) && error.statusCode >= 400 && error.statusCode < 600
@@ -160,7 +175,11 @@ export async function startSocketServer({ socketPath, verifyToken, dispatchRpc, 
     server.once('listening', onListening);
     server.listen(socketPath);
   });
-  await chmod(socketPath, 0o600).catch(() => {});
+  try { await chmod(socketPath, 0o600); }
+  catch (error) {
+    await new Promise(resolve => { server.close(resolve); for (const sock of sockets) sock.destroy(); });
+    throw error;
+  }
 
   let stopping = null;
   const stop = () => {

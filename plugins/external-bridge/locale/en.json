@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "External session bridge",
-    "description": "Allow an authorized local MCP client to steer, cancel, inspect, and approve explicitly authorized DSH sessions over a private Unix socket. Never creates new sessions."
+    "description": "Control explicitly authorized DSH sessions over a private Unix socket. Optionally send turn results, approvals, and questions to existing Antigravity conversations. Never creates sessions."
   }
 }

@@ -1,9 +1,9 @@
 {
   "name": "@local/dsh-external-bridge",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "Local private Unix-socket + MCP bridge allowing an authorized external agent to steer, cancel, observe, and approve explicitly authorized DSH sessions without creating new sessions.",
+  "description": "Private local MCP bridge for explicitly authorized DSH sessions, with opt-in reverse notifications to existing Antigravity conversations.",
   "engines": {
     "node": ">=20.0.0",
     "dsh": "^0.2.2-alpha.2"
@@ -12,6 +12,7 @@
     ".": "./index.js",
     "./client": "./client.js",
     "./mcp": "./mcp-server.mjs",
+    "./sidecar": "./push-sidecar.mjs",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
@@ -22,6 +23,11 @@
     "socket-server.js",
     "client.js",
     "mcp-server.mjs",
+    "reverse-push.js",
+    "push-content.js",
+    "push-queue.js",
+    "push-transport.js",
+    "push-sidecar.mjs",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",

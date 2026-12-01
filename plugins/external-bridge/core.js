@@ -15,6 +15,7 @@
  *      `allowApproval` is enabled, racing cleanly with the Desktop UI.
  */
 import { randomUUID } from 'node:crypto';
+import { pendingEvent, safeText } from './push-content.js';
 
 export const MESSAGE_SOURCE_KIND = 'plugin:@local/dsh-external-bridge';
 const MAX_MESSAGE_LENGTH = 32_000;
@@ -34,7 +35,7 @@ export function bridgeError(code, message, statusCode = 400) {
 
 export function isOrdinaryHeader(header, id) {
   if (!header || header.id !== id) return false;
-  if (header.origin === 'subagent') return false;
+  if (header.origin === 'subagent' || header.parentSession != null) return false;
   const depth = header.delegationDepth;
   if (depth !== undefined && (!Number.isSafeInteger(depth) || depth !== 0)) return false;
   return true;
@@ -195,7 +196,7 @@ function defaultValidateQuestionAnswers(questions, answers) {
   return normalized;
 }
 
-export function createBridgeCore(ctx, store, { now = Date.now } = {}) {
+export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSettled } = {}) {
   const rateLog = new Map();
   const seenRequests = new Map();
   const pendingApprovals = new Map(); // approvalId -> entry
@@ -205,7 +206,7 @@ export function createBridgeCore(ctx, store, { now = Date.now } = {}) {
 
   function isArchived(sessionId) {
     const archived = ctx.workspaceRegistry?.archivedSessionIds;
-    return Array.isArray(archived) && archived.includes(sessionId);
+    return !Array.isArray(archived) || archived.includes(sessionId);
   }
 
   function assertEnabled() {
@@ -263,6 +264,21 @@ export function createBridgeCore(ctx, store, { now = Date.now } = {}) {
     }
   }
 
+  function isPending({ type, sessionId, id }) {
+    const table = type === 'approvalRequest' ? pendingApprovals : pendingQuestions;
+    return table.get(id)?.sessionId === sessionId;
+  }
+
+  function pendingChanged(type, entry) {
+    try { onPending?.(pendingEvent(type, entry)); } catch { /* observers cannot decide requests */ }
+  }
+
+  function removePending(table, type, id) {
+    const entry = table.get(id);
+    if (!entry || !table.delete(id)) return;
+    try { onSettled?.({ type, sessionId: entry.sessionId, id }); } catch { /* never affect the waterfall */ }
+  }
+
   function publicApprovalsFor(sessionId) {
     const list = [];
     for (const entry of pendingApprovals.values()) {
@@ -314,13 +330,13 @@ export function createBridgeCore(ctx, store, { now = Date.now } = {}) {
   function releasePendingForSession(sessionId) {
     for (const [id, entry] of pendingApprovals) {
       if (entry.sessionId === sessionId) {
-        pendingApprovals.delete(id);
+        removePending(pendingApprovals, 'approvalRequest', id);
         entry.detachExternal();
       }
     }
     for (const [id, entry] of pendingQuestions) {
       if (entry.sessionId === sessionId) {
-        pendingQuestions.delete(id);
+        removePending(pendingQuestions, 'questionRequest', id);
         entry.detachExternal();
       }
     }
@@ -407,7 +423,8 @@ export function createBridgeCore(ctx, store, { now = Date.now } = {}) {
         pendingQuestions: publicQuestionsFor(sessionId),
       });
     }
-    return { sessions };
+    assertEnabled();
+    return { sessions: sessions.filter(row => store.isAuthorized(row.sessionId) && !isArchived(row.sessionId)) };
   }
 
   async function resolveAuthorizedAgent(sessionId, signal) {
@@ -521,13 +538,14 @@ export function createBridgeCore(ctx, store, { now = Date.now } = {}) {
         if (!isOrdinaryHeader(obs.header, sessionId)) {
           throw bridgeError('FORBIDDEN', 'Session is not an ordinary session', 403);
         }
-        events = typeof obs.snapshotEvents === 'function' ? obs.snapshotEvents() : [];
+        events = obs.events ?? obs.snapshotEvents?.() ?? [];
       } finally {
         obs[Symbol.dispose]?.();
       }
     } else {
       events = [];
     }
+    assertAuthorized(sessionId);
     const summary = summarizeEvents(events, { sinceSeq, maxMessages, maxChars });
     return {
       sessionId,
@@ -676,12 +694,13 @@ export function createBridgeCore(ctx, store, { now = Date.now } = {}) {
       sessionId,
       toolName: typeof request.toolName === 'string' ? request.toolName : 'unknown',
       callId: typeof request.callId === 'string' ? request.callId : undefined,
-      reason: truncateText(request.displayReason ?? request.reason ?? '', 1000),
+      reason: truncateText(typeof request.displayReason === 'string' ? request.displayReason
+        : (request.displayReason?.zh ?? request.displayReason?.en ?? request.reason ?? ''), 1000),
       createdAt: now(),
       decide(outcome) {
         if (!externalActive) return false;
         externalActive = false;
-        pendingApprovals.delete(approvalId);
+        removePending(pendingApprovals, 'approvalRequest', approvalId);
         uiCancel.abort(new Error('Decided by external bridge'));
         resolveExternal({ source: 'external', outcome });
         return true;
@@ -694,6 +713,7 @@ export function createBridgeCore(ctx, store, { now = Date.now } = {}) {
       },
     };
     pendingApprovals.set(approvalId, entry);
+    pendingChanged('approvalRequest', entry);
     notifyWaiters(sessionId, {
       event: 'approval_pending',
       sessionId,
@@ -729,7 +749,7 @@ export function createBridgeCore(ctx, store, { now = Date.now } = {}) {
     const racers = [externalPromise, uiRace, ...(abortRace ? [abortRace] : [])];
     return Promise.race(racers).then((winner) => {
       externalActive = false;
-      pendingApprovals.delete(approvalId);
+      removePending(pendingApprovals, 'approvalRequest', approvalId);
       if (winner.source !== 'ui') {
         uiCancel.abort();
       }
@@ -737,7 +757,7 @@ export function createBridgeCore(ctx, store, { now = Date.now } = {}) {
     });
   }
 
-  function decideApproval({ sessionId, approvalId, decision, note = '' } = {}) {
+  function decideApproval({ sessionId, approvalId, decision } = {}) {
     assertAuthorized(sessionId);
     if (!store.isApprovalAllowed(sessionId)) {
       throw bridgeError('FORBIDDEN', 'External approval is disabled for this session', 403);
@@ -761,7 +781,7 @@ export function createBridgeCore(ctx, store, { now = Date.now } = {}) {
       action: `mcp.approval.${decision}`,
       sessionId,
       ok: true,
-      detail: `tool=${entry.toolName} id=${approvalId.slice(0, 8)}${note ? ` note=${truncateText(note, 80)}` : ''}`,
+      detail: `tool=${safeText(entry.toolName, 80)} id=${approvalId.slice(0, 8)}`,
     });
     return { decided: true, sessionId, approvalId, toolName: entry.toolName, outcome };
   }
@@ -828,7 +848,7 @@ export function createBridgeCore(ctx, store, { now = Date.now } = {}) {
         if (!externalActive) return false;
         const normalized = defaultValidateQuestionAnswers(sanitizedQuestions, answers);
         externalActive = false;
-        pendingQuestions.delete(questionRequestId);
+        removePending(pendingQuestions, 'questionRequest', questionRequestId);
         uiCancel.abort(new Error('Answered by external bridge'));
         resolveExternal({ source: 'external', result: { answers: normalized } });
         return true;
@@ -841,6 +861,7 @@ export function createBridgeCore(ctx, store, { now = Date.now } = {}) {
       },
     };
     pendingQuestions.set(questionRequestId, entry);
+    pendingChanged('questionRequest', entry);
     notifyWaiters(sessionId, {
       event: 'question_pending',
       sessionId,
@@ -872,7 +893,7 @@ export function createBridgeCore(ctx, store, { now = Date.now } = {}) {
     const racers = [externalPromise, uiRace, ...(abortRace ? [abortRace] : [])];
     return Promise.race(racers).then((winner) => {
       externalActive = false;
-      pendingQuestions.delete(questionRequestId);
+      removePending(pendingQuestions, 'questionRequest', questionRequestId);
       if (winner.source !== 'ui') uiCancel.abort();
       if (winner.error) throw winner.error;
       return winner.result;
@@ -978,6 +999,7 @@ export function createBridgeCore(ctx, store, { now = Date.now } = {}) {
 
   return {
     inspectSessionEligibility,
+    isArchived, isPending, readTitleSafe,
     listAuthorizedSessions,
     sendMessage,
     cancelTurn,
@@ -995,7 +1017,7 @@ export function createBridgeCore(ctx, store, { now = Date.now } = {}) {
     dispatchRpc,
     pendingSummary: () => ({
       approvals: [...pendingApprovals.values()].map((e) => ({
-        approvalId: e.approvalId, sessionId: e.sessionId, toolName: e.toolName, reason: e.reason, createdAt: e.createdAt,
+        approvalId: e.approvalId, sessionId: e.sessionId, toolName: safeText(e.toolName, 96), reason: safeText(e.reason, 240), createdAt: e.createdAt,
       })),
       questions: [...pendingQuestions.values()].map((e) => ({
         questionRequestId: e.questionRequestId, sessionId: e.sessionId, count: e.questions.length, createdAt: e.createdAt,

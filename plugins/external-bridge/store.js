@@ -4,8 +4,9 @@
  * and written atomically with owner-only permissions (0700 dir, 0600 files).
  */
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
-import { chmod, mkdir, rename, rm, writeFile } from 'node:fs/promises';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs';
+import { chmod, lstat, mkdir, open, rename, rm } from 'node:fs/promises';
+import { validAgentapiPath, validConversationId } from './push-transport.js';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -36,16 +37,58 @@ function createMutex() {
   };
 }
 
-async function ensurePrivateDir(dir) {
+export async function ensurePrivateDir(dir) {
   await mkdir(dir, { recursive: true, mode: 0o700 });
-  await chmod(dir, 0o700).catch(() => {});
+  const stat = await lstat(dir);
+  if (!stat.isDirectory() || (process.getuid && stat.uid !== process.getuid())) throw new Error('Unsafe bridge storage directory');
+  if ((stat.mode & 0o777) !== 0o700) await chmod(dir, 0o700);
 }
 
-async function writeAtomicPrivate(file, data) {
+export async function writeAtomicPrivate(file, data) {
   const tmp = `${file}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`;
-  await writeFile(tmp, data, { mode: 0o600 });
-  await chmod(tmp, 0o600).catch(() => {});
-  await rename(tmp, file);
+  const handle = await open(tmp, 'wx', 0o600);
+  try {
+    try { await handle.writeFile(data); await handle.sync(); }
+    finally { await handle.close(); }
+    await rename(tmp, file);
+  } catch (error) {
+    await rm(tmp, { force: true });
+    throw error;
+  }
+}
+
+const PUSH_DEFAULTS = Object.freeze({
+  enabled: false, mode: 'direct', defaultConversationId: '', agentapiPath: '~/.gemini/antigravity/bin/agentapi',
+  events: Object.freeze({ turnEnd: true, approvalRequest: true, questionRequest: true }),
+});
+const INHERIT = Object.freeze({ mode: 'inherit', conversationId: '' });
+const OFF = Object.freeze({ mode: 'off', conversationId: '' });
+const plain = (value) => value && typeof value === 'object' && !Array.isArray(value);
+const invalid = (field) => Object.assign(new Error('Invalid ' + field), { statusCode: 400, code: 'INVALID_REQUEST' });
+
+function checkKeys(value, defaults, name) {
+  if (!plain(value) || Object.keys(value).some((k) => !Object.hasOwn(defaults, k))) throw invalid(name);
+}
+
+export function pushConfig(patch, current = PUSH_DEFAULTS) {
+  checkKeys(patch, PUSH_DEFAULTS, 'push configuration');
+  const cfg = { ...current, ...patch };
+  if (typeof cfg.enabled !== 'boolean') throw invalid('push.enabled');
+  if (cfg.mode !== 'direct' && cfg.mode !== 'sidecar') throw invalid('channel mode');
+  if (cfg.defaultConversationId !== '' && !validConversationId(cfg.defaultConversationId)) throw invalid('defaultConversationId');
+  if (!validAgentapiPath(cfg.agentapiPath)) throw invalid('agentapiPath (expected absolute path or ~/)');
+  const events = patch.events === undefined ? {} : patch.events;
+  checkKeys(events, PUSH_DEFAULTS.events, 'event switches');
+  if (Object.values(events).some((v) => typeof v !== 'boolean')) throw invalid('event switch');
+  return Object.freeze({ ...cfg, events: Object.freeze({ ...current.events, ...events }) });
+}
+
+export function sessionPush(patch, current = INHERIT) {
+  checkKeys(patch, INHERIT, 'session push override');
+  const cfg = { ...current, ...patch };
+  if (cfg.mode !== 'inherit' && cfg.mode !== 'off') throw invalid('session push mode');
+  if (cfg.conversationId !== '' && !validConversationId(cfg.conversationId)) throw invalid('conversationId');
+  return Object.freeze(cfg);
 }
 
 function normalizeSessionEntry(value) {
@@ -53,10 +96,10 @@ function normalizeSessionEntry(value) {
   const authorizedAt = Number.isSafeInteger(value.authorizedAt) && value.authorizedAt > 0
     ? value.authorizedAt
     : Date.now();
-  return {
-    authorizedAt,
-    allowApproval: value.allowApproval !== false,
-  };
+  let push;
+  try { push = sessionPush(value.push === undefined ? {} : value.push); }
+  catch { push = OFF; } // A damaged override must never silently redirect to the global recipient.
+  return { authorizedAt, allowApproval: value.allowApproval === undefined || value.allowApproval === true, push };
 }
 
 function normalizeState(raw) {
@@ -64,8 +107,10 @@ function normalizeState(raw) {
   const enabled = src.enabled === true;
   const tokenHash = typeof src.tokenHash === 'string' && /^[0-9a-f]{64}$/.test(src.tokenHash) ? src.tokenHash : null;
   const tokenSalt = typeof src.tokenSalt === 'string' && /^[0-9a-f]{32}$/.test(src.tokenSalt) ? src.tokenSalt : null;
-  const tokenPrefix = typeof src.tokenPrefix === 'string' && src.tokenPrefix.length <= 16 ? src.tokenPrefix : null;
-  const authorizedSessions = {};
+  let push;
+  try { push = pushConfig(src.push === undefined ? {} : src.push); }
+  catch { push = PUSH_DEFAULTS; }
+  const authorizedSessions = Object.create(null);
   if (src.authorizedSessions && typeof src.authorizedSessions === 'object' && !Array.isArray(src.authorizedSessions)) {
     let count = 0;
     for (const [id, entry] of Object.entries(src.authorizedSessions)) {
@@ -83,7 +128,7 @@ function normalizeState(raw) {
     enabled,
     tokenHash: tokenHash && tokenSalt ? tokenHash : null,
     tokenSalt: tokenHash && tokenSalt ? tokenSalt : null,
-    tokenPrefix: tokenHash && tokenSalt ? tokenPrefix : null,
+    push,
     authorizedSessions,
   };
 }
@@ -96,13 +141,18 @@ export function createBridgeStore({ directory = defaultBridgeDir(), logger } = {
   const audit = [];
   let state = normalizeState(null);
 
+  let fd;
   try {
-    if (existsSync(statePath)) {
-      state = normalizeState(JSON.parse(readFileSync(statePath, 'utf8')));
-    }
+    const dirStat = lstatSync(directory);
+    const own = stat => !process.getuid || stat.uid === process.getuid();
+    if (!dirStat.isDirectory() || !own(dirStat) || (dirStat.mode & 0o077)) throw invalid('storage directory');
+    fd = openSync(statePath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || !own(stat) || (stat.mode & 0o177) || stat.size > 512 * 1024) throw invalid('private state');
+    state = normalizeState(JSON.parse(readFileSync(fd, 'utf8')));
   } catch (error) {
-    logger?.warn?.(`external-bridge: ignoring unreadable state at ${statePath}: ${String(error?.message ?? error)}`);
-  }
+    if (error.code !== 'ENOENT') logger?.warn?.('external-bridge: state unreadable; bridge and push are disabled');
+  } finally { if (fd !== undefined) closeSync(fd); }
 
   async function persist(next) {
     await ensurePrivateDir(directory);
@@ -123,14 +173,14 @@ export function createBridgeStore({ directory = defaultBridgeDir(), logger } = {
   }
 
   function snapshot() {
-    const authorized = {};
+    const authorized = Object.create(null);
     for (const [id, entry] of Object.entries(state.authorizedSessions)) {
       authorized[id] = { ...entry };
     }
     return {
       enabled: state.enabled,
       tokenConfigured: state.tokenHash !== null,
-      tokenPrefix: state.tokenPrefix,
+      push: state.push,
       tokenPath,
       endpointPath,
       authorizedSessions: authorized,
@@ -153,13 +203,11 @@ export function createBridgeStore({ directory = defaultBridgeDir(), logger } = {
       ...state,
       tokenHash: hashToken(token, salt),
       tokenSalt: salt,
-      tokenPrefix: token.slice(0, 8),
     };
     await ensurePrivateDir(directory);
     await writeAtomicPrivate(tokenPath, `${token}\n`);
     await persist(next);
-    recordAudit({ action: 'token.rotate', ok: true, detail: `prefix=${next.tokenPrefix}` });
-    return { tokenPrefix: next.tokenPrefix, tokenPath };
+    recordAudit({ action: 'token.rotate', ok: true });
   }
 
   return {
@@ -171,6 +219,7 @@ export function createBridgeStore({ directory = defaultBridgeDir(), logger } = {
     recordAudit,
     verifyToken,
     isEnabled: () => state.enabled,
+    getPushConfig: () => state.push,
     isAuthorized: (sessionId) => typeof sessionId === 'string' && Object.hasOwn(state.authorizedSessions, sessionId),
     getAuthorization: (sessionId) => (
       typeof sessionId === 'string' && Object.hasOwn(state.authorizedSessions, sessionId)
@@ -204,12 +253,13 @@ export function createBridgeStore({ directory = defaultBridgeDir(), logger } = {
       });
     },
 
-    async setSessionAuthorization(sessionId, { authorized, allowApproval } = {}) {
+    async setSessionAuthorization(sessionId, { authorized, allowApproval, requireAuthorized } = {}) {
       if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 256 || sessionId !== sessionId.trim()) {
         throw Object.assign(new Error('Invalid sessionId'), { code: 'INVALID_REQUEST' });
       }
       return mutex(async () => {
-        const nextSessions = { ...state.authorizedSessions };
+        const nextSessions = Object.assign(Object.create(null), state.authorizedSessions);
+        if (requireAuthorized && !Object.hasOwn(nextSessions, sessionId)) throw invalid('session authorization (revoked)');
         if (authorized === false) {
           delete nextSessions[sessionId];
           await persist({ ...state, authorizedSessions: nextSessions });
@@ -221,6 +271,7 @@ export function createBridgeStore({ directory = defaultBridgeDir(), logger } = {
           }
           nextSessions[sessionId] = {
             authorizedAt: existing?.authorizedAt ?? Date.now(),
+            push: existing?.push ?? INHERIT,
             allowApproval: typeof allowApproval === 'boolean' ? allowApproval : (existing?.allowApproval ?? true),
           };
           await persist({ ...state, authorizedSessions: nextSessions });
@@ -231,6 +282,22 @@ export function createBridgeStore({ directory = defaultBridgeDir(), logger } = {
             detail: `allowApproval=${nextSessions[sessionId].allowApproval}`,
           });
         }
+        return snapshot();
+      });
+    },
+
+    async setPushConfig(patch) {
+      return mutex(() => persist({ ...state, push: pushConfig(patch, state.push) }).then(snapshot));
+    },
+
+    async setSessionPush(sessionId, patch) {
+      return mutex(async () => {
+        if (!Object.hasOwn(state.authorizedSessions, sessionId)) {
+          throw Object.assign(new Error('Explicit authorization required'), { statusCode: 403 });
+        }
+        const auth = state.authorizedSessions[sessionId];
+        await persist({ ...state, authorizedSessions: { ...state.authorizedSessions,
+          [sessionId]: { ...auth, push: sessionPush(patch, auth.push) } } });
         return snapshot();
       });
     },

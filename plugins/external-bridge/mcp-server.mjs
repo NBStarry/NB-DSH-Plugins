@@ -21,7 +21,7 @@ import { join, resolve } from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
-const SERVER_INFO = { name: 'dsh-external-bridge', version: '0.1.0' };
+const SERVER_INFO = { name: 'dsh-external-bridge', version: '0.2.0' };
 const SUPPORTED_PROTOCOL_VERSIONS = ['2025-03-26', '2024-11-05'];
 
 export const TOOLS = [
@@ -164,7 +164,7 @@ export function resolveConnectionTarget(env = process.env) {
   return { socketPath: endpoint.socketPath, token };
 }
 
-export function callBridgeRpc(method, params = {}, { target, env = process.env, timeoutMs = 310_000 } = {}) {
+export function callBridgeRpc(method, params = {}, { target, env = process.env, timeoutMs = 310_000, signal } = {}) {
   return new Promise((resolvePromise, reject) => {
     let conn;
     try {
@@ -184,7 +184,9 @@ export function callBridgeRpc(method, params = {}, { target, env = process.env, 
         authorization: `Bearer ${conn.token}`,
       },
       timeout: timeoutMs,
+      signal,
     }, (res) => {
+      res.on('error', () => reject(new Error('Bridge RPC response interrupted')));
       const chunks = [];
       res.on('data', (chunk) => chunks.push(chunk));
       res.on('end', () => {

@@ -6,8 +6,10 @@
  */
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { createBridgeStore, defaultBridgeDir, dshHome } from './store.js';
+import { createBridgeStore, defaultBridgeDir, dshHome, pushConfig, sessionPush } from './store.js';
 import { createBridgeCore } from './core.js';
+import { createReversePush } from './reverse-push.js';
+import { safeText } from './push-content.js';
 import { resolveSocketPath, startSocketServer } from './socket-server.js';
 
 export const name = 'external-bridge';
@@ -15,7 +17,8 @@ export const inject = ['agents', 'sessionQuery', 'sessionController', 'workspace
 
 const API_PREFIX = '/api/external-bridge';
 const MAX_UI_BODY = 32 * 1024;
-const MCP_SCRIPT_PATH = join(dirname(fileURLToPath(import.meta.url)), 'mcp-server.mjs');
+const PACKAGE_DIR = dirname(fileURLToPath(import.meta.url));
+const INTERNAL_METHODS = new Set(['push_pull', 'push_watch', 'push_ack']);
 
 function jsonResponse(status, payload) {
   return new Response(JSON.stringify(payload), {
@@ -51,7 +54,8 @@ export function apply(ctx, config = {}) {
   const socketPath = typeof config.socketPath === 'string' && config.socketPath ? config.socketPath : resolveSocketPath(home);
 
   const store = createBridgeStore({ directory, logger: ctx.logger });
-  const core = createBridgeCore(ctx, store);
+  const core = createBridgeCore(ctx, store, { onPending: e => push.pending(e), onSettled: e => push.settled(e) });
+  const push = createReversePush(ctx, store, core);
 
   let server = null;
   let serverError = null;
@@ -70,8 +74,11 @@ export function apply(ctx, config = {}) {
         const running = server;
         server = null;
         serverError = null;
-        await store.removeEndpoint();
-        if (running) await running.stop();
+        await push.stop();
+        if (running) {
+          await store.removeEndpoint();
+          await running.stop();
+        }
         return;
       }
       if (server) return;
@@ -80,15 +87,21 @@ export function apply(ctx, config = {}) {
         server = await startSocketServer({
           socketPath,
           verifyToken: store.verifyToken,
-          dispatchRpc: core.dispatchRpc,
+          dispatchRpc: (method, params, signal) => INTERNAL_METHODS.has(method)
+            ? push.rpc(method, params, signal) : core.dispatchRpc(method, params, signal),
           recordAudit: store.recordAudit,
         });
         await store.writeEndpoint({ socketPath: server.socketPath });
+        push.start();
         ctx.logger?.info?.(`external-bridge: private Unix socket listening at ${server.socketPath}`);
       } catch (error) {
+        await push.stop();
+        if (server) {
+          await store.removeEndpoint();
+          await server.stop();
+        }
         server = null;
         serverError = String(error?.message ?? error);
-        await store.removeEndpoint();
         ctx.logger?.warn?.(`external-bridge: failed to start Unix socket: ${serverError}`);
       }
     });
@@ -108,7 +121,8 @@ export function apply(ctx, config = {}) {
       }
       sessions.push({
         sessionId,
-        title,
+        title: safeText(title, 200) || null,
+        push: auth.push,
         live: Boolean(live),
         status: live ? (live.status === 'running' ? 'running' : 'idle') : 'persisted',
         authorizedAt: auth.authorizedAt,
@@ -122,20 +136,27 @@ export function apply(ctx, config = {}) {
       socketPath: server?.socketPath ?? socketPath,
       endpointPath: snap.endpointPath,
       tokenConfigured: snap.tokenConfigured,
-      tokenPrefix: snap.tokenPrefix,
+      push: snap.push,
+      pushStatus: push.status(),
       serverError,
       mcpConfigSnippet: {
         mcpServers: {
           'dsh-desktop': {
             command: 'node',
-            args: [MCP_SCRIPT_PATH],
+            args: [join(PACKAGE_DIR, 'mcp-server.mjs')],
             env: {
               DSH_BRIDGE_ENDPOINT: snap.endpointPath,
             },
           },
         },
       },
-      authorizedSessions: sessions,
+      sidecarConfigSnippet: {
+        display_name: 'DSH External Bridge Push Relay',
+        description: 'Relays reverse push notifications from authorized DSH sessions into Antigravity.',
+        command: 'node', args: [join(PACKAGE_DIR, 'push-sidecar.mjs')],
+        env: { DSH_BRIDGE_ENDPOINT: snap.endpointPath }, restart_policy: 'always',
+      },
+      authorizedSessions: sessions.filter(s => store.isAuthorized(s.sessionId)),
       pending: core.pendingSummary(),
       audit: snap.audit,
     };
@@ -171,6 +192,8 @@ export function apply(ctx, config = {}) {
         authorized: auth !== null,
         allowApproval: auth?.allowApproval ?? true,
         authorizedAt: auth?.authorizedAt ?? null,
+        sessionPush: auth?.push ?? null,
+        pushEnabled: eligible && push.configured(sessionId),
       });
     } catch (error) {
       return jsonResponse(500, { ok: false, error: String(error?.message ?? error) });
@@ -184,9 +207,11 @@ export function apply(ctx, config = {}) {
       if (typeof body.enabled !== 'boolean') {
         return jsonResponse(400, { ok: false, error: 'enabled must be boolean' });
       }
-      await store.setEnabled(body.enabled);
-      if (!body.enabled) core.onRevokeAll();
-      await syncServer();
+      await push.change(() => true, async () => {
+        await store.setEnabled(body.enabled);
+        if (!body.enabled) core.onRevokeAll();
+        await syncServer();
+      }, true);
       return jsonResponse(200, await buildUiStatus(request.signal));
     } catch (error) {
       return jsonResponse(error?.statusCode ?? 500, { ok: false, error: String(error?.message ?? error) });
@@ -196,8 +221,10 @@ export function apply(ctx, config = {}) {
   const rotateTokenRoute = async (request) => {
     if (request.method !== 'POST') return jsonResponse(405, { ok: false, error: 'Method not allowed' });
     try {
-      await store.rotateToken();
-      if (server) await store.writeEndpoint({ socketPath: server.socketPath });
+      await push.change(() => store.getPushConfig().mode === 'sidecar', async () => {
+        await store.rotateToken();
+        if (server) await store.writeEndpoint({ socketPath: server.socketPath });
+      });
       return jsonResponse(200, await buildUiStatus(request.signal));
     } catch (error) {
       return jsonResponse(error?.statusCode ?? 500, { ok: false, error: String(error?.message ?? error) });
@@ -208,19 +235,24 @@ export function apply(ctx, config = {}) {
     if (request.method !== 'POST') return jsonResponse(405, { ok: false, error: 'Method not allowed' });
     try {
       const body = await readUiJson(request);
-      const { sessionId, authorized, allowApproval } = body;
+      const { sessionId, authorized, allowApproval, requireAuthorized } = body;
       if (typeof sessionId !== 'string' || !sessionId || typeof authorized !== 'boolean') {
         return jsonResponse(400, { ok: false, error: 'sessionId (string) and authorized (boolean) are required' });
       }
       if (allowApproval !== undefined && typeof allowApproval !== 'boolean') {
         return jsonResponse(400, { ok: false, error: 'allowApproval must be boolean' });
       }
-      if (authorized) {
-        await core.inspectSessionEligibility(sessionId, request.signal);
+      if (typeof requireAuthorized !== 'undefined' && typeof requireAuthorized !== 'boolean') {
+        return jsonResponse(400, { ok: false, error: 'requireAuthorized must be boolean' });
       }
-      await store.setSessionAuthorization(sessionId, { authorized, allowApproval });
-      if (!authorized) core.onSessionRevoked(sessionId);
-      else if (allowApproval === false) core.onApprovalDisabled(sessionId);
+      // Apply the narrow gate before any asynchronous eligibility query; approval changes do not cancel unrelated turns.
+      const changingGrant = !authorized || !store.isAuthorized(sessionId);
+      await push.change(e => e.sessionId === sessionId && (changingGrant || (allowApproval === false && e.type !== 'turnEnd')), async () => {
+        if (authorized) await core.inspectSessionEligibility(sessionId, request.signal);
+        await store.setSessionAuthorization(sessionId, { authorized, allowApproval, requireAuthorized });
+        if (!authorized) { core.onSessionRevoked(sessionId); push.forget(sessionId); }
+        else if (allowApproval === false) core.onApprovalDisabled(sessionId);
+      });
       return jsonResponse(200, await buildUiStatus(request.signal));
     } catch (error) {
       return jsonResponse(error?.statusCode ?? 500, { ok: false, error: String(error?.message ?? error) });
@@ -230,15 +262,49 @@ export function apply(ctx, config = {}) {
   const revokeAllRoute = async (request) => {
     if (request.method !== 'POST') return jsonResponse(405, { ok: false, error: 'Method not allowed' });
     try {
-      await store.revokeAllSessions();
-      core.onRevokeAll();
+      await push.change(() => true, async () => {
+        const ids = store.authorizedSessionIds();
+        await store.revokeAllSessions();
+        for (const id of ids) push.forget(id);
+        core.onRevokeAll();
+      });
       return jsonResponse(200, await buildUiStatus(request.signal));
     } catch (error) {
       return jsonResponse(error?.statusCode ?? 500, { ok: false, error: String(error?.message ?? error) });
     }
   };
 
+  const pushRoute = (perSession) => async request => {
+    if (request.method !== 'POST') return jsonResponse(405, { ok: false, error: 'Method not allowed' });
+    try {
+      const body = await readUiJson(request);
+      if (perSession) {
+        const { sessionId, ...patch } = body;
+        const auth = store.getAuthorization(sessionId);
+        if (!auth) return jsonResponse(403, { ok: false, error: 'Explicit session authorization required' });
+        sessionPush(patch, auth.push); // Reject bad input before touching queued notifications.
+        await push.change(e => e.sessionId === sessionId, () => store.setSessionPush(sessionId, patch));
+      } else {
+        pushConfig(body, store.getPushConfig());
+        // A prior edit may still be waiting for disk. Gate the fields actually requested,
+        // not a diff against a snapshot which that edit is about to replace.
+        const affects = e => ['enabled', 'mode', 'agentapiPath'].some(k => Object.hasOwn(body, k)) ||
+          Object.hasOwn(body.events ?? {}, e.type) ||
+          (Object.hasOwn(body, 'defaultConversationId') && !store.getAuthorization(e.sessionId)?.push.conversationId);
+        await push.change(affects, () => store.setPushConfig(body), true);
+      }
+      return jsonResponse(200, await buildUiStatus(request.signal));
+    } catch (error) {
+      return jsonResponse(error?.statusCode ?? 500, { ok: false, error: String(error?.message ?? 'Could not save push settings') });
+    }
+  };
+
   if (ctx.connection?.fetch?.register) {
+    for (const [path, perSession] of [['/push/config', false], ['/sessions/push', true]]) {
+      ctx.effect(() => ctx.connection.fetch.register({
+        path: API_PREFIX + path, methods: ['POST'], requestBody: 'buffered', fetch: pushRoute(perSession),
+      }), 'external-bridge: ' + path);
+    }
     ctx.effect(() => ctx.connection.fetch.register({
       path: `${API_PREFIX}/status`, methods: ['GET'], requestBody: 'buffered', fetch: statusRoute,
     }), 'external-bridge: status route');
@@ -262,7 +328,11 @@ export function apply(ctx, config = {}) {
   ctx.on('approval/request', (request, next) => core.handleApprovalRequest(request, next), { prepend: true });
   ctx.on('user-questions/request', (request, next) => core.handleQuestionRequest(request, next), { prepend: true });
   ctx.on('session/event', (session, event) => {
-    try { core.onSessionEvent(session, event); } catch { /* never disrupt session stream */ }
+    try { core.onSessionEvent(session, event); push.onEvent(session, event); } catch { /* never disrupt session stream */ }
+  });
+  ctx.on('agent/created', ({ agent }) => { push.baseline(agent.id, agent.session); });
+  ctx.on('domain/changed', change => {
+    if (change.domain === 'workspace' && change.table === '' && change.operation === 'put') push.archived(change.value?.archivedSessionIds);
   });
 
   void syncServer();
@@ -270,6 +340,7 @@ export function apply(ctx, config = {}) {
   ctx.effect(() => async () => {
     disposed = true;
     core.close();
+    await push.stop();
     await syncServer();
   }, 'external-bridge: socket lifecycle');
 }
