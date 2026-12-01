@@ -1,0 +1,47 @@
+{
+  "name": "@local/dsh-external-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Local private Unix-socket + MCP bridge allowing an authorized external agent to steer, cancel, observe, and approve explicitly authorized DSH sessions without creating new sessions.",
+  "engines": {
+    "node": ">=20.0.0",
+    "dsh": "^0.2.2-alpha.2"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./mcp": "./mcp-server.mjs",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "core.js",
+    "store.js",
+    "socket-server.js",
+    "client.js",
+    "mcp-server.mjs",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test tests/*.test.mjs"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-chat",
+        "@deepseek-ai/dsh-client-ui-settings"
+      ]
+    }
+  }
+}
