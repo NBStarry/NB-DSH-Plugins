@@ -226,7 +226,8 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
   const held = (id, approval = false) => [...holds].some(h => (!h.id || h.id === id) && (!h.approvalOnly || approval));
   function holdTeam(id, approvalOnly = false) {
     const token = { id, approvalOnly }; holds.add(token);
-    releaseMembers(id, 'Team permission changing');
+    if (approvalOnly) releaseInteractions(id, true);
+    else releaseMembers(id, 'Team permission changing');
     return () => holds.delete(token);
   }
   const teamScope = a => { const s = team.scope(a); return s && !held(s.sessionId) ? s : null; };
@@ -364,17 +365,13 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     }
   }
 
-  function releasePendingForSession(sessionId) {
-    for (const [id, entry] of pendingApprovals) {
-      if (entry.sessionId === sessionId || entry.memberId === sessionId) {
-        removePending(pendingApprovals, 'approvalRequest', id);
-        entry.detachExternal();
-      }
-    }
-    for (const [id, entry] of pendingQuestions) {
-      if (entry.sessionId === sessionId || entry.memberId === sessionId) {
-        removePending(pendingQuestions, 'questionRequest', id);
-        entry.detachExternal();
+  function releaseInteractions(sessionId, memberOnly = false) {
+    for (const [table, type] of [[pendingApprovals, 'approvalRequest'], [pendingQuestions, 'questionRequest']]) {
+      for (const [key, entry] of table) {
+        if ((!memberOnly || entry.memberId) && (!sessionId || entry.sessionId === sessionId || entry.memberId === sessionId)) {
+          removePending(table, type, key);
+          entry.detachExternal();
+        }
       }
     }
   }
@@ -737,6 +734,8 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
       }
     }
 
+    // A synchronous UI provider can change permissions inside next().
+    if (scope.memberId && !exact(interactionScope(agent) ?? {}, scope)) return uiPromise;
     let resolveExternal;
     let externalActive = true;
     let uiUnavailable = false;
@@ -869,6 +868,8 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
       }
     }
 
+    // A synchronous UI provider can change permissions inside next().
+    if (scope.memberId && !exact(interactionScope(agent) ?? {}, scope)) return uiPromise;
     let resolveExternal;
     let externalActive = true;
     let uiNoProvider = null;
@@ -1008,11 +1009,13 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     const src = data?.source, blocks = data?.content;
     if (!scope?.memberId || !checkTeamScope(scope) || !validRequestId(data?.id) || data.role !== 'user' ||
       src?.kind !== 'agent-message' || src.form !== 'relay' || src.senderSessionId !== scope.sessionId ||
-      !Array.isArray(blocks) || blocks.length !== 3 || blocks[0]?.text !== 'Team message from lead:' ||
+      !Array.isArray(blocks) || blocks.length !== 3 ||
       blocks[0]?.type !== 'text' || blocks[1]?.type !== 'text' || blocks[2]?.type !== 'text') return null;
     const marker = blocks[1].text, x = memberSends.get(marker);
     if (!x || x.at + REQUEST_ID_TTL_MS < now() || x.consumed || !exact(x.scope, scope) ||
         (x.messageId && x.messageId !== data.id)) return null;
+    const leadName = team.leadName(scope);
+    if (!leadName || blocks[0].text !== 'Team message from ' + leadName + ':') return null;
     x.consumed = true; x.messageId = data.id;
     if (x.accepted) memberSends.delete(marker);
     return x.origin;
@@ -1068,21 +1071,19 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     }
   }
   function releaseMembers(id, reason) {
-    for (const [table, type] of [[pendingApprovals, 'approvalRequest'], [pendingQuestions, 'questionRequest']]) for (const [key, e] of table) {
-      if (e.memberId && (!id || e.sessionId === id || e.memberId === id)) { removePending(table, type, key); e.detachExternal(); }
-    }
+    releaseInteractions(id, true);
     for (const set of waiters.values()) for (const w of [...set]) if (w.scope.memberId && (!id || w.scope.sessionId === id || w.scope.memberId === id)) w.cancel(reason);
     clearMemberSends(id);
   }
   function release(id, includeRootWaiters, reason) {
-    releasePendingForSession(id);
+    releaseInteractions(id);
     for (const set of waiters.values()) for (const w of [...set]) {
       if ((w.scope.sessionId === id && (includeRootWaiters || w.scope.memberId)) || w.scope.memberId === id) w.cancel(reason);
     }
     clearMemberSends(id);
   }
   const onSessionRevoked = id => release(id, true, 'Session authorization was revoked');
-  const onApprovalDisabled = id => release(id, false, 'External approvals were disabled');
+  const onApprovalDisabled = id => releaseInteractions(id);
   function onTeamRosterChanged(id) {
     const scopes = [...memberSends.values()].map(x => x.scope);
     for (const set of waiters.values()) for (const w of set) scopes.push(w.scope);
@@ -1150,12 +1151,24 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
         case 'team_send_member': return sendMember(send, binding, signal);
         case 'cancel_turn': {
           if (input.clearQueue !== undefined && typeof input.clearQueue !== 'boolean') throw bridgeError('INVALID_REQUEST', 'clearQueue must be boolean');
-          const a = binding.agent;
-          if (!a || a.status !== 'running') return { ...s, cancelled: false, status: a ? 'idle' : 'persisted' };
-          if (!exact(teamScope(a) ?? {}, s)) throw bridgeError('FORBIDDEN', 'Stale Team member', 403);
-          if (input.clearQueue === false) binding.teams.interrupt(binding.lead, s.target);
-          else a.cancel({kind:'user'}, {keepInbox:false});
-          return { ...s, cancelled: true, clearQueue: input.clearQueue !== false };
+          const a = binding.agent, clearQueue = input.clearQueue !== false;
+          const audit = (ok, detail) => store.recordAudit({ action: 'mcp.team.cancel', sessionId: s.sessionId, ok, detail });
+          if (a && !exact(teamScope(a) ?? {}, s)) throw bridgeError('FORBIDDEN', 'Stale Team member', 403);
+          if (!a || a.status !== 'running') {
+            audit(true, a ? 'already-idle' : 'not-live');
+            return { ...s, cancelled: false, status: sessionStatusOf(s.sessionId, a, s) };
+          }
+          if (typeof a.cancel !== 'function') {
+            audit(false, 'cancel-unavailable');
+            throw bridgeError('UNAVAILABLE', 'Team member cancellation unavailable', 502);
+          }
+          try { a.cancel({ kind: 'user' }, { keepInbox: !clearQueue }); }
+          catch {
+            audit(false, 'cancel-not-confirmed');
+            throw bridgeError('UNAVAILABLE', 'Team member cancellation not confirmed', 502);
+          }
+          audit(true, 'clearQueue=' + clearQueue);
+          return { ...s, cancelled: true, clearQueue, status: sessionStatusOf(s.sessionId, a, s) };
         }
         case 'team_read_member': return readRecent({ ...input, signal }, s, binding.events);
         case 'wait_turn': return waitTurn({ ...input, signal }, s, binding.events);

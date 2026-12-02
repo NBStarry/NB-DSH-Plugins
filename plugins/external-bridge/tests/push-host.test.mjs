@@ -545,7 +545,54 @@ test('member cursors are separate; unrelated or forged Team messages never use a
   assert.deepEqual(await sent(f), []);
 });
 
-for (const gate of ['revoke', 'allowApproval false', 'bridge off', 'archive']) test('Team cascade: ' + gate + ' clears member notices and waiters', async t => {
+test('disabling Lead approval drops member interactions but preserves terminal pushes, waits and admitted sends', async t => {
+  const f = await setup(t, 'sidecar');
+  const { children, teams } = addTeam(f), child = children.get('worker');
+  await memberSend(f, 'worker'); memberStart(child); memberEnd(child);
+  await memberSend(f, 'worker', 'AGY-Next'); memberStart(child, 2);
+  const approve = pending(f, 'approvalRequest', 'pending member approval', child.agent);
+  const answer = pending(f, 'questionRequest', 'pending member question', child.agent);
+  let releaseNative, entered;
+  const parked = new Promise(resolve => { releaseNative = resolve; });
+  const started = new Promise(resolve => { entered = resolve; });
+  const origSend = teams.sendMessage;
+  teams.sendMessage = async (lead, req) => {
+    entered(req.signal);
+    await parked;
+    return origSend.call(teams, lead, req);
+  };
+  // MCP's optional wait binds to the accepted message; this message has not joined a turn yet.
+  const waiting = rpc(f, 'wait_turn', { sessionId: id, target: 'worker', sinceSeq: child.events.at(-1).seq,
+    messageId: 'native-message-3', timeoutMs: 5000 });
+  waiting.catch(() => {});
+  const sending = memberSend(f, 'worker', 'AGY-Last');
+  sending.catch(() => {});
+  try {
+    const signal = await started;
+    const before = await status(f);
+    assert.equal(before.pushStatus.queueLength, 3);
+    const approvalId = before.pending.approvals[0].approvalId;
+    await post(f, '/sessions/authorize', { sessionId: id, authorized: true, allowApproval: false });
+    const after = await status(f);
+    assert.deepEqual(after.pending, { approvals: [], questions: [] });
+    assert.equal(after.pushStatus.queueLength, 1, 'queued turn/end must not be cancelled');
+    assert.equal(signal.aborted, false, 'pending native dispatch must not be cancelled');
+    await assert.rejects(() => rpc(f, 'decide_approval', { sessionId: id, target: 'worker', approvalId, decision: 'reject' }),
+      { code: 'FORBIDDEN' });
+    releaseNative();
+    assert.equal((await sending).messageId, 'native-message-3');
+    child.append('user/message', child.message, 'append');
+    const end = memberEnd(child, 2);
+    assert.equal((await waiting).turnEnd.seq, end.seq);
+    await withSidecars(t, f, 'cli');
+    const calls = await waitForSent(f, 3);
+    assert.deepEqual(calls.map(c => [c.args[3], payload(c).event, payload(c).turn]), [
+      ['AGY-Dispatch', 'turn/end', 1], ['AGY-Next', 'turn/end', 2], ['AGY-Last', 'turn/end', 2],
+    ]);
+  } finally { releaseNative(); await approve(); await answer(); }
+});
+
+for (const gate of ['revoke', 'bridge off', 'archive']) test('Team cascade: ' + gate + ' clears member notices and waiters', async t => {
   const f = await setup(t, 'sidecar');
   const { children } = addTeam(f), child = children.get('worker');
   await memberSend(f, 'worker'); memberStart(child); const first = memberEnd(child);
@@ -557,7 +604,6 @@ for (const gate of ['revoke', 'allowApproval false', 'bridge off', 'archive']) t
   try {
     assert.equal((await status(f)).pushStatus.queueLength, 3);
     if (gate === 'revoke') await auth(f, false);
-    else if (gate === 'allowApproval false') await post(f, '/sessions/authorize', { sessionId: id, authorized: true, allowApproval: false });
     else if (gate === 'bridge off') await post(f, '/toggle', { enabled: false });
     else {
       f.ctx.workspaceRegistry.archivedSessionIds = [id];
@@ -570,6 +616,31 @@ for (const gate of ['revoke', 'allowApproval false', 'bridge off', 'archive']) t
     memberEnd(child, 2);
     assert.equal((await status(f)).pushStatus.queueLength, 0);
   } finally { await approve(); await answer(); }
+});
+
+test('revoke-all removes cold members’ persisted floors and terminal reservations', async t => {
+  const f = await setup(t, 'sidecar');
+  const { children, members } = addTeam(f, ['one', 'two']);
+  for (const [i, target] of ['one', 'two'].entries()) {
+    const child = children.get(target);
+    // Seed a log offset before the first observed turn so this member uses both cursor maps.
+    child.append('session/updated', {});
+    await memberSend(f, target); memberStart(child); memberEnd(child);
+    members[i].status = 'inactive'; f.liveAgents.delete(child.agent.id);
+    f.listeners.get('agent/disposed')[0]({ agent: child.agent });
+  }
+  const file = join(f.root, 'storage', 'push-cursors.json');
+  const read = async () => JSON.parse(await readFile(file, 'utf8'));
+  const memberIds = members.map(m => m.id);
+  // Keep the terminal jobs queued: the test needs reservations, not timed delivery.
+  await until(async () => {
+    const { floors, turns } = await read().catch(e => { if (e.code !== 'ENOENT') throw e; return {}; });
+    return memberIds.every(id => floors?.some(r => r[0] === id) && turns?.some(r => r[0] === id));
+  }, 'fixture did not persist both member cursors');
+  await post(f, '/sessions/revoke-all', {});
+  const cursor = await read();
+  assert.equal(cursor.version, 2); assert.deepEqual(cursor.floors, []); assert.deepEqual(cursor.turns, []);
+  assert.equal((await status(f)).pushStatus.queueLength, 0);
 });
 
 test('internal leasing and user-only configuration cannot be called as MCP tools', async () => {

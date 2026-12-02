@@ -92,15 +92,16 @@ export function formatPush(event, rawTitle) {
   const data = { sessionId: event.sessionId, ...(event.memberId ? { target: event.target } : {}), title, event: eventName };
   const requestKey = event.requestId?.trim();
   if (requestKey && safeText(requestKey, 128) === requestKey) data.requestId = event.requestId;
+  const scopeHint = event.memberId ? 'pass sessionId and target; ' : '';
   let hint = '';
   if (event.type === 'turnEnd') Object.assign(data, { turn: event.turn, seq: event.seq, reason: event.reason,
     ...(event.error ? { error: event.error } : {}), assistant: event.assistant || '' });
   else if (event.type === 'approvalRequest') {
     Object.assign(data, { approvalId: event.id, toolName: event.toolName, callId: event.callId || null, reason: event.reason });
-    hint = 'Pending approval: dsh_decide_approval (do not infer consent from this notice).\n';
+    hint = `Pending approval: dsh_decide_approval (${scopeHint}do not infer consent from this notice).\n`;
   } else {
     Object.assign(data, { questionRequestId: event.id, questions: event.questions, ...(event.moreQuestions ? { moreQuestions: true } : {}) });
-    hint = 'Pending question: dsh_answer_question (only if authorized to answer).\n';
+    hint = `Pending question: dsh_answer_question (${scopeHint}only if authorized to answer).\n`;
   }
   return { title: `DSH · ${eventName} · ${title}`, body: `${SOURCE}\n${hint}${JSON.stringify(data)}` };
 }

@@ -174,13 +174,26 @@ export function createPushQueue({ directory, route, prepare, deliver, isPending,
   function cancel(predicate) {
     for (const item of jobs) if (predicate(item.event)) remove(item, 'cancelled');
   }
-  function forget(sessionId) {
-    if (closed || broken || !validId(sessionId)) return;
-    cancel(e => e.sessionId === sessionId || e.memberId === sessionId);
-    let dirty = floors.delete(sessionId);
-    for (const [k, [id]] of turns) if (id === sessionId) { turns.delete(k); dirty = true; }
+  function cursorIds() {
+    return [...new Set([...floors.keys(), ...Array.from(turns.values(), ([id]) => id)])];
+  }
+  function hasCursor(id) {
+    if (floors.has(id)) return true;
+    for (const [logId] of turns.values()) if (logId === id) return true;
+    return false;
+  }
+  function forgetMany(ids) {
+    if (closed || broken) return;
+    const removeIds = new Set(ids);
+    if (!removeIds.size) return;
+    cancel(e => removeIds.has(e.sessionId) || removeIds.has(e.memberId));
+    let dirty = false;
+    for (const id of removeIds) if (floors.delete(id)) dirty = true;
+    for (const [key, [id]] of turns) if (removeIds.has(id)) { turns.delete(key); dirty = true; }
     if (dirty) changed();
   }
+  function forget(id) { if (validId(id)) forgetMany([id]); }
+  async function flushCursors() { while (writing) await writing; }
   function reconcile({ resetBackoff = false } = {}) {
     if (resetBackoff) { pausedChannels.clear(); backoffs.clear(); }
     for (const item of jobs) check(item);
@@ -321,5 +334,5 @@ export function createPushQueue({ directory, route, prepare, deliver, isPending,
       backoffUntil: backoffUntil > now() ? backoffUntil : null,
       lastSuccessAt, lastErrorCode, lastError: ERRORS[lastErrorCode] ?? null, recent: recent.map(r => ({ ...r })) };
   }
-  return { enqueue, baseline, forget, reconcile, cancel, close, status, pull, watch, ack };
+  return { enqueue, baseline, cursorIds, hasCursor, hasFloor: id => floors.has(id), forget, forgetMany, flushCursors, reconcile, cancel, close, status, pull, watch, ack };
 }

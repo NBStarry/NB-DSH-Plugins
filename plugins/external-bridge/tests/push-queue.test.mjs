@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createPushQueue } from '../push-queue.js';
+import { createReversePush } from '../reverse-push.js';
 
 const DIRECT = 'direct', PULL = 'sidecar', OK = 'OK';
 const binding = { agentapiPath: '/synthetic-only/agentapi', conversationId: 'conversation-fixture-only' };
@@ -649,4 +650,91 @@ test('maxPulls bounds pending readers and close settles them without exposing a 
   await bounded(close(q), 'close queue');
   const [closed] = await bounded(waiting, 'release parked reader');
   if (closed.status === 'fulfilled') assert.deepEqual(closed.value, { leaseId: null });
+});
+
+test('restart reclaims verified orphan/archived member cursors but preserves cold and unverifiable owners', async t => {
+  const f = fixture(t), initial = f.open(), root = 'keep-lead', revoked = 'revoked-lead', active = 'active-lead';
+  const ids = [root, 'cold-member', 'revoked-member', 'archived-member', 'failed-member', 'legacy-missing', 'unavailable', 'wrong-header'];
+  for (const id of ids) { initial.baseline(id, 5); initial.enqueue(turn(8, id)); }
+  await f.close(initial);
+  const grants = new Set([root, active]);
+  const child = (id, parentSession) => ({ id, origin: 'subagent', parentSession, delegationDepth: 1 });
+  const persisted = new Map([
+    ['cold-member', child('cold-member', root)], ['revoked-member', child('revoked-member', revoked)],
+    ['archived-member', child('archived-member', root)], ['failed-member', child('failed-member', active)],
+    ['wrong-header', child('not-the-requested-id', revoked)],
+  ]);
+  const lead = { id: active, session: { id: active, header: { id: active }, seq: 0 } };
+  const teams = { tryMembership: a => a === lead ? { root: a, role: 'lead' } : undefined,
+    listMembers: () => [{ id: active, role: 'lead' }, { id: 'failed-member', role: 'teammate', status: 'failed' }] };
+  const arch = ['archived-member'], agents = new Map([[active, lead]]);
+  const ctx = { agents, workspaceRegistry: { archivedSessionIds: arch }, get(key) {
+    if (key === 'agentTeams') return teams;
+    if (key === 'sessionPersistence') return { async stat(id) {
+      if (id === 'unavailable') throw new Error('metadata unavailable');
+      return persisted.has(id) ? { header: persisted.get(id) } : undefined;
+    } };
+  } };
+  const store = { directory: f.directory, isAuthorized: id => grants.has(id), authorizedSessionIds: () => [...grants] };
+  const push = createReversePush(ctx, store, { isArchived: id => arch.includes(id), checkTeamScope: () => false });
+  try { await push.start(); push.detached(lead); await push.start(); }
+  finally { await push.stop(); }
+  const q = f.open();
+  assert.deepEqual(new Set(q.cursorIds()), new Set([root, 'cold-member', 'unavailable', 'wrong-header']));
+  assert.equal(q.enqueue(turn(8, root)), false, 'root turn remains deduplicated');
+  assert.equal(q.enqueue(turn(8, 'cold-member')), false, 'cold member turn remains deduplicated');
+  assert.equal(q.enqueue(turn(8, 'revoked-member')), true, 'revoked slot permits a new reservation');
+});
+
+test('revoking a Lead reclaims its cold member’s first-turn cursor without persistence lookup', async t => {
+  const f = fixture(t), id = 'first-child', parent = 'owner-lead';
+  const session = { id, header: { id, origin: 'subagent', parentSession: parent }, seq: 0 };
+  const agent = { id, session }, agents = new Map([[id, agent]]);
+  const scope = { sessionId: parent, memberId: id, target: 'worker', teamId: parent };
+  const config = { enabled: true, mode: PULL, events: { turnEnd: true }, agentapiPath: binding.agentapiPath };
+  let authorized = true;
+  const core = { isArchived: () => false, teamScope: a => a === agent ? scope : null, checkTeamScope: () => authorized,
+    takeTeamOrigin: () => ({ kind: 'plugin:@local/dsh-external-bridge', senderConversationId: binding.conversationId }), readTitleSafe: () => 'Fixture' };
+  const store = { directory: f.directory, isEnabled: () => true, isAuthorized: x => authorized && x === parent,
+    authorizedSessionIds: () => authorized ? [parent] : [], getAuthorization: () => authorized ? { push: { mode: 'inherit' } } : null, getPushConfig: () => config };
+  const push = createReversePush({ agents, workspaceRegistry: { archivedSessionIds: [] } }, store, core);
+  try {
+    await push.start();
+    const emit = (type, data, metadata = {}) => push.onEvent(session, { seq: session.seq++, type, data, ...metadata });
+    emit('turn/start', { turn: 1 }); emit('user/message', {}, { surfaceOp: 'append' }); emit('turn/end', { turn: 1 });
+    const { leaseId } = await bounded(push.rpc('push_pull', {}, signal()), 'first-turn lease');
+    await push.rpc('push_watch', { leaseId }, signal());
+    assert.deepEqual(push.rpc('push_ack', { leaseId, code: OK }, signal()), { accepted: true });
+    const cursor = () => JSON.parse(readFileSync(join(f.directory, 'push-cursors.json'), 'utf8'));
+    assert.deepEqual(cursor().floors, []); assert.deepEqual(cursor().turns, [[id, binding.conversationId, 2]]);
+    agents.delete(id); push.detached(agent);
+    authorized = false;
+    await push.forget(parent);
+    assert.deepEqual(cursor().turns, []);
+  } finally { await push.stop(); }
+});
+
+test('revoke during startup sweep retires already classified stored members', async t => {
+  const f = fixture(t), initial = f.open(), parent = 'race-lead', member = 'race-child';
+  for (const id of [member, ...Array.from({ length: 4 }, (_, i) => 'blocked-' + i)]) initial.baseline(id, 5);
+  await f.close(initial);
+  const blocked = deferred(), release = deferred(); let probes = 0;
+  let authorized = true;
+  const ctx = { agents: new Map(), workspaceRegistry: { archivedSessionIds: [] }, get: key => key === 'sessionPersistence' ? {
+    async stat(id) {
+      if (id === member) return { header: { id, origin: 'subagent', parentSession: parent } };
+      if (++probes === 4) blocked.resolve();
+      await release.promise;
+      return { header: { id: 'unrelated' } };
+    },
+  } : undefined };
+  const store = { directory: f.directory, isAuthorized: id => authorized && id === parent, authorizedSessionIds: () => authorized ? [parent] : [] };
+  const push = createReversePush(ctx, store, { isArchived: () => false, checkTeamScope: () => false });
+  try {
+    const startup = push.start(); await bounded(blocked.promise, 'startup metadata sweep');
+    authorized = false;
+    const revoke = push.forget(parent); release.resolve();
+    await Promise.all([startup, revoke]);
+  } finally { release.resolve(); await push.stop(); }
+  assert.equal(f.open().hasCursor(member), false);
 });

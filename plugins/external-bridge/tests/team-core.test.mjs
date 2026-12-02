@@ -6,7 +6,7 @@ import { createBridgeCore } from '../core.js';
 // Two Teams reuse the same human-facing name; object identity, not a field on the Agent, proves membership.
 function fixture(t, { service = true } = {}) {
   const live = new Map(), memberships = new Map(), rosters = new Map(), saved = new Map(), grants = new Map();
-  const archived = [], observations = [], wakes = [];
+  const archived = [], observations = [], wakes = [], audit = [];
   function agent(id, name, root) {
     const header = { id, cwd: '/synthetic', createdAt: 1, isSeeded: false,
       ...(root && { parentSession: root.id, origin: 'subagent', delegationDepth: 1 }) };
@@ -23,7 +23,7 @@ function fixture(t, { service = true } = {}) {
     rosters.get(root).push({ id, name, role, status: 'running', diagnostics: [] });
     return a;
   }
-  const lead = agent('root-A', 'lead'), worker = agent('member-A1', 'worker', lead), helper = agent('member-A2', 'helper', lead);
+  const lead = agent('root-A', 'coordinator'), worker = agent('member-A1', 'worker', lead), helper = agent('member-A2', 'helper', lead);
   const otherLead = agent('root-B', 'lead'), other = agent('member-B1', 'worker', otherLead);
   const teams = {
     tryMembership(a) { return a && live.get(a.id) === a ? memberships.get(a) : undefined; },
@@ -50,14 +50,14 @@ function fixture(t, { service = true } = {}) {
   const store = {
     isEnabled: () => true, isAuthorized: id => grants.has(id), getAuthorization: id => grants.get(id),
     authorizedSessionIds: () => [...grants.keys()], isApprovalAllowed: id => grants.get(id)?.allowApproval === true,
-    getPushConfig: () => ({ enabled: false, mode: 'direct' }), recordAudit() {},
+    getPushConfig: () => ({ enabled: false, mode: 'direct' }), recordAudit(entry) { audit.push(entry); },
   };
   const core = createBridgeCore(ctx, store);
   t.after(() => { core.close(); assert.deepEqual(wakes, []); });
   const grant = (a, allowApproval = true) => grants.set(a.id, { authorizedAt: 1, allowApproval });
   const rpc = (method, params = {}) => core.dispatchRpc(method, { sessionId: lead.id, ...params });
   const cold = a => { live.delete(a.id); rosters.get(memberships.get(a).root).find(r => r.id === a.id).status = 'inactive'; };
-  return { lead, worker, helper, otherLead, other, teams, core, rpc, grant, grants, archived, live, rosters, saved, observations, cold, ctx };
+  return { lead, worker, helper, otherLead, other, teams, core, rpc, grant, grants, archived, live, rosters, saved, observations, cold, ctx, audit };
 }
 
 test('official send binds only the verified relay before its receipt and never executes followup as steer', async t => {
@@ -67,10 +67,11 @@ test('official send binds only the verified relay before its receipt and never e
     assert.equal(caller, h.lead); assert.equal(request.target, 'worker'); assert.ok(!request.signal.aborted);
     sends++;
     const data = { id: 'from-native-team', role: 'user', source: { kind: 'agent-message', form: 'relay', senderSessionId: caller.id },
-      content: [{ type: 'text', text: 'Team message from lead:' }, ...request.content] };
+      content: [{ type: 'text', text: 'Team message from coordinator:' }, ...request.content] };
     const scope = h.core.teamScope(h.worker);
     assert.equal(h.core.takeTeamOrigin(h.core.teamScope(h.helper), data), null);
     assert.equal(h.core.takeTeamOrigin(scope, { ...data, source: { ...data.source, senderSessionId: h.otherLead.id } }), null);
+    assert.equal(h.core.takeTeamOrigin(scope, { ...data, content: [{ type: 'text', text: 'Team message from lead:' }, ...request.content] }), null);
     observed = h.core.takeTeamOrigin(scope, data);
     assert.equal(h.core.takeTeamOrigin(scope, data), null);
     return { messageId: data.id };
@@ -114,6 +115,15 @@ test('cancel addresses the verified member only; cold member is not woken', asyn
   const h = fixture(t); h.grant(h.lead); let cause, options;
   h.worker.cancel = (c, o) => { cause = c; options = o; };
   assert.equal((await h.rpc('cancel_turn', {target:'worker'})).memberId, h.worker.id); assert.equal(cause.kind, 'user'); assert.equal(options.keepInbox, false);
+  h.teams.interrupt = () => assert.fail('must use the exact Agent');
+  assert.equal((await h.rpc('cancel_turn', {target:'worker',clearQueue:false})).status, 'running');
+  assert.equal(options.keepInbox, true);
+  assert.equal(h.audit.at(-1).detail, 'clearQueue=false');
+  h.worker.cancel = undefined;
+  await assert.rejects(h.rpc('cancel_turn', {target:'worker'}), {code:'UNAVAILABLE'});
+  h.worker.cancel = () => { throw new Error('private implementation detail'); };
+  await assert.rejects(h.rpc('cancel_turn', {target:'worker'}), {code:'UNAVAILABLE',message:'Team member cancellation not confirmed'});
+  assert.equal(h.audit.at(-1).ok, false);
   h.cold(h.worker); assert.equal((await h.rpc('cancel_turn', {target:'worker'})).cancelled, false);
 });
 
@@ -137,10 +147,64 @@ test('after native receipt only the exact committed message consumes its source'
   const result = await h.rpc('team_send_member', {target: 'worker', text: 'x', replyTo: {conversationId: 'handle-one'}});
   assert.equal(result.messageId, 'receipt-id');
   const scope = h.core.teamScope(h.worker), data = { id: result.messageId, role:'user', source: { kind:'agent-message', form:'relay', senderSessionId:h.lead.id },
-    content:[{type:'text',text:'Team message from lead:'}, ...content] };
+    content:[{type:'text',text:'Team message from coordinator:'}, ...content] };
   assert.equal(h.core.takeTeamOrigin(scope, {...data,id:'other-id'}), null);
   assert.equal(h.core.takeTeamOrigin(scope, data).senderConversationId, 'handle-one');
   assert.equal(h.core.takeTeamOrigin(scope, data), null);
+});
+
+test('member model reflects current runtime model and independently falls back per valid field', async t => {
+  const h = fixture(t); h.grant(h.lead);
+  const row = h.rosters.get(h.lead).find(r => r.name === 'worker');
+  Object.assign(row, { model: 'roster-model', provider: 'roster-provider' });
+  let state = { model: 'first-model', provider: 'live-provider' };
+  h.worker.model = { current: () => state };
+  const get = async () => (await h.rpc('team_status')).members.find(r => r.target === 'worker');
+  assert.equal((await get()).model, 'first-model');
+  state = { model: 'switched-model', provider: { id: 'bad-shape' } };
+  assert.equal((await get()).model, 'switched-model');
+  assert.equal((await get()).provider, 'roster-provider');
+  h.worker.model.current = () => { throw new Error('not displayable'); };
+  assert.equal((await get()).model, 'roster-model');
+});
+
+test('approval hold suppresses only interactions and preserves sends, origin and terminal waits', async t => {
+  const h = fixture(t); h.grant(h.lead);
+  const waiting = h.rpc('wait_turn', { target: 'worker', sinceSeq: 0, timeoutMs: 5000 });
+  await nextTick();
+  const asked = approval(h, h.worker, () => Promise.resolve('unavailable'));
+  assert.equal((await waiting).event, 'approval_pending');
+  const terminal = h.rpc('wait_turn', { target: 'helper', sinceSeq: 0, timeoutMs: 5000 });
+  let unlock, admitted, native;
+  const started = new Promise(resolve => { admitted = resolve; });
+  h.teams.sendMessage = async (lead, request) => { native = request; admitted(); await new Promise(r => { unlock = r; }); return { messageId: 'approval-switch-send' }; };
+  const sending = h.rpc('team_send_member', { target: 'helper', text: 'go', replyTo: { conversationId: 'still-bound' } });
+  await started; const release = h.core.holdTeam(h.lead.id, true);
+  assert.ok(!native.signal.aborted);
+  assert.equal(await asked, 'unavailable');
+  assert.equal(await approval(h, h.worker, () => Promise.resolve('allowed-once')), 'allowed-once');
+  assert.deepEqual(h.core.pendingSummary().approvals, []);
+  const qAnswered = { answers: [] };
+  assert.deepEqual(await question(h, h.worker, () => Promise.resolve(qAnswered)), qAnswered);
+  h.grant(h.lead, false); h.core.onApprovalDisabled(h.lead.id); release();
+  assert.ok(!native.signal.aborted); unlock();
+  assert.equal((await sending).messageId, 'approval-switch-send');
+  const origin = h.core.takeTeamOrigin(h.core.teamScope(h.helper), { id: 'approval-switch-send', role: 'user',
+    source: {kind:'agent-message',form:'relay',senderSessionId:h.lead.id},
+    content: [{type:'text',text:'Team message from coordinator:'}, ...native.content] });
+  assert.equal(origin.senderConversationId, 'still-bound');
+  const end = {seq: 1, type:'turn/end', data:{turn:1,reason:{kind:'completed'}}};
+  h.saved.get(h.helper.id).events.push(end); h.core.onSessionEvent(h.helper.session, end);
+  assert.equal((await terminal).event, 'turn_end');
+});
+
+test('a permission hold entered synchronously by the UI provider cannot register a late external interaction', async t => {
+  const h = fixture(t); h.grant(h.lead);
+  let release;
+  assert.equal(await approval(h, h.worker, () => { release = h.core.holdTeam(h.lead.id, true); return 'unavailable'; }), 'unavailable');
+  assert.deepEqual(h.core.pendingSummary().approvals, []); release();
+  assert.deepEqual(await question(h, h.worker, () => { release = h.core.holdTeam(h.lead.id, true); return {answers:[]}; }), {answers:[]});
+  assert.deepEqual(h.core.pendingSummary().questions, []); release();
 });
 
 const denied = err => ['FORBIDDEN', 'NOT_FOUND', 'INVALID_REQUEST'].includes(err.code);

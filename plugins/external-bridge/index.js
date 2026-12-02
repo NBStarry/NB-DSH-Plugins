@@ -257,14 +257,15 @@ export function apply(ctx, config = {}) {
       }
       // Apply the narrow gate before any asynchronous eligibility query; approval changes do not cancel unrelated turns.
       const changingGrant = !authorized || !store.isAuthorized(sessionId);
-      const release = !authorized || allowApproval === false ? core.holdTeam(sessionId, authorized) : undefined;
-      if (release) push.clearTeam(sessionId);
+      const disablingApproval = authorized && allowApproval === false;
+      const release = !authorized || disablingApproval ? core.holdTeam(sessionId, disablingApproval) : undefined;
+      if (!authorized) push.clearTeam(sessionId);
       try {
-        await push.change(e => e.sessionId === sessionId && (changingGrant || (allowApproval === false && (e.memberId || e.type !== 'turnEnd'))), async () => {
+        await push.change(e => e.sessionId === sessionId && (changingGrant || (disablingApproval && e.type !== 'turnEnd')), async () => {
           if (authorized) await core.inspectSessionEligibility(sessionId, request.signal);
           await store.setSessionAuthorization(sessionId, { authorized, allowApproval, requireAuthorized });
-          if (!authorized) { core.onSessionRevoked(sessionId); push.forget(sessionId); }
-          else if (allowApproval === false) { core.onApprovalDisabled(sessionId); push.clearTeam(sessionId); }
+          if (!authorized) { core.onSessionRevoked(sessionId); await push.forget(sessionId); }
+          else if (disablingApproval) core.onApprovalDisabled(sessionId);
         });
       } finally { release?.(); }
       return jsonResponse(200, await buildUiStatus(request.signal));
@@ -281,8 +282,8 @@ export function apply(ctx, config = {}) {
         await push.change(() => true, async () => {
           const ids = store.authorizedSessionIds();
           await store.revokeAllSessions();
-          for (const id of ids) push.forget(id);
           core.onRevokeAll();
+          await Promise.all(ids.map(id => push.forget(id)));
         });
       } finally { release(); }
       return jsonResponse(200, await buildUiStatus(request.signal));

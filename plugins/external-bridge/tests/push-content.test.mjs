@@ -30,6 +30,22 @@ test('interactive summaries retain exact bridge IDs, bounded options and the exi
   assert.match(questions.body, /dsh_answer_question/); assert.doesNotMatch(questions.body, /do not send/);
 });
 
+test('member interaction notices name both scope arguments without changing root notices', () => {
+  for (const [type, tool, advice] of [
+    ['approvalRequest', 'dsh_decide_approval', 'do not infer consent from this notice'],
+    ['questionRequest', 'dsh_answer_question', 'only if authorized to answer'],
+  ]) {
+    const event = { sessionId: 'lead-id', id: 'request-id', type };
+    const root = formatPush(event, 'Work');
+    const child = formatPush({ ...event, memberId: 'child-id', target: 'worker' }, 'Work');
+    assert.ok(root.body.split('\n')[1].endsWith(tool + ' (' + advice + ').'));
+    assert.ok(child.body.split('\n')[1].endsWith(tool + ' (pass sessionId and target; ' + advice + ').'));
+    assert.equal(unpack(child).sessionId, 'lead-id');
+    assert.equal(unpack(child).target, 'worker');
+    assert.doesNotMatch(child.body, /child-id/);
+  }
+});
+
 const assistant = text => assistantText([{ type: 'text', text }]);
 const approval = reason => pendingEvent('approvalRequest', { sessionId: 's', approvalId: 'ap-1', toolName: 'sample', reason });
 const sha = '0522def8a2302f05190f283836bc0613491f6014';

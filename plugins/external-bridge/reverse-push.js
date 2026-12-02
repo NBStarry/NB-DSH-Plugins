@@ -13,6 +13,77 @@ const sameScope = (a, b) => a && b && a.sessionId === b.sessionId && a.memberId 
 export function createReversePush(ctx, store, core) {
   let queue, listening = false, edits = Promise.resolve();
   const holds = new Set(), sessions = new Map(), peers = new Map();
+  const memberParents = new Map();
+  let sweep;
+
+  function retired(id, parent) {
+    const archived = ctx.workspaceRegistry?.archivedSessionIds;
+    if (Array.isArray(archived) && (archived.includes(id) || archived.includes(parent))) return true;
+    if (!parent) return false;
+    if (!store.isAuthorized(parent)) return true;
+    const lead = ctx.agents.get(parent);
+    if (!isOrdinaryLiveAgent(lead, parent)) return false;
+    try {
+      const teams = ctx.get?.('agentTeams') ?? ctx.agentTeams;
+      const role = teams?.tryMembership(lead);
+      if (role?.role !== 'lead' || role.root !== lead) return false;
+      const rows = teams.listMembers(lead);
+      if (!Array.isArray(rows) || !rows.some(row => row.id === parent && row.role === 'lead')) return false;
+      const match = rows.filter(row => row.id === id);
+      return !match.length || (match.length === 1 && match[0].role === 'teammate' && match[0].status === 'failed');
+    } catch { return false; }
+  }
+
+  function sweepCursors() {
+    if (!queue || !listening) return;
+    if (sweep) return sweep;
+    const current = queue;
+    const ids = current.cursorIds(), removals = new Map();
+    if (!ids.length) return;
+    sweep = (async () => {
+      const signal = AbortSignal.timeout(2000);
+      let abort;
+      const timeout = new Promise(resolve => {
+        abort = () => resolve();
+        signal.addEventListener('abort', abort, { once: true });
+      });
+      let next = 0;
+      const inspect = async () => {
+        while (next < ids.length && !signal.aborted && current === queue) {
+          const id = ids[next++];
+          try {
+            const live = ctx.agents.get(id);
+            const known = memberParents.get(id);
+            if (known || retired(id)) { removals.set(id, () => retired(id, known)); continue; }
+            if (store.isAuthorized(id)) continue;
+            const persistence = ctx.get?.('sessionPersistence');
+            if (!live && !persistence?.stat) continue;
+            const snapshot = live ? { header: live.session?.header } : await persistence.stat(id, { signal });
+            if (signal.aborted || current !== queue || (!live && ctx.agents.get(id))) continue;
+            if (!snapshot) { removals.set(id, () => !ctx.agents.get(id) && !store.isAuthorized(id)); continue; }
+            const header = snapshot.header;
+            if (header?.id !== id) continue;
+            if (isOrdinaryHeader(header, id)) removals.set(id, () => !store.isAuthorized(id));
+            else if (header.origin === 'subagent' && typeof header.parentSession === 'string' && header.parentSession &&
+              header.parentSession !== id && (header.delegationDepth === undefined || header.delegationDepth === 1)) {
+              const parent = header.parentSession;
+              if (current.hasCursor(id) && !memberParents.has(id)) memberParents.set(id, parent);
+              removals.set(id, () => retired(id, memberParents.get(id)));
+            }
+          } catch { /* An unavailable or unverifiable header does not retire a cursor. */ }
+        }
+      };
+      try { await Promise.race([Promise.all(Array.from({ length: 4 }, inspect)), timeout]); }
+      finally { signal.removeEventListener('abort', abort); }
+      if (current !== queue) return;
+      const confirmed = [...removals].filter(([id, verify]) => current.hasCursor(id) && verify()).map(([id]) => id);
+      for (const id of confirmed) { memberParents.delete(id); sessions.delete(id); }
+      current.forgetMany(confirmed);
+      for (const id of store.authorizedSessionIds()) baseline(id);
+      await current.flushCursors();
+    })().catch(() => { /* Unverifiable cursors are retained. */ }).finally(() => { sweep = undefined; });
+    return sweep;
+  }
 
   function permitted(e, config = store.getPushConfig()) {
     if (!listening || !store.isEnabled() || !config.enabled || !config.events[e.type] || core.isArchived(e.sessionId)) return null;
@@ -51,8 +122,10 @@ export function createReversePush(ctx, store, core) {
     if (!Number.isSafeInteger(seq) || seq < 0) return;
     // Do not read or reconstruct history. An already-open turn has unknown ownership.
     const state = { session, scope, seq: seq - 1, turn: null };
-    sessions.set(session.id, state);
     queue?.baseline(session.id, seq - 1);
+    if (seq > 0 && !queue?.hasFloor(session.id)) return;
+    sessions.set(session.id, state);
+    if (scope.memberId && queue?.hasFloor(scope.memberId)) memberParents.set(scope.memberId, scope.sessionId);
     return state;
   }
   function baseline(id, session = ctx.agents.get(id)?.session) {
@@ -66,6 +139,7 @@ export function createReversePush(ctx, store, core) {
     queue ??= createPushQueue({ directory: store.directory, route, prepare, deliver: deliverAgentapi, isPending: core.isPending });
     listening = true;
     for (const id of store.authorizedSessionIds()) baseline(id);
+    return sweepCursors();
   }
 
   function addCaller(scope, turn, source, lastAt) {
@@ -89,6 +163,10 @@ export function createReversePush(ctx, store, core) {
   }
   function offer(event, turn) {
     for (const notice of notices(event, turn)) queue?.enqueue(notice);
+    // Even a dropped turn can reserve a recipient cursor, including seq 0 start with no floor.
+    if (event.type === 'turnEnd' && event.memberId && queue?.hasCursor(event.memberId)) {
+      memberParents.set(event.memberId, event.sessionId);
+    }
   }
 
   function onEvent(session, event) {
@@ -107,12 +185,13 @@ export function createReversePush(ctx, store, core) {
           const boundary = ctx.agents.turnBoundaryOf?.(session);
           if (!Number.isSafeInteger(boundary?.openTurnStartSeq) || boundary.openTurnStartSeq >= seq || !Number.isSafeInteger(boundary.lastTurn)) return;
           state = attach(session, scope, seq);
+          if (!state) return;
           state.turn = { number: boundary.lastTurn, callers: new Map(), assistant: '' };
         } else return;
       }
     } else if (state?.session !== session || state.scope.memberId || !store.isAuthorized(id) || !isOrdinaryHeader(session.header, id) || core.isArchived(id) ||
         (live && (!isOrdinaryLiveAgent(live, id) || live.session !== session))) return;
-    if (seq <= state.seq) return;
+    if (!state || seq <= state.seq) return;
     state.seq = seq;
     if (type === 'turn/start') {
       state.turn = Number.isSafeInteger(data?.turn) && data.turn >= 0 ? { number: data.turn, callers: new Map(), assistant: '' } : null;
@@ -177,11 +256,15 @@ export function createReversePush(ctx, store, core) {
   }
   function forget(id) {
     clearTeam(id);
-    sessions.delete(id); peers.delete(id); queue?.forget(id);
+    sessions.delete(id); peers.delete(id);
+    const owned = [...memberParents].filter(([child, parent]) => child === id || parent === id).map(([child]) => child);
+    for (const child of owned) memberParents.delete(child);
+    queue?.forgetMany([id, ...owned]);
+    return sweepCursors() ?? queue?.flushCursors();
   }
   function archived(ids) {
     if (!Array.isArray(ids)) return;
-    for (const id of ids) { clearTeam(id); sessions.delete(id); peers.delete(id); }
+    for (const id of ids) void forget(id);
     if (ids.length) queue?.cancel(e => ids.includes(e.sessionId));
     for (const id of store.authorizedSessionIds()) baseline(id);
   }
@@ -190,6 +273,7 @@ export function createReversePush(ctx, store, core) {
       if (scope.memberId && (!id || id === scope.sessionId) && !core.checkTeamScope(scope)) sessions.delete(logId);
     }
     queue?.cancel(e => e.memberId && (!id || e.sessionId === id) && !core.checkTeamScope(e, { allowColdRoster: e.type === 'turnEnd' }));
+    void sweepCursors();
   }
 
   const emptyRelays = () => RELAY_SURFACES.map(surface => ({ surface, count: 0 }));
@@ -230,8 +314,8 @@ export function createReversePush(ctx, store, core) {
     settled: e => queue?.cancel(item => item.type === e.type && item.sessionId === e.sessionId && item.id === e.id),
     detached({ id, session }) {
       if (sessions.get(id)?.session === session) sessions.delete(id);
-      revalidateTeam(id);
+      queue?.cancel(e => e.memberId && e.sessionId === id && !core.checkTeamScope(e, { allowColdRoster: e.type === 'turnEnd' }));
     },
-    async stop() { listening = false; sessions.clear(); peers.clear(); const old = queue; queue = undefined; await old?.close(); },
+    async stop() { listening = false; sessions.clear(); peers.clear(); memberParents.clear(); const old = queue; queue = undefined; await old?.close(); await sweep; },
   };
 }

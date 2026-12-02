@@ -40,7 +40,7 @@ export function createTeamAccess(ctx, { assertAuthorized, isArchived, isOrdinary
     const rows = serviceRead(() => teams.listMembers(lead));
     if (!Array.isArray(rows) || rows.filter(r => r?.role === 'lead' || r?.id === sessionId || r?.name === m.name).length !== 1 ||
         !rows.some(r => r?.id === sessionId && r.role === 'lead' && r.name === m.name && ['running', 'inactive'].includes(r.status))) throw forbidden();
-    return { teams, lead, teamId: m.id, rows };
+    return { teams, lead, teamId: m.id, leadName: m.name, rows };
   }
 
   function member(root, target) {
@@ -101,6 +101,13 @@ export function createTeamAccess(ctx, { assertAuthorized, isArchived, isOrdinary
     } catch { return false; }
   }
 
+  function leadName(scope) {
+    try {
+      const root = roster(scope.sessionId), b = member(root, scope.target);
+      return b.agent && b.scope.memberId === scope.memberId && b.scope.teamId === scope.teamId ? root.leadName : null;
+    } catch { return null; }
+  }
+
   async function status(sessionId, signal) {
     abort(signal);
     const root = roster(sessionId);
@@ -123,8 +130,12 @@ export function createTeamAccess(ctx, { assertAuthorized, isArchived, isOrdinary
     for (const b of verified) {
       if (!check(b.scope)) continue;
       const row = final.rows.find(r => r?.id === b.scope.memberId);
-      members.push({ target: b.scope.target, memberId: b.scope.memberId, role: 'teammate', status: row.status, live: !!ctx.agents.get(b.scope.memberId),
-        model: safeText(b.agent?.options?.model ?? row.model, 100), provider: safeText(b.agent?.options?.provider ?? row.provider, 100), description: safeText(row.description, 200) });
+      const agent = ctx.agents.get(b.scope.memberId);
+      let current;
+      try { current = agent?.model?.current?.(); } catch { /* older or unavailable model state */ }
+      const field = (value, fallback) => safeText(typeof value === 'string' && value.trim() ? value : fallback, 100);
+      members.push({ target: b.scope.target, memberId: b.scope.memberId, role: 'teammate', status: row.status, live: !!agent,
+        model: field(current?.model, row.model), provider: field(current?.provider, row.provider), description: safeText(row.description, 200) });
     }
     const board = taskBoard(final);
     if (!final.rows.some(r => teammateRow(r, sessionId)) && !board?.length) throw notTeam();
@@ -140,5 +151,5 @@ export function createTeamAccess(ctx, { assertAuthorized, isArchived, isOrdinary
       return !!r.lead && (r.rows.some(row => teammateRow(row, sessionId)) || !!taskBoard(r)?.length);
     } catch { return false; }
   }
-  return { scope, resolve, check, status, hasTeam };
+  return { scope, resolve, check, status, hasTeam, leadName };
 }
