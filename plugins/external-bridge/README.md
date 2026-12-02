@@ -115,8 +115,18 @@ Free-text fields are capped (assistant 1,600 characters; error 400; approval rea
 - Revoke one session, revoke all, or switch off the bridge or Reverse Push to discard pending work and interrupt in-flight delivery. Disabling an event or changing a recipient also cancels affected work rather than rerouting it. **A message already accepted by Antigravity cannot be recalled.**
 - This is best-effort notification, not a durable mailbox or exactly-once protocol. A crash after reserving the cursor can lose a notification. A child timeout or lost acknowledgement after possible delivery is **unknown** and is not automatically retried. If a notice is missing, check the target conversation first, then use the existing `dsh_read_recent` or pending-request list for the still-authorized DSH session.
 
-## Tests
+## Waiting for a DSH reply (0.5)
+
+Use `dsh_send` with the exact `replyTo` of the current AGY conversation. The status represents that accepted **dispatch**, not all work in the DSH session. It advances when the inbox message enters a committed turn, when that turn needs approval or an answer, and when the terminal notice is queued and acknowledged. Acknowledged delivery is not proof the turn succeeded. `dsh_team_send_member` retains its existing behavior; it does not use this status card.
+
+- **Inline status**: [Antigravity App with MCP Apps support](https://antigravity.google/docs/mcp-apps/) shows a compact card that refreshes every three seconds while pending. Use `waitMs: 0` (or omit it) to see the card immediately after acceptance rather than after an explicit wait. Non-App clients keep the original text receipt. The hidden read-only helper is advertised only to clients that negotiate the [MCP Apps extension](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx); it also needs the exact session and message IDs and a still-authorized session.
+- **Sidebar titles are not enabled in this build**. The private `push_wait_state` snapshot groups by exact surface (unpinned dispatches are grouped under App). Title prefix, custom-title restoration, and restart reconciliation are covered by a source-only prototype with a `0600` journal and a conditional-write test adapter. The shipped Antigravity 2.37 `UpdateConversation` request has no atomic title precondition. A second read would still let a concurrent manual rename be overwritten, so the sidecar does not issue title requests or write a title journal, even if `DSH_BRIDGE_TITLE_SYNC=1` is set. This does not affect normal reply delivery.
+- **Bounds**: At most 128 active records across the Host; tracking at capacity does not prevent dispatch or reverse delivery. Active records expire after one hour. Terminal statuses are kept for at most 15 minutes (512 latest) and use only an in-memory receipt. The Host does not persist waiting records or message content. Revoke or archive prevents further status disclosure, even for a known receipt.
+
+## Tests and rebuilding the App
 
 ```sh
 npm --prefix plugins/external-bridge test
 ```
+
+The HTML is generated and committed so installing the bridge needs no SDK or build tools. To reproduce it, use Bun 1.3.11 and extract the published `@modelcontextprotocol/ext-apps@2.0.4` tarball in a scratch directory. From the repository root run `node plugins/external-bridge/ui/build.mjs /absolute/scratch/package`. The script checks the SDK's SHA-256 and emits one HTML file with hash-only script/style CSP. Upstream license notices ship alongside it.

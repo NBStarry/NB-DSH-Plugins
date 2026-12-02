@@ -58,7 +58,7 @@ test('root MCP sends retain the 0.3 exact return address and legacy calls', asyn
   assert.equal(r.properties.conversationId.pattern, '^[A-Za-z0-9][A-Za-z0-9._:-]*$');
   for (const [id, valid] of [['a._:-Z99', true], ['a\n', false], [' abc', false], ['-x', false]]) assert.equal(new RegExp(r.properties.conversationId.pattern).test(id), valid);
   const calls = [], mcp = createMcpHandler({ rpc: (method, params) => { calls.push([method, params]); return { accepted: true }; } });
-  const init = await mcp({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }); assert.equal(init.result.serverInfo.version, '0.4.0');
+  const init = await mcp({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }); assert.equal(init.result.serverInfo.version, '0.5.0');
   const base = { sessionId: 'dsh-target', text: 'test task' };
   for (const args of [base, { ...base, replyTo: { conversationId: 'origin-7', title: 'Caller', surface: 'ide' } }]) {
     await mcp({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'dsh_send', arguments: args } });

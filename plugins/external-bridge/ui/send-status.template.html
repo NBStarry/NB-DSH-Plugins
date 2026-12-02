@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- CSP -->
+<style>
+:root { color-scheme: light dark; font: 13px/1.35 var(--font-sans, system-ui, sans-serif); }
+* { box-sizing: border-box; }
+body { margin: 0; color: var(--color-text-primary, CanvasText); }
+#dispatch {
+  min-height: 62px; min-width: 0; padding: 8px 10px 8px 13px;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 10px; align-items: center;
+  background: var(--color-background-primary, Canvas);
+  border: 1px solid var(--color-border-primary, color-mix(in srgb, CanvasText 28%, Canvas));
+  border-radius: 8px;
+}
+.copy { min-width: 0; display: grid; align-content: center; gap: 3px; }
+.heading { min-width: 0; display: flex; align-items: center; gap: 7px; font-weight: 650; }
+.dot { width: 8px; height: 8px; flex: 0 0 8px; background: currentColor; border-radius: 50%; opacity: .75; }
+[data-state="waiting_approval"] .dot, [data-state="waiting_question"] .dot { background: light-dark(#975900, #ffd391); }
+[data-state="delivered"] .dot { background: light-dark(#1c7452, #79d8ae); }
+[data-state="failed"] .dot { background: light-dark(#ad322e, #ffa498); }
+.heading span:last-child, #session { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.detail { min-width: 0; display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 9px; color: var(--color-text-secondary, CanvasText); }
+#session { min-width: 0; flex: 0 1 auto; max-width: 100%; }
+#elapsed, #relay { white-space: nowrap; font-variant-numeric: tabular-nums; }
+#refresh {
+  display: grid; place-items: center; min-width: 44px; min-height: 44px; padding: 0;
+  border: 1px solid var(--color-border-secondary, transparent); border-radius: 6px;
+  background: var(--color-background-secondary, transparent); color: inherit; cursor: pointer;
+}
+#refresh:hover:not(:disabled) { border-color: currentColor; }
+#refresh:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
+#refresh:disabled { opacity: .52; cursor: default; }
+#refresh svg { width: 16px; height: 16px; }
+</style>
+</head>
+<body>
+<section id="dispatch" data-state="connecting" aria-label="DSH dispatch">
+  <div class="copy">
+    <div class="heading" role="status" aria-atomic="true"><span class="dot" aria-hidden="true"></span><span id="state">Waiting for receipt</span></div>
+    <div class="detail"><span id="session">DSH session</span><span id="elapsed">—</span><span id="relay">Relay —</span></div>
+  </div>
+  <button type="button" id="refresh" aria-label="Refresh dispatch status" disabled>
+    <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/></svg>
+  </button>
+</section>
+<!-- APP -->
+</body>
+</html>

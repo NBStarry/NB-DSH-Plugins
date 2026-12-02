@@ -85,18 +85,18 @@ export function createReversePush(ctx, store, core) {
     return sweep;
   }
 
-  function permitted(e, config = store.getPushConfig()) {
+  function permitted(e, config = store.getPushConfig(), committed = false) {
     if (!listening || !store.isEnabled() || !config.enabled || !config.events[e.type] || core.isArchived(e.sessionId)) return null;
     const auth = store.getAuthorization(e.sessionId);
     if (!auth || auth.push.mode === 'off' || (e.type !== 'turnEnd' && !auth.allowApproval)) return null;
-    for (const held of holds) if (held(e)) return null;
+    if (!committed) for (const held of holds) if (held(e)) return null;
     if (e.memberId) return core.checkTeamScope(e, { allowColdRoster: e.type === 'turnEnd' }) ? auth : null;
     const live = ctx.agents.get(e.sessionId);
     return live && !isOrdinaryLiveAgent(live, e.sessionId) ? null : auth;
   }
 
-  function route(e) {
-    const config = store.getPushConfig(), auth = permitted(e, config);
+  function route(e, committed = false) {
+    const config = store.getPushConfig(), auth = permitted(e, config, committed);
     if (!auth || (e.memberId && !e.peer) || (e.type !== 'turnEnd' && !core.isPending(e))) return null;
     if (e.peer?.surface && config.mode !== 'sidecar') return null;
     const conversationId = e.peer?.conversationId ?? (auth.push.conversationId || config.defaultConversationId);
@@ -136,7 +136,7 @@ export function createReversePush(ctx, store, core) {
   }
 
   function start() {
-    queue ??= createPushQueue({ directory: store.directory, route, prepare, deliver: deliverAgentapi, isPending: core.isPending });
+    queue ??= createPushQueue({ directory: store.directory, route, prepare, deliver: deliverAgentapi, isPending: core.isPending, onOutcome: core.dispatchSettled });
     listening = true;
     for (const id of store.authorizedSessionIds()) baseline(id);
     return sweepCursors();
@@ -162,7 +162,11 @@ export function createReversePush(ctx, store, core) {
       ({ ...event, peer: { conversationId, surface }, requestId })) : [event];
   }
   function offer(event, turn) {
-    for (const notice of notices(event, turn)) queue?.enqueue(notice);
+    const recipients = notices(event, turn);
+    core.dispatchTurnEnd?.(event, recipients);
+    for (const notice of recipients) {
+      if (!queue?.enqueue(notice)) core.dispatchSettled?.(notice, 'dropped', 'DELIVERY_UNAVAILABLE');
+    }
     // Even a dropped turn can reserve a recipient cursor, including seq 0 start with no floor.
     if (event.type === 'turnEnd' && event.memberId && queue?.hasCursor(event.memberId)) {
       memberParents.set(event.memberId, event.sessionId);
@@ -197,11 +201,18 @@ export function createReversePush(ctx, store, core) {
       state.turn = Number.isSafeInteger(data?.turn) && data.turn >= 0 ? { number: data.turn, callers: new Map(), assistant: '' } : null;
       return;
     }
+    if (!state.turn && !scope && type === 'user/message' && event.surfaceOp === 'append' && seq === session.seq - 1 && data?.source?.kind === MESSAGE_SOURCE_KIND) {
+      const boundary = ctx.agents.turnBoundaryOf?.(session);
+      if (Number.isSafeInteger(boundary?.openTurnStartSeq) && boundary.openTurnStartSeq < seq && Number.isSafeInteger(boundary.lastTurn)) {
+        state.turn = { number: boundary.lastTurn, callers: new Map(), assistant: '' };
+      }
+    }
     const turn = state.turn;
     if (!turn) return;
     if (type === 'user/message') {
       if (event.surfaceOp === 'append') {
         const source = scope ? core.takeTeamOrigin(scope, data) : data?.source;
+        if (!scope) core.dispatchAdmitted?.(session, event, turn.number);
         addCaller(state.scope, turn, source, Number.isFinite(event.time) ? event.time : Date.now());
       }
       return;
@@ -209,7 +220,7 @@ export function createReversePush(ctx, store, core) {
     if (data?.turn !== turn.number) return;
     if (type === 'assistant/message') {
       // Only the last assistant message in this turn, even if it has no public text.
-      turn.assistant = notices({ ...state.scope, type: 'turnEnd' }, turn).some(route)
+      turn.assistant = notices({ ...state.scope, type: 'turnEnd' }, turn).some(notice => route(notice))
         ? assistantText(data.message?.content ?? data.content) : '';
       return;
     }
@@ -233,7 +244,8 @@ export function createReversePush(ctx, store, core) {
   async function change(affects, work, resetBackoff = false) {
     // Close the affected gate before any asynchronous policy inspection or write.
     holds.add(affects);
-    queue?.cancel(affects);
+    const held = [];
+    queue?.cancel(affects, e => held.push(e));
     for (const { scope, turn } of sessions.values()) {
       if (turn?.assistant && notices({ ...scope, type: 'turnEnd' }, turn).every(affects)) turn.assistant = '';
     }
@@ -244,6 +256,8 @@ export function createReversePush(ctx, store, core) {
     finally {
       for (const id of store.authorizedSessionIds()) baseline(id);
       holds.delete(affects);
+      if (saved) core.dispatchPolicy?.(affects);
+      for (const e of held) core.dispatchSettled?.(e, 'cancelled');
       queue?.reconcile({ resetBackoff: resetBackoff && saved });
     }
   }
@@ -294,7 +308,22 @@ export function createReversePush(ctx, store, core) {
     return { pushEnabled: allowed && EVENT_TYPES.some(type => !!permitted({ sessionId, type })), recentPeers: allowed ? peers.get(sessionId) ?? [] : [] };
   }
 
+  function dispatchMeta(sessionId, peer) {
+    // Status reads the committed policy. Actual enqueue/watch/ACK still enforce live holds.
+    const pushEnabled = !!route({ sessionId, peer, type: 'turnEnd' }, true);
+    const relayOnline = pushEnabled && store.getPushConfig().mode === 'sidecar'
+      ? queue?.status().relays.find(r => r.surface === (peer?.surface ?? 'app'))?.count ?? 0 : 0;
+    return { pushEnabled, relayOnline };
+  }
+
   function rpc(method, params, signal) {
+    if (method === 'push_wait_state') {
+      if (!params || typeof params !== 'object' || Array.isArray(params) || Object.keys(params).some(k => k !== 'surface') || !isRelaySurface(params.surface)) {
+        throw bridgeError('INVALID_REQUEST', 'An exact relay surface is required');
+      }
+      return listening && store.isEnabled() && store.getPushConfig().enabled && store.getPushConfig().mode === 'sidecar'
+        ? core.waitState(params.surface) : { conversations: [] };
+    }
     if (!listening || !store.isEnabled() || !store.getPushConfig().enabled || store.getPushConfig().mode !== 'sidecar') {
       throw bridgeError('PUSH_DISABLED', 'Sidecar channel is not enabled', 503);
     }
@@ -310,7 +339,7 @@ export function createReversePush(ctx, store, core) {
     if (method === 'push_watch') return queue.watch(leaseId, signal, workerId);
     return queue.ack({ leaseId, code, workerId });
   }
-  return { start, onEvent, change, baseline, forget, archived, clearTeam, revalidateTeam, status, summary, describe, rpc, pending,
+  return { start, onEvent, change, baseline, forget, archived, clearTeam, revalidateTeam, status, summary, describe, dispatchMeta, rpc, pending,
     settled: e => queue?.cancel(item => item.type === e.type && item.sessionId === e.sessionId && item.id === e.id),
     detached({ id, session }) {
       if (sessions.get(id)?.session === session) sessions.delete(id);

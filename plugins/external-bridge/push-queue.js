@@ -50,7 +50,7 @@ function loadCursors(path, floors, turns, pending) {
   finally { if (fd !== undefined) closeSync(fd); }
 }
 
-export function createPushQueue({ directory, route, prepare, deliver, isPending, now = Date.now,
+export function createPushQueue({ directory, route, prepare, deliver, isPending, onOutcome, now = Date.now,
   maxQueue = 64, maxAttempts = 3, maxPulls = 4, globalIntervalMs = 1000, sessionIntervalMs = 3000,
   backoffMs = 1000, leaseMs = 30_000, pullMs = 25_000, maxPending = MAX_PENDING }) {
   const path = join(directory, 'push-cursors.json');
@@ -109,13 +109,15 @@ export function createPushQueue({ directory, route, prepare, deliver, isPending,
     return r && r.mode === item.route.mode && r.surface === item.route.surface &&
       r.agentapiPath === item.route.agentapiPath && r.conversationId === item.route.conversationId;
   }
-  function remove(item, status) {
+  function remove(item, status, code) {
     if (!jobs.delete(item)) return;
     if (active.get(item.channel) === item) active.delete(item.channel);
     clearTimeout(item.expiry);
     item.unwatch?.();
     item.controller?.abort();
-    record(item.event, status); schedule();
+    record(item.event, status);
+    try { onOutcome?.(item.event, status, code); } catch { /* outcome observers cannot disrupt the queue */ }
+    schedule();
   }
   function check(item) {
     if (valid(item)) return true;
@@ -171,8 +173,11 @@ export function createPushQueue({ directory, route, prepare, deliver, isPending,
     jobs.add({ event: { ...event }, route: r, revision, attempts: 0 });
     schedule(); return true;
   }
-  function cancel(predicate) {
-    for (const item of jobs) if (predicate(item.event)) remove(item, 'cancelled');
+  function cancel(predicate, onHeld) {
+    for (const item of jobs) if (predicate(item.event)) {
+      onHeld?.(item.event);
+      remove(item, 'cancelled', onHeld ? 'POLICY_EDIT_PENDING' : undefined);
+    }
   }
   function cursorIds() {
     return [...new Set([...floors.keys(), ...Array.from(turns.values(), ([id]) => id)])];
@@ -210,7 +215,7 @@ export function createPushQueue({ directory, route, prepare, deliver, isPending,
       record(item.event, 'retry'); schedule(); return;
     }
     if (['CLI_NOT_FOUND', 'CLI_DENIED', 'MISSING_ENV'].includes(code)) pausedChannels.add(item.channel);
-    remove(item, 'failed');
+    remove(item, 'failed', code);
     for (const other of jobs) if (pausedRoute(other.route)) remove(other, 'cancelled');
   }
   async function payload(item) {

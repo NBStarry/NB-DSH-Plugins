@@ -21,10 +21,31 @@ import { join, resolve } from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
-import { RELAY_SURFACES } from './push-transport.js';
+import { RELAY_SURFACES, validConversationId } from './push-transport.js';
+import { peerTitle } from './push-content.js';
 
-const SERVER_INFO = { name: 'dsh-external-bridge', version: '0.4.0' };
-const SUPPORTED_PROTOCOL_VERSIONS = ['2025-03-26', '2024-11-05'];
+const SERVER_INFO = { name: 'dsh-external-bridge', version: '0.5.0' };
+const SUPPORTED_PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
+const APP_EXTENSION = 'io.modelcontextprotocol/ui';
+const APP_MIME = 'text/html;profile=mcp-app';
+const SEND_STATUS_URI = 'ui://dsh-bridge/send-status.html';
+const SEND_STATUS = { uri: SEND_STATUS_URI, name: 'DSH dispatch status', mimeType: APP_MIME, _meta: { ui: { prefersBorder: false } } };
+const uiStatusTool = {
+  name: 'dsh_get_dispatch_status',
+  description: 'Read the current status of one accepted DSH dispatch.',
+  annotations: { readOnlyHint: true },
+  _meta: { ui: { visibility: ['app'] } },
+  inputSchema: {
+    type: 'object', additionalProperties: false, required: ['sessionId', 'messageId'],
+    properties: {
+      sessionId: { type: 'string', minLength: 1, maxLength: 256, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]*$' },
+      messageId: { type: 'string', minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]*$' },
+    },
+  },
+};
+const STATUS_FIELDS = ['sessionId', 'sessionTitle', 'messageId', 'dispatchState', 'sessionStatus', 'surface', 'relayOnline', 'pushEnabled', 'sentAt', 'elapsedMs', 'errorCode'];
+const APP_FIELDS = ['sessionTitle', 'dispatchState', 'relayOnline', 'pushEnabled', 'sentAt', 'elapsedMs', 'errorCode'];
+const pick = (data, keys) => Object.fromEntries(keys.filter(key => data[key] !== undefined).map(key => [key, data[key]]));
 
 const memberTarget = { type: 'string', minLength: 1, maxLength: 64, pattern: '^[a-z0-9]+(-[a-z0-9]+)*$',
   description: 'Existing teammate target from dsh_team_status, not its display name or session ID.' };
@@ -52,6 +73,7 @@ export const TOOLS = [
   {
     name: 'dsh_send',
     description: 'Send an instruction to an explicitly authorized existing DSH session. Acceptance means queued or steered, not completed.',
+    _meta: { ui: { resourceUri: SEND_STATUS_URI } },
     inputSchema: {
       type: 'object',
       properties: {
@@ -268,6 +290,7 @@ export function callBridgeRpc(method, params = {}, { target, env = process.env, 
 }
 
 export function createMcpHandler({ rpc = callBridgeRpc } = {}) {
+  let appClient = false;
   async function executeTool(name, args = {}) {
     if (!args || typeof args !== 'object' || Array.isArray(args)) {
       throw new Error('Tool arguments must be an object');
@@ -275,6 +298,20 @@ export function createMcpHandler({ rpc = callBridgeRpc } = {}) {
     switch (name) {
       case 'dsh_list_authorized_sessions':
         return rpc('list_authorized_sessions', {});
+      case 'dsh_get_dispatch_status': {
+        if (!appClient) throw new Error('Unknown tool: dsh_get_dispatch_status');
+        const { properties } = uiStatusTool.inputSchema;
+        if (Object.keys(args).length !== 2 || Object.entries(properties).some(([key, p]) =>
+          typeof args[key] !== 'string' || args[key].length > p.maxLength || !new RegExp(p.pattern, 'u').test(args[key]))) {
+          throw Object.assign(new Error('Expected the sessionId and messageId from dsh_send.'), { code: 'INVALID_REQUEST' });
+        }
+        try {
+          return pick(await rpc('get_dispatch_status', { sessionId: args.sessionId, messageId: args.messageId }), STATUS_FIELDS);
+        } catch (err) {
+          const code = ['FORBIDDEN', 'NOT_FOUND', 'BRIDGE_DISABLED', 'INVALID_REQUEST'].includes(err?.code) ? err.code : 'UNAVAILABLE';
+          throw Object.assign(new Error('Dispatch status is not available.'), { code });
+        }
+      }
       case 'dsh_team_status':
         return rpc('team_status', args);
       case 'dsh_team_read_member':
@@ -321,6 +358,9 @@ export function createMcpHandler({ rpc = callBridgeRpc } = {}) {
 
     try {
       if (method === 'initialize') {
+        const extension = params?.capabilities?.extensions?.[APP_EXTENSION];
+        // Some text-only clients ignore visibility, so only advertise the helper to an App-capable connection.
+        appClient = Array.isArray(extension?.mimeTypes) && extension.mimeTypes.includes(APP_MIME);
         const requested = params?.protocolVersion;
         const protocolVersion = SUPPORTED_PROTOCOL_VERSIONS.includes(requested)
           ? requested
@@ -330,7 +370,7 @@ export function createMcpHandler({ rpc = callBridgeRpc } = {}) {
           id,
           result: {
             protocolVersion,
-            capabilities: { tools: { listChanged: false } },
+            capabilities: { tools: { listChanged: false }, resources: { listChanged: false } },
             serverInfo: SERVER_INFO,
           },
         };
@@ -339,18 +379,35 @@ export function createMcpHandler({ rpc = callBridgeRpc } = {}) {
         return { jsonrpc: '2.0', id, result: {} };
       }
       if (method === 'tools/list') {
-        return { jsonrpc: '2.0', id, result: { tools: TOOLS } };
+        return { jsonrpc: '2.0', id, result: { tools: appClient ? [...TOOLS, uiStatusTool] : TOOLS } };
+      }
+      if (method === 'resources/list') return { jsonrpc: '2.0', id, result: { resources: [SEND_STATUS] } };
+      if (method === 'resources/read') {
+        if (params?.uri !== SEND_STATUS_URI) return { jsonrpc: '2.0', id, error: { code: -32002, message: 'Unknown resource' } };
+        const text = readFileSync(new URL('./ui/send-status.html', import.meta.url), 'utf8');
+        return { jsonrpc: '2.0', id, result: { contents: [{ uri: SEND_STATUS_URI, mimeType: APP_MIME, text, _meta: SEND_STATUS._meta }] } };
       }
       if (method === 'tools/call') {
         const toolName = params?.name;
         const toolArgs = params?.arguments ?? {};
         try {
           const result = await executeTool(toolName, toolArgs);
+          let text = result, structuredContent;
+          if (toolName === 'dsh_send') {
+            text = Object.fromEntries(Object.entries(result).filter(([key]) => !APP_FIELDS.includes(key)));
+            const address = toolArgs.replyTo, title = peerTitle(address?.title);
+            structuredContent = { ...pick(result, ['sessionId', 'messageId', 'mode', ...APP_FIELDS]),
+              ...(typeof toolArgs.requestId === 'string' && { requestId: toolArgs.requestId }),
+              ...(validConversationId(address?.conversationId) && { replyTo: { conversationId: address.conversationId,
+                ...(RELAY_SURFACES.includes(address.surface) && { surface: address.surface }),
+                ...(title && { title }) } }) };
+          } else if (toolName === uiStatusTool.name) structuredContent = result;
           return {
             jsonrpc: '2.0',
             id,
             result: {
-              content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
+              content: [{ type: 'text', text: JSON.stringify(text, null, 2) }],
+              ...(structuredContent && { structuredContent }),
               isError: false,
             },
           };

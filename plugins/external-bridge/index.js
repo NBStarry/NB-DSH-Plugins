@@ -18,7 +18,7 @@ export const inject = ['agents', 'sessionQuery', 'sessionController', 'workspace
 const API_PREFIX = '/api/external-bridge';
 const MAX_UI_BODY = 32 * 1024;
 const PACKAGE_DIR = dirname(fileURLToPath(import.meta.url));
-const INTERNAL_METHODS = new Set(['push_pull', 'push_watch', 'push_ack']);
+const INTERNAL_METHODS = new Set(['push_pull', 'push_watch', 'push_ack', 'push_wait_state']);
 
 function jsonResponse(status, payload) {
   return new Response(JSON.stringify(payload), {
@@ -56,7 +56,7 @@ export function apply(ctx, config = {}) {
   const store = createBridgeStore({ directory, logger: ctx.logger });
   const core = createBridgeCore(ctx, store, {
     onPending: e => push.pending(e), onSettled: e => push.settled(e),
-    pushSummary: () => push.summary(), describePush: id => push.describe(id),
+    pushSummary: () => push.summary(), describePush: id => push.describe(id), dispatchPush: (id, peer) => push.dispatchMeta(id, peer),
   });
   const push = createReversePush(ctx, store, core);
 
@@ -85,23 +85,27 @@ export function apply(ctx, config = {}) {
         return;
       }
       if (server) return;
+      let starting;
       try {
         serverError = null;
-        server = await startSocketServer({
+        starting = await startSocketServer({
           socketPath,
-          verifyToken: store.verifyToken,
+          verifyToken: token => !!server && store.verifyToken(token),
           dispatchRpc: (method, params, signal) => INTERNAL_METHODS.has(method)
             ? push.rpc(method, params, signal) : core.dispatchRpc(method, params, signal),
           recordAudit: store.recordAudit,
         });
-        await store.writeEndpoint({ socketPath: server.socketPath });
-        push.start();
+        // Attach live cursors before advertising readiness; otherwise a new
+        // turn can enter the startup floor instead of being delivered.
+        await push.start();
+        await store.writeEndpoint({ socketPath: starting.socketPath });
+        server = starting;
         ctx.logger?.info?.(`external-bridge: private Unix socket listening at ${server.socketPath}`);
       } catch (error) {
         await push.stop();
-        if (server) {
+        if (starting) {
           await store.removeEndpoint();
-          await server.stop();
+          await starting.stop();
         }
         server = null;
         serverError = String(error?.message ?? error);
@@ -354,6 +358,7 @@ export function apply(ctx, config = {}) {
     } catch { /* never disrupt session stream */ }
   });
   ctx.on('agent/created', ({ agent }) => { core.onAgentCreated(agent); push.baseline(agent.id, agent.session); });
+  ctx.on('agent/inbox/discarded', ({ agent, message }) => core.dispatchDiscarded(agent, message));
   ctx.on('agent/disposed', ({ agent }) => { core.onAgentDisposed(agent); push.detached(agent); });
   ctx.on('domain/changed', change => {
     if (change.domain === 'workspace' && change.table === '' && change.operation === 'put') {

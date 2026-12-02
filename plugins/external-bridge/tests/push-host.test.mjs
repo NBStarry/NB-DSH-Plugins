@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { existsSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
@@ -204,7 +205,15 @@ test('old turn before consent and repeated live callbacks after restart never se
     const fresh = completeTurn(f, 3, 'AFTER_CONSENT');
     await until(async () => (await status(f)).pushStatus.lastSuccessAt, 'first explicit authorized send missing');
     const { root, events } = f; await f.unload({ keepRoot: true }); f = makeHostFixture({ root, events });
+    const session = f.agent1.session;
+    const seq = Object.getOwnPropertyDescriptor(session, 'seq').get;
+    let endpointBeforeBaseline;
+    Object.defineProperty(session, 'seq', { get() {
+      endpointBeforeBaseline ??= existsSync(f.endpointPath);
+      return seq.call(this);
+    } });
     await until(async () => (await status(f)).listening, 'restarted socket never ready');
+    assert.equal(endpointBeforeBaseline, false, 'endpoint became visible before the reverse push baseline');
     emit(f, fresh); emit(f, old);
     completeTurn(f, 4, 'AFTER_RESTART');
     await until(async () => (await status(f)).pushStatus.lastSuccessAt, 'new turn after restart not sent');
