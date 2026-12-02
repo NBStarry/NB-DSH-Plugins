@@ -13,6 +13,14 @@ window.__ModuleLoader__.load({
         nav: '外部会话控制桥',
         headerDesc: '允许本机受控 MCP 客户端指挥你显式授权的 DSH 会话（默认 steer、可中止失控回合、可代审审批），绝不允许新建会话。',
         badgePrefix: '来自外部 MCP',
+        agyBadge: '来自 Antigravity',
+        recentPeers: '最近联系的 AGY 会话',
+        noPeers: '暂无联系记录',
+        onlineRelays: '在线中继',
+        noRelays: '暂无在线中继',
+        surface_app: '应用',
+        surface_cli: '命令行',
+        surface_ide: 'IDE',
         triggerOff: '外部控制',
         triggerOn: '外部已授权',
         panelTitle: '当前会话的外部控制授权',
@@ -33,7 +41,74 @@ window.__ModuleLoader__.load({
         socketLabel: '私有套接字路径',
         endpointLabel: 'Endpoint 文件路径',
         tokenLabel: '当前桥接 Token',
-        tokenSet: '已配置（前缀：{prefix}…）',
+        tokenSet: '已配置',
+        pushTitle: '推送到 Antigravity 会话',
+        pushStart: '立即启用全局推送',
+        pushStop: '立即关闭全局推送',
+        rowStart: '立即使用全局设置',
+        rowStop: '立即关闭本会话推送',
+        switchHint: '开关立即生效，仅使用已保存的设置，不会保存下方草稿。',
+        appliedEnabled: '推送总开关',
+        appliedMode: '已保存的传输方式',
+        onValue: '已开启',
+        offValue: '已关闭',
+        pausedLabel: '暂停的投递渠道',
+        yesValue: '是',
+        noValue: '否',
+        CONNECT_UNAVAILABLE: 'agentapi 未能建立连接，消息尚未投递。',
+        LEASE_UNUSED: 'sidecar 未打开投递通道，租约已过期。消息尚未投递。',
+        pushHint: '启用后可将所选通知发回派单的 AGY 会话。replyTo 指定原会话；使用原路回推无需填写全局或逐会话的静态目标。',
+        pushMode: '传输方式',
+        direct: '直连（direct）',
+        sidecar: '伴随进程（sidecar）',
+        transportHint: '直连需要 DSH 继承 AGY 环境。独立启动的桌面端请选择 sidecar，并在目标 AGY 环境中启动它。',
+        agentapiPath: 'agentapi 可执行文件路径（以 / 或 ~/ 开头）',
+        defaultConversationId: '默认静态 AGY 目标 ID（可选）',
+        eventsLabel: '推送事件',
+        turnEnd: '回合结束',
+        approvalRequest: '审批请求',
+        questionRequest: '交互提问',
+        sessionPush: '本会话推送',
+        inherit: '使用全局设置',
+        off: '关闭本会话推送',
+        conversationId: '本会话的静态 AGY 目标 ID（可选）',
+        idFormat: '最多 128 个字符，以英文字母或数字开头，其余可用英文字母、数字、点、下划线、冒号或连字符。',
+        pushSave: '保存推送设置',
+        pushDiscard: '放弃草稿',
+        pushSaved: '推送设置已保存。',
+        pushFailed: '推送设置未保存。请检查配置和会话授权后重试。',
+        pushReady: '此会话允许原路回推。能否投递取决于对应的 AGY 连接。',
+        pushNotReady: '此会话不允许原路回推。请检查桥接、推送和会话开关。',
+        sidecarTitle: 'AGY sidecar 配置（sidecar.json）',
+        sidecarHint: '将片段保存到 ~/.gemini/config/sidecars/dsh-external-bridge-push/sidecar.json，然后在 AGY 的 Automations → Sidecars 中手动启用。无需复制任何密钥。',
+        copyFailed: '未能复制。请手动复制下方片段。',
+        pushStatus: '推送状态',
+        queueLength: '队列长度',
+        backoffUntil: '退避至',
+        lastSuccessAt: '最近成功',
+        lastError: '最近错误',
+        INVALID_JOB: 'agentapi 路径、目标、标题或消息无效。',
+        MISSING_ENV: '可能缺少 ANTIGRAVITY_LS_ADDRESS 或 ANTIGRAVITY_CSRF_TOKEN。请在 Antigravity 中启动 sidecar，不要复制认证值。',
+        CLI_NOT_FOUND: '找不到 agentapi。请检查可执行文件路径。',
+        CLI_DENIED: '没有执行 agentapi 的权限。',
+        SPAWN_BUSY: '本机资源不足，agentapi 未能启动。',
+        CLI_FAILED: 'agentapi 返回错误，无法确认是否已投递。',
+        DELIVERY_UNKNOWN: '无法确定是否已投递，请先检查目标会话再重发。',
+        ABORTED: '已取消投递。已被接收的消息无法撤回。',
+        CURSOR_UNAVAILABLE: '推送游标不可用。',
+        CURSOR_FULL: '推送游标已达容量上限。',
+        QUEUE_FULL: '推送队列已满。',
+        recent: '最近投递',
+        pushEmpty: '暂无投递记录。',
+        sent: '已发送',
+        retry: '待重试',
+        failed: '失败',
+        cancelled: '已取消',
+        dropped: '已丢弃',
+        auditOk: '成功',
+        auditDenied: '拒绝',
+        approval: '审批',
+        question: '提问',
         tokenUnset: '尚未生成（开启桥接后自动生成）',
         rotateToken: '轮换 Token',
         rotateHint: '轮换后立即写入 0600 独立文件，旧 Token 立刻失效，MCP 无需重启。',
@@ -63,6 +138,14 @@ window.__ModuleLoader__.load({
         nav: 'External session bridge',
         headerDesc: 'Allow a local MCP client to steer, cancel, inspect, and approve explicitly authorized DSH sessions. Never creates new sessions.',
         badgePrefix: 'From external MCP',
+        agyBadge: 'From Antigravity',
+        recentPeers: 'Recent AGY conversations',
+        noPeers: 'No recent contacts',
+        onlineRelays: 'Online relays',
+        noRelays: 'No relays online',
+        surface_app: 'App',
+        surface_cli: 'CLI',
+        surface_ide: 'IDE',
         triggerOff: 'External',
         triggerOn: 'External ON',
         panelTitle: 'External control for this session',
@@ -83,7 +166,74 @@ window.__ModuleLoader__.load({
         socketLabel: 'Private socket path',
         endpointLabel: 'Endpoint file path',
         tokenLabel: 'Bridge token',
-        tokenSet: 'Configured (prefix: {prefix}…)',
+        tokenSet: 'Configured',
+        pushTitle: 'Push to an Antigravity conversation',
+        pushStart: 'Enable global push now',
+        pushStop: 'Disable global push now',
+        rowStart: 'Use global settings now',
+        rowStop: 'Disable push for this session now',
+        switchHint: 'Switches apply immediately using saved settings. Changes below remain drafts.',
+        appliedEnabled: 'Global push switch',
+        appliedMode: 'Applied transport',
+        onValue: 'On',
+        offValue: 'Off',
+        pausedLabel: 'Paused delivery channels',
+        yesValue: 'Yes',
+        noValue: 'No',
+        CONNECT_UNAVAILABLE: 'agentapi could not connect. The message was not delivered.',
+        LEASE_UNUSED: 'The lease expired before the sidecar opened the delivery channel. The message was not delivered.',
+        pushHint: 'Send selected notifications back to the originating AGY conversation identified by replyTo. Neither a global nor a per-session static destination is required for replies.',
+        pushMode: 'Transport',
+        direct: 'Direct',
+        sidecar: 'Sidecar',
+        transportHint: 'Direct requires DSH to inherit the AGY environment. For a standalone desktop, choose sidecar and start it in the target AGY environment.',
+        agentapiPath: 'agentapi executable path (starting with / or ~/)',
+        defaultConversationId: 'Default static AGY destination ID (optional)',
+        eventsLabel: 'Events to send',
+        turnEnd: 'Turn ended',
+        approvalRequest: 'Approval request',
+        questionRequest: 'Question request',
+        sessionPush: 'Push for this session',
+        inherit: 'Use global settings',
+        off: 'Off for this session',
+        conversationId: 'Static AGY destination ID for this session (optional)',
+        idFormat: 'Up to 128 characters. Start with an ASCII letter or number; dots, underscores, colons and hyphens are also allowed after it.',
+        pushSave: 'Save push settings',
+        pushDiscard: 'Discard changes',
+        pushSaved: 'Push settings saved.',
+        pushFailed: 'Push settings were not saved. Check the configuration and session authorization, then retry.',
+        pushReady: 'Replies to the originating AGY conversation are permitted. Delivery depends on a matching AGY connection.',
+        pushNotReady: 'Replies are disabled for this session. Check the bridge, push and session switches.',
+        sidecarTitle: 'AGY sidecar config (sidecar.json)',
+        sidecarHint: 'Save this snippet to ~/.gemini/config/sidecars/dsh-external-bridge-push/sidecar.json, then enable it manually under AGY Automations → Sidecars. No secrets are needed in the file.',
+        copyFailed: 'Copy failed. Select and copy the snippet below.',
+        pushStatus: 'Push status',
+        queueLength: 'Queue length',
+        backoffUntil: 'Backoff until',
+        lastSuccessAt: 'Last success',
+        lastError: 'Last error',
+        INVALID_JOB: 'Invalid agentapi path, destination, title or message.',
+        MISSING_ENV: 'ANTIGRAVITY_LS_ADDRESS or ANTIGRAVITY_CSRF_TOKEN may be missing. Start the sidecar from Antigravity; do not copy credentials.',
+        CLI_NOT_FOUND: 'agentapi executable not found. Check its configured path.',
+        CLI_DENIED: 'Permission to execute agentapi was denied.',
+        SPAWN_BUSY: 'Local resources unavailable before agentapi started.',
+        CLI_FAILED: 'agentapi returned an error. Delivery was not confirmed.',
+        DELIVERY_UNKNOWN: 'Delivery outcome unknown. Check the destination before resending.',
+        ABORTED: 'Delivery cancelled. An already accepted message cannot be recalled.',
+        CURSOR_UNAVAILABLE: 'Push cursor unavailable.',
+        CURSOR_FULL: 'Push cursor capacity reached.',
+        QUEUE_FULL: 'Push queue is full.',
+        recent: 'Recent deliveries',
+        pushEmpty: 'No deliveries yet.',
+        sent: 'Sent',
+        retry: 'Retry scheduled',
+        failed: 'Failed',
+        cancelled: 'Cancelled',
+        dropped: 'Dropped',
+        auditOk: 'OK',
+        auditDenied: 'Denied',
+        approval: 'Approval',
+        question: 'Question',
         tokenUnset: 'Not generated yet (created on enable)',
         rotateToken: 'Rotate token',
         rotateHint: 'Writes a new 0600 token file immediately; old tokens stop working at once.',
@@ -114,6 +264,14 @@ window.__ModuleLoader__.load({
     const css = `
 .eb-root{color:var(--dsw-alias-label-primary);max-width:760px;font-size:13px;line-height:1.6;display:flex;flex-direction:column;gap:14px}
 .eb-root *{box-sizing:border-box}
+.eb-root{overflow-wrap:anywhere}
+.eb-form,.eb-field{display:grid;gap:6px;min-width:0}
+.eb-form{border:0;margin:0;padding:0;gap:10px}
+.eb-field input,.eb-field select{width:100%;min-width:0;padding:6px 8px;border-radius:6px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit}
+.eb-events{display:flex;gap:12px;flex-wrap:wrap;min-width:0;margin:0;border:1px solid var(--dsw-alias-border-l1);border-radius:8px}
+.eb-row.eb-start{justify-content:flex-start}
+.eb-stats{display:grid;gap:8px 16px;grid-template-columns:repeat(auto-fit,minmax(min(140px,100%),1fr));margin:0}
+.eb-stats dd{margin:0}
 .eb-card{border:1px solid var(--dsw-alias-border-l1);border-radius:12px;padding:16px;background:var(--dsw-alias-bg-layer-1);display:flex;flex-direction:column;gap:10px}
 .eb-row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
 .eb-title{margin:0;font-size:15px;font-weight:600}
@@ -151,6 +309,37 @@ window.__ModuleLoader__.load({
       return data;
     }
 
+    function senderId(source) {
+      const id = source?.senderConversationId;
+      return source?.kind === SOURCE && typeof id === 'string' && id.length > 0 && id.length <= 128
+        && /^[a-z0-9]/i.test(id) && !/[^a-z0-9._:-]/i.test(id) ? id : null;
+    }
+
+    function displayedContent({ source, content }) {
+      const id = senderId(source);
+      if (!id || !Array.isArray(content)) return content;
+      const i = content.findIndex(block => block?.type === 'text');
+      const text = content[i]?.text;
+      const prefix = `[From Antigravity: ${id}]\n\n`;
+      if (typeof text !== 'string' || !text.startsWith(prefix)) return content;
+      const displayed = content.slice();
+      displayed[i] = { ...content[i], text: text.slice(prefix.length) };
+      return displayed;
+    }
+
+    function surfaceName(surface, t) {
+      return ['app', 'cli', 'ide'].includes(surface) ? t(`surface_${surface}`) : '';
+    }
+
+    function RecentPeers({ peers, t }) {
+      if (!peers) return null;
+      return h('details', { style: { fontSize: 12, overflowWrap: 'anywhere' } },
+        h('summary', null, `${t('recentPeers')} (${peers.length})`),
+        peers.length === 0 ? h('p', null, t('noPeers')) : h('ul', null, peers.slice(0, 5).map(p =>
+          h('li', { key: p.conversationId }, [p.title, p.conversationId, surfaceName(p.surface, t),
+            Number.isFinite(p.lastAt) && new Date(p.lastAt).toLocaleString()].filter(Boolean).join(' · ')))));
+    }
+
     const chatEventDefinition = {
       kind: 'external-bridge-input',
       target: 'chat',
@@ -166,7 +355,7 @@ window.__ModuleLoader__.load({
           messageId: event.data.id,
           seq: event.seq,
           time: event.time,
-          content: event.data.content,
+          content: displayedContent(event.data),
           source: event.data.source,
         };
       },
@@ -319,6 +508,7 @@ window.__ModuleLoader__.load({
               left: position.left,
               top: position.top,
               width: position.width,
+              maxHeight: `calc(100vh - ${position.top + 8}px)`, overflowY: 'auto',
               boxSizing: 'border-box',
               padding: 14,
               borderRadius: 12,
@@ -340,12 +530,14 @@ window.__ModuleLoader__.load({
           info && info.eligible && h(React.Fragment, null,
             h('div', { style: { fontSize: 12, color: authorized ? 'var(--dsw-alias-state-success-primary)' : 'var(--dsw-alias-label-secondary)' } },
               t(authorized ? 'authorizedStatus' : 'unauthorizedStatus')),
+            authorized && info.sessionPush && h('div', { style: { fontSize: 12 } }, t(info.pushEnabled ? 'pushReady' : 'pushNotReady')),
+            authorized && h(RecentPeers, { peers: info.recentPeers, t }),
             authorized && h('label', { style: { display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: 'pointer' } },
               h('input', {
                 type: 'checkbox',
                 checked: info.allowApproval === true,
                 disabled: busy,
-                onChange: (e) => mutate({ authorized: true, allowApproval: e.target.checked }),
+                onChange: (e) => mutate({ authorized: true, requireAuthorized: true, allowApproval: e.target.checked }),
               }),
               h('span', null, t('allowApproval'))),
             h('div', { style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, t('scopeHint')),
@@ -384,24 +576,125 @@ window.__ModuleLoader__.load({
           document.body));
     }
 
+    const pushEvents = ['turnEnd', 'approvalRequest', 'questionRequest'];
+
+    function PushForm({ t, settings, sessionId, busy, post }) {
+      const [draft, setDraft] = React.useState(null);
+      const [notice, setNotice] = React.useState('');
+      // Overlay only edited fields: polling still updates everything else.
+      const values = { ...settings, ...draft };
+      const events = { ...settings.events, ...draft?.events };
+      function change(patch) {
+        setDraft((prev) => ({ ...prev, ...patch }));
+        setNotice('');
+      }
+      async function save(e) {
+        e.preventDefault();
+        if (!draft || busy) return;
+        const ok = sessionId
+          ? await post('/sessions/push', { sessionId, conversationId: values.conversationId })
+          : await post('/push/config', { ...draft, ...(draft.events && { events }) });
+        if (ok) setDraft(null);
+        setNotice(ok ? 'pushSaved' : 'pushFailed');
+      }
+      function field(key, control) {
+        return h('label', { className: 'eb-field' }, t(key), control);
+      }
+      function text(key, extra = {}) {
+        return field(key, h('input', { type: 'text', name: key, spellCheck: false, autoComplete: 'off',
+          value: values[key] ?? '', onChange: (e) => change({ [key]: e.target.value }), ...extra }));
+      }
+      function check(key, checked, onChange) {
+        return h('label', { key, className: 'eb-check' }, h('input', {
+          type: 'checkbox', name: key, checked: !!checked, onChange: (e) => onChange(e.target.checked),
+        }), t(key));
+      }
+      const enabled = sessionId ? settings.mode === 'inherit' : settings.enabled;
+      async function toggle() {
+        setNotice('');
+        const ok = sessionId
+          ? await post('/sessions/push', { sessionId, mode: enabled ? 'off' : 'inherit' })
+          : await post('/push/config', { enabled: !enabled });
+        if (!ok) setNotice('pushFailed');
+      }
+      const mode = !sessionId && field('pushMode', h('select', {
+        name: 'mode', value: values.mode, onChange: (e) => change({ mode: e.target.value }),
+      }, ['direct', 'sidecar'].map((m) => h('option', { key: m, value: m }, t(m)))));
+      return h('form', { onSubmit: save, 'aria-label': t(sessionId ? 'sessionPush' : 'pushTitle') },
+        h('fieldset', { className: 'eb-form', disabled: busy },
+          h('div', { className: 'eb-row eb-start' },
+            sessionId && h('span', null, t('sessionPush') + ': ' + t(settings.mode)),
+            h('button', { type: 'button', name: 'pushSwitch', className: 'eb-btn', onClick: toggle },
+              t(sessionId ? (enabled ? 'rowStop' : 'rowStart') : (enabled ? 'pushStop' : 'pushStart')))),
+          h('p', { className: 'eb-muted' }, t('switchHint')),
+          mode,
+          !sessionId && h('p', { className: 'eb-muted' }, t('transportHint')),
+          !sessionId && text('agentapiPath', { maxLength: 1024 }),
+          text(sessionId ? 'conversationId' : 'defaultConversationId', { maxLength: 128, pattern: '[A-Za-z0-9][A-Za-z0-9._:\\-]{0,127}', title: t('idFormat') }),
+          !sessionId && h('fieldset', { className: 'eb-events' }, h('legend', null, t('eventsLabel')),
+            pushEvents.map((key) => check(key, events[key], (checked) => change({ events: { ...draft?.events, [key]: checked } })))),
+          h('div', { className: 'eb-row eb-start' },
+            h('button', { type: 'submit', disabled: !draft, className: 'eb-btn eb-btn-primary' }, t('pushSave')),
+            draft && h('button', { type: 'button', className: 'eb-btn', onClick: () => { setDraft(null); setNotice(''); } }, t('pushDiscard')))),
+        notice && h('p', { role: notice === 'pushFailed' ? 'alert' : 'status', className: notice === 'pushFailed' ? 'eb-alert' : 'eb-muted' }, t(notice)));
+    }
+
+    function PushStatus({ t, status, push }) {
+      const time = (at) => Number.isFinite(at) ? new Date(at).toLocaleString() : '—';
+      const relays = (status.relays ?? []).filter(r => r.count > 0 && surfaceName(r.surface, t));
+      const paused = (status.pausedChannels ?? []).map(c => c === 'direct' ? t('direct') : surfaceName(c, t)).filter(Boolean);
+      return h('section', { className: 'eb-card' },
+        h('h3', { className: 'eb-title' }, t('pushStatus')),
+        h('dl', { className: 'eb-stats' }, [
+          ['appliedEnabled', t(push.enabled ? 'onValue' : 'offValue')], ['appliedMode', t(push.mode)],
+          ['onlineRelays', relays.length ? relays.map(r => surfaceName(r.surface, t) + ': ' + r.count).join(' · ') : t('noRelays')],
+          ['pausedLabel', paused.join(' · ') || t(status.paused ? 'yesValue' : 'noValue')], ['queueLength', status.queueLength], ['backoffUntil', time(status.backoffUntil)],
+          ['lastSuccessAt', time(status.lastSuccessAt)], ['lastError', status.lastErrorCode && Object.hasOwn(dictionaries.en, status.lastErrorCode)
+            ? t(status.lastErrorCode) : status.lastError || '—'],
+        ].map(([key, value]) => h('div', { key }, h('dt', { className: 'eb-muted' }, t(key)), h('dd', null, value)))),
+        h('strong', null, t('recent')),
+        status.recent.length === 0 ? h('p', { className: 'eb-muted' }, t('pushEmpty'))
+          : h('ul', { className: 'eb-list' }, status.recent.slice(0, 20).map((e, i) => h('li', { key: `${e.at}-${i}`, className: 'eb-muted' },
+            `${time(e.at)} · ${e.sessionId} · ${t(e.type)} · ${t(e.status)}`))));
+    }
+
+    function ConfigSnippet({ t, title, hint, snippet }) {
+      const [feedback, setFeedback] = React.useState('');
+      const text = typeof snippet === 'string' ? snippet : JSON.stringify(snippet, null, 2);
+      async function copy() {
+        try {
+          await navigator.clipboard.writeText(text);
+          setFeedback('copied');
+        } catch {
+          setFeedback('copyFailed');
+        }
+      }
+      return h('section', { className: 'eb-card' }, h('div', { className: 'eb-row' },
+        h('div', null, h('h3', { className: 'eb-title' }, t(title)), h('p', { className: 'eb-muted' }, t(hint))),
+        h('button', { type: 'button', className: 'eb-btn', disabled: !text, onClick: copy }, t('copy'))),
+        h('pre', { className: 'eb-code' }, text), feedback && h('p', { role: 'status', className: 'eb-muted' }, t(feedback)));
+    }
+
     function SettingsPanel({ ctx, t }) {
       React.useSyncExternalStore((fn) => ctx.locale.subscribe(fn), () => ctx.locale.getSnapshot());
       const [data, setData] = React.useState(null);
       const [busy, setBusy] = React.useState(false);
       const [error, setError] = React.useState('');
-      const [copied, setCopied] = React.useState(false);
+      const requestSeq = React.useRef(0);
       const aliveRef = React.useRef(true);
       const busyRef = React.useRef(false);
 
       const load = React.useCallback(async () => {
+        if (busyRef.current) return;
+        const seq = ++requestSeq.current;
         try {
           const next = await apiFetch('/status');
-          if (aliveRef.current) {
+          if (aliveRef.current && seq === requestSeq.current) {
             setData(next);
             setError('');
           }
         } catch (err) {
-          if (aliveRef.current) setError(err.message || t('error'));
+          if (aliveRef.current && seq === requestSeq.current) setError(err.message || t('error'));
         }
       }, []);
 
@@ -418,37 +711,25 @@ window.__ModuleLoader__.load({
       }, [load]);
 
       const post = async (path, body = {}) => {
-        if (busyRef.current) return;
+        if (busyRef.current) return false;
+        ++requestSeq.current; // Ignore a status poll started before this mutation.
         busyRef.current = true;
         setBusy(true);
         setError('');
         try {
           const next = await apiFetch(path, { method: 'POST', body: JSON.stringify(body) });
           if (aliveRef.current) setData(next);
+          return true;
         } catch (err) {
           if (aliveRef.current) setError(err.message || t('error'));
+          return false;
         } finally {
           busyRef.current = false;
           if (aliveRef.current) setBusy(false);
         }
       };
 
-      const copySnippet = async () => {
-        if (!data?.mcpConfigSnippet) return;
-        try {
-          await navigator.clipboard.writeText(JSON.stringify(data.mcpConfigSnippet, null, 2));
-          if (aliveRef.current) {
-            setCopied(true);
-            setTimeout(() => { if (aliveRef.current) setCopied(false); }, 2000);
-          }
-        } catch {
-          /* ignore */
-        }
-      };
-
-      const tokenText = data?.tokenConfigured
-        ? t('tokenSet').replace('{prefix}', data.tokenPrefix || '****')
-        : t('tokenUnset');
+      const tokenText = t(data?.tokenConfigured ? 'tokenSet' : 'tokenUnset');
 
       return h('div', { className: 'eb-root' },
         h('style', null, css),
@@ -488,13 +769,13 @@ window.__ModuleLoader__.load({
                 h('p', { className: 'eb-muted' }, t('rotateHint'))),
               h('button', { type: 'button', className: 'eb-btn', disabled: busy, onClick: () => post('/token/rotate') }, t('rotateToken')))),
 
-          h('section', { className: 'eb-card' },
-            h('div', { className: 'eb-row' },
-              h('div', null,
-                h('h3', { className: 'eb-title' }, t('mcpTitle')),
-                h('p', { className: 'eb-muted' }, t('mcpHint'))),
-              h('button', { type: 'button', className: 'eb-btn', onClick: copySnippet }, t(copied ? 'copied' : 'copy'))),
-            h('pre', { className: 'eb-code' }, JSON.stringify(data.mcpConfigSnippet, null, 2))),
+          h(ConfigSnippet, { t, title: 'mcpTitle', hint: 'mcpHint', snippet: data.mcpConfigSnippet }),
+          data.push && h('section', { className: 'eb-card' },
+            h('h3', { className: 'eb-title' }, t('pushTitle')),
+            h('p', { className: 'eb-muted' }, t('pushHint')),
+            h(PushForm, { t, settings: data.push, busy, post })),
+          data.sidecarConfigSnippet && h(ConfigSnippet, { t, title: 'sidecarTitle', hint: 'sidecarHint', snippet: data.sidecarConfigSnippet }),
+          data.pushStatus && h(PushStatus, { t, status: data.pushStatus, push: data.push }),
 
           h('section', { className: 'eb-card' },
             h('div', { className: 'eb-row' },
@@ -522,6 +803,7 @@ window.__ModuleLoader__.load({
                           onChange: (e) => post('/sessions/authorize', {
                             sessionId: item.sessionId,
                             authorized: true,
+                            requireAuthorized: true,
                             allowApproval: e.target.checked,
                           }),
                         }),
@@ -531,7 +813,9 @@ window.__ModuleLoader__.load({
                         className: 'eb-btn eb-btn-danger',
                         disabled: busy,
                         onClick: () => post('/sessions/authorize', { sessionId: item.sessionId, authorized: false }),
-                      }, t('revokeOne')))))))),
+                      }, t('revokeOne')))),
+                  h(RecentPeers, { t, peers: item.recentPeers }),
+                  item.push && h(PushForm, { t, settings: item.push, sessionId: item.sessionId, busy, post }))))),
 
           h('section', { className: 'eb-card' },
             h('h3', { className: 'eb-title' }, `${t('pendingTitle')} (${(data.pending?.approvals?.length || 0) + (data.pending?.questions?.length || 0)})`),
@@ -539,10 +823,10 @@ window.__ModuleLoader__.load({
               ? h('p', { className: 'eb-muted' }, t('pendingNone'))
               : h('ul', { className: 'eb-list' },
                 ...(data.pending?.approvals || []).map((item) => h('li', { key: `a-${item.approvalId}`, className: 'eb-item' },
-                  h('strong', null, `Approval · ${item.toolName}`),
+                  h('strong', null, `${t('approval')} · ${item.toolName}`),
                   h('span', { className: 'eb-muted' }, `${item.sessionId.slice(0, 18)}${item.reason ? ` · ${item.reason}` : ''}`))),
                 ...(data.pending?.questions || []).map((item) => h('li', { key: `q-${item.questionRequestId}`, className: 'eb-item' },
-                  h('strong', null, `Question · ${item.questions?.length || 0}`),
+                  h('strong', null, `${t('question')} · ${item.questions?.length || 0}`),
                   h('span', { className: 'eb-muted' }, item.sessionId.slice(0, 18)))))),
 
           h('section', { className: 'eb-card' },
@@ -551,7 +835,7 @@ window.__ModuleLoader__.load({
               ? h('p', { className: 'eb-muted' }, t('auditEmpty'))
               : h('ul', { className: 'eb-list' },
                 data.audit.slice(0, 20).map((entry, idx) => h('li', { key: `${entry.at}-${idx}`, className: 'eb-muted' },
-                  `${formatTime(entry.at)} · ${entry.ok ? 'OK' : 'DENIED'} · ${entry.action}${entry.sessionId ? ` · ${entry.sessionId.slice(0, 18)}` : ''}${entry.detail ? ` (${entry.detail})` : ''}`))))));
+                  `${formatTime(entry.at)} · ${t(entry.ok ? 'auditOk' : 'auditDenied')} · ${entry.action}${entry.sessionId ? ` · ${entry.sessionId.slice(0, 18)}` : ''}${entry.detail ? ` (${entry.detail})` : ''}`))))));
     }
 
     return {
@@ -565,8 +849,12 @@ window.__ModuleLoader__.load({
         function ExternalMessageBadge({ matched }) {
           React.useSyncExternalStore((fn) => ctx.locale.subscribe(fn), () => ctx.locale.getSnapshot());
           const mode = matched?.mode === 'followup' ? 'followup' : 'steer';
+          const id = senderId(matched);
+          const label = id ? [t('agyBadge'), matched.senderTitle || id, surfaceName(matched.senderSurface, t), mode].filter(Boolean).join(' · ')
+            : t('badgePrefix') + ' · ' + mode;
           return h('div', {
             'data-external-bridge-source': mode,
+            title: id || undefined,
             style: {
               fontSize: '12px',
               lineHeight: '18px',
@@ -574,7 +862,7 @@ window.__ModuleLoader__.load({
               marginBottom: '4px',
               fontWeight: 500,
             },
-          }, `${t('badgePrefix')} · ${mode}`);
+          }, label);
         }
 
         ctx.slots.inject('conversation.chat.user.before', () => ctx.slots.register({
@@ -587,7 +875,7 @@ window.__ModuleLoader__.load({
           id: 'external-bridge-session-auth',
           order: 18,
           locale: NS,
-        }, (props) => h(SessionHeaderControl, { ...props, key: props.sessionId })));
+        }, (props) => h(SessionHeaderControl, { ...props, t, key: props.sessionId })));
 
         ctx.slots.inject('settings.section', () => ctx.slots.register({
           name: 'settings.section',
