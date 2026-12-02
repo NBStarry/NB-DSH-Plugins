@@ -30,9 +30,9 @@
 准备可由唯一执行者按以下步骤完成。包装器不为源检出或共享环境安装依赖；但上游 `prepare-dsh.ts` 会在私有产物树执行两次 `pnpm install`（并剔除 `npm_` / `pnpm_` 环境前缀），可能访问 registry，因此不能据此声称全离线。
 
 1. 从候选源仓库创建独立可写 worktree，检出精确 `FALLBACK_SHA`，并确认 `git status --porcelain` 为空。不得复用正在开发或只读的候选。
-2. 按该候选的 `pnpm-lock.yaml` 预置私有依赖与 cache；`FALLBACK_CACHE_ROOT` 必须已含 `pnpm-store/` 和 `downloads/`。cache 不是只读：pnpm-store 可能被写入，允许条件下也可能从公网补缺；记录实际网络行为，不把预检当作已完成隔离或 smoke。
-3. 用同一 Node 24 版本准备 `FALLBACK_HEADERS`，它必须**直接指向**该版本的 `include/node`（其中含 `node.h`、`node_version.h`），不是其父目录；准备好绝对路径的 Node/pnpm。
-4. 在独立卷准备一个空的私有、独占 `FALLBACK_SCRATCH_ROOT`；scratch 只放本次运行日志/临时 stage，不接管 `.desktop-build`。
+2. 按该候选的 `pnpm-lock.yaml` 预置私有依赖与 cache；`FALLBACK_CACHE_ROOT` 必须已含 `pnpm-store/` 和 `downloads/`。Electron Builder 使用同一根下的 `electron-builder/`，不读日用 HOME 的缓存。可以只在该私有目录预置 [`icons@1.2.3/icons-bundle.tar.gz`](https://github.com/electron-userland/electron-builder-binaries/releases/download/icons@1.2.3/icons-bundle.tar.gz)，SHA-256 必须为 `4e5bb546c9d3ab0c2bbacc22857467bf415f742a34c2be9dd138779d2fc066f9`；不要复制宿主缓存整树、解包目录或 `.state`。缓存须由当前用户拥有、不可由组或其他用户写入；拒绝 Electron Builder 缓存中的符号链接和已有归档摘要错误。`check` 只读报告归档有无及摘要；`build` 才创建缺少的 `electron-builder/`（`0700`）和固定的 CommonJS `package.json`，避免仓库的 ESM 设置影响图标工具。若已有不符的 `package.json`，会拒绝而非覆盖。未预置归档时下载器仍可能联网。
+3. 用同一 Node 24 版本准备 `FALLBACK_HEADERS`，须含 `node.h`、`node_api.h`、`node_version.h` 和 `config.gypi`，直接指向该版本的 `include/node`。使用绝对路径的 Node/pnpm。若实际 Node 相邻的 `../include/node/node_api.h` 缺失，`build` 会在私有 run 内逐字节复制 Node、复算 SHA-256，并将 `node-prefix/include/node` 链接到已验 headers，从该副本运行；不会改原安装。需要暂存时应使用可独立运行的 Node（如 DSH 自带的二进制），而不是依赖安装前缀内动态库的版本。
+4. 准备绝对、已存在、私有且独占的 `FALLBACK_SCRATCH_ROOT`；scratch 只放本次运行日志、私有工具和临时 ZIP，不接管 `.desktop-build`。在 macOS 上使用短的实际路径（不经 `/tmp` 符号链接）及短输出文件名，避免打包器创建的 Unix socket 超出路径限制。
 5. 根 `local-packages/` 只作为最终交付目录；不要用它扩容或放临时依赖/App。
 
 **先做只读预检，再决定是否备料。** 在插件根目录设置已有源码工作树、完整提交和协调版本。以下检查不要求先准备数 GiB 新依赖。可用 `load_workspace_dependencies` 查询本机 Node/pnpm；不要用全局 Node 25 替代。
@@ -67,7 +67,11 @@ FALLBACK_PNPM="${FALLBACK_PNPM:-/Users/hanzebei/.dsh/dsh-runtimes/dsh-primary-ru
   "$FALLBACK_NODE" "$FALLBACK_PNPM" install --offline --frozen-lockfile --store-dir "$FALLBACK_CACHE_ROOT/pnpm-store" )
 ```
 
-以下完整命令从仓库根执行；`local-packages/` 已存在，输出路径必须是其下新的候选子目录，且不得预先覆盖：
+以下完整命令从工具仓库根执行；用于交付时，选择 `local-packages/` 下不存在的新子目录。工具开发实证可显式指向独立验证目录并使用非交付测试版本，不进留号或 `local-packages/`。
+
+`--include-cua` 默认关闭；启用时调用上游无签名打包的 CUA 路径，并要求包内唯一正确位置的 `DSH Computer Use.app`：bundle ID 为 `com.deepseek.harness.computer-use`，`dsh-cua-native` 为 thin arm64，严格验签且为 ad-hoc。未启用时拒绝意外 helper。
+
+`--proxy` 默认关闭且不继承外层代理设置。可显式指定 `http://127.0.0.1:PORT` 或 `http://localhost:PORT`（端口 `1..65535`，不带凭据、路径、查询或片段），仅注入私有构建进程，绕过 loopback 目的地，不修改系统网络。它给支持代理变量的 Node/Electron 和依赖下载器使用，不保证所有子进程的流量经过代理，也不保证离线。建议只连接自己信任的本机监听器。
 
 ```bash
 set -euo pipefail
@@ -90,17 +94,22 @@ test -z "$(git -C "$FALLBACK_WORKTREE" status --porcelain)"
 test -f "$FALLBACK_WORKTREE/pnpm-lock.yaml"
 test -d "$FALLBACK_WORKTREE/apps/desktop"
 test ! -e "$FALLBACK_WORKTREE/apps/desktop/.desktop-build"
-test -f "$FALLBACK_HEADERS/node.h" && test -f "$FALLBACK_HEADERS/node_version.h"
+for header in node.h node_api.h node_version.h config.gypi; do test -f "$FALLBACK_HEADERS/$header"; done
 test -d "$FALLBACK_CACHE_ROOT/pnpm-store" && test -d "$FALLBACK_CACHE_ROOT/downloads"
 test -d "$FALLBACK_SCRATCH_ROOT" && test -w "$FALLBACK_SCRATCH_ROOT"
 test ! -e "$FALLBACK_SUBDIR"
+
+feature_flags=()
+# 需要与云端含 CUA 的构建配置对齐时取消下一行注释：
+# feature_flags+=(--include-cua)
+if [ -n "${FALLBACK_PROXY:-}" ]; then feature_flags+=(--proxy "$FALLBACK_PROXY"); fi
 
 # 只读预检：不初始化 HOME/cache/TMP，不运行 pnpm 或子构建。
 python3 desktop-install/local-candidate.py check \
   --worktree "$FALLBACK_WORKTREE" --commit "$FALLBACK_SHA" --version "$FALLBACK_VERSION" \
   --node "$FALLBACK_NODE" --pnpm "$FALLBACK_PNPM" --headers "$FALLBACK_HEADERS" \
   --cache-root "$FALLBACK_CACHE_ROOT" --scratch-root "$FALLBACK_SCRATCH_ROOT" \
-  --output "$FALLBACK_OUTPUT" --min-free-gib 20
+  --output "$FALLBACK_OUTPUT" --min-free-gib 20 "${feature_flags[@]}"
 
 # build 要求该 worktree 可写且独占；.desktop-build 固定留在 worktree；
 # CLI 会在 scratch 的私有 run 下生成 HOME/TMP，不传系统 TMPDIR 或外部目录。
@@ -108,7 +117,7 @@ python3 desktop-install/local-candidate.py build \
   --worktree "$FALLBACK_WORKTREE" --commit "$FALLBACK_SHA" --version "$FALLBACK_VERSION" \
   --node "$FALLBACK_NODE" --pnpm "$FALLBACK_PNPM" --headers "$FALLBACK_HEADERS" \
   --cache-root "$FALLBACK_CACHE_ROOT" --scratch-root "$FALLBACK_SCRATCH_ROOT" \
-  --min-free-gib 20 --output "$FALLBACK_OUTPUT" --provenance "$FALLBACK_PROVENANCE"
+  --min-free-gib 20 --output "$FALLBACK_OUTPUT" --provenance "$FALLBACK_PROVENANCE" "${feature_flags[@]}"
 
 test -s "$FALLBACK_OUTPUT"
 test -s "$FALLBACK_SHA256"
@@ -116,7 +125,7 @@ test -s "$FALLBACK_PROVENANCE"
 ( cd "$FALLBACK_SUBDIR" && shasum -a 256 -c "$(basename "$FALLBACK_OUTPUT").sha256" )
 ```
 
-`check` 是只读的：只验证 Git 状态、精确 SHA、版本、工具链、headers、容量和输出独占性；不初始化 HOME/cache/TMP，不运行 pnpm 或子构建，可在只读候选上运行，**不执行 smoke**。package-target 始终在独占 worktree 内写 `.desktop-build`；build 只支持本轮私有 HOME/TMP，不复用正式 HOME 或其它会话运行状态。`build` 要求**可写且独占**的 worktree、同一完整提交、已准备好的 `--cache-root`（`pnpm-store`、`downloads`）和私有 scratch；包装器不为源检出/共享环境安装依赖，但上游 `prepare-dsh.ts` 会在私有产物树执行两次 `pnpm install` 并可能访问 registry。不得声称整个构建完全离线或 cache 只读：pnpm-store 可能被写入，允许条件下也可能从公网补缺；应记录实际行为，不把预检当作已完成 smoke 或网络隔离。固定入口是 `pnpm --dir apps/desktop run package:mac:arm64:unsigned -- --dir --build-version V`；package-target 自身的 packaged-host smoke 才提供烟雾证据（不另加 GUI/side smoke），并校验 bundle id/版本/arm64/无 `app-update.yml`/codesign，最后输出 `OUT.zip`、`OUT.zip.sha256`、`OUT.zip.provenance.json` 三文件。`check`/`build` 退出码 2 是输入/容量/资源 NO-GO，3 是打包或烟测/审计失败并保留部分目录；不得把失败目录改名成成功产物。
+`check` 是只读的：只验证 Git 状态、精确 SHA、版本、工具链、headers、容量和输出独占性；不初始化 HOME/cache/TMP，不运行 pnpm 或子构建，可在只读候选上运行，**不执行 smoke**。package-target 始终在独占 worktree 内写 `.desktop-build`；build 只支持本轮私有 HOME/TMP，不复用正式 HOME 或其它会话运行状态。`build` 要求**可写且独占**的 worktree、同一完整提交、已准备好的 `--cache-root`（`pnpm-store`、`downloads`）和私有 scratch；包装器不为源检出/共享环境安装依赖，但上游 `prepare-dsh.ts` 会在私有产物树执行两次 `pnpm install` 并可能访问 registry。不得声称整个构建完全离线或 cache 只读：pnpm-store 可能被写入，允许条件下也可能从公网补缺；应记录实际行为，不把预检当作已完成 smoke 或网络隔离。固定入口是 `pnpm --dir apps/desktop run package:mac:arm64:unsigned -- --dir --build-version V`；package-target 自身的 packaged-host smoke 才提供烟雾证据（不另加 GUI/side smoke），并校验 bundle id/版本/arm64/无 `app-update.yml`/codesign，最后输出 `OUT.zip`、`OUT.zip.sha256`、`OUT.zip.provenance.json` 三文件。provenance 记录 `toolchain.electronBuilderCache`、`toolchain.nodeStagedPrefix`、`toolchain.loopbackProxy`、`packaging.includeCua` 及 `artifact.cuaHelper`（bundle ID、二进制 SHA-256、架构；无 CUA 时为 `null`）。`check`/`build` 退出码 2 是输入/容量/资源 NO-GO，3 是打包或烟测/审计失败并保留部分目录；不得把失败目录改名成成功产物。
 
 **容量是动态的，不作永久结论：** 早先观察到约 12–15 GiB 可用；后来显式 Node 24.21.0 预检时约 **21.96 GiB**。这两个值都不是磁盘总量，也不是已证明的峰值上限；当前私有 headers/cache 未备，不能据此推断现在可打包，必须重跑 `check`。只有空间不达标时 `check` 才会列出相应卷的 free/required；不要把一次测量或一次 NO-GO 当作永久“低于 20 GiB”的结论。政策下限仍是**每个不同的 build/scratch/cache/home/tmp 卷至少 20 GiB 可用**，`--min-free-gib` 只能提高；同一卷目录不求和。最终输出卷另检 **实际 ZIP 大小 + 8 GiB 预留**，切换输出目录不放宽 20 GiB 下限；build 期间 scratch 低于 8 GiB 停止。准入后三件套才放入 `local-packages/<候选>/`；不得删旧包或同 APFS 卷凑容量；不足就用独立卷或等待 runner。
 

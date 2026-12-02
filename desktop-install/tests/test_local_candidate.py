@@ -133,6 +133,7 @@ class CandidateFixture:
         self.ready_headers = self.root / "headers" / "24.9.0" / "include" / "node"
         self.ready_headers.mkdir(parents=True)
         (self.ready_headers / "node.h").write_text("/* fixture */\n", encoding="utf-8")
+        (self.ready_headers / "node_api.h").write_text("/* Node-API fixture */\n", encoding="utf-8")
         (self.ready_headers / "config.gypi").write_text("{}\n", encoding="utf-8")
         (self.ready_headers / "node_version.h").write_text(
             "#define NODE_MAJOR_VERSION 24\n#define NODE_MINOR_VERSION 9\n#define NODE_PATCH_VERSION 0\n",
@@ -164,7 +165,7 @@ class CandidateFixture:
             scratch_root=None,
             home=self.home,
             tmp=self.tmp,
-            min_free_gib=20,
+            min_free_gib=20, include_cua=False, proxy=None,
             node=self.node,
             pnpm=self.pnpm,
             headers=self.ready_headers,
@@ -281,6 +282,51 @@ class LocalCandidateContractTest(unittest.TestCase):
     def _codesign(self, app: Path, rc: int, err: str = ""):
         return subprocess.CompletedProcess(["/usr/bin/codesign"], rc, "", err)
 
+    def test_cua_bundle_policy_and_receipt(self):
+        m = self._module(); app = self._fake_app(); ver = '0.2.2-alpha.2.local.1.0'
+        base = app / 'Contents/Resources/app.asar.unpacked/dsh/node_modules/@deepseek-ai/dsh-experimental-cua-macos/native/bin/darwin-arm64'
+        helper = base / 'generation/DSH Computer Use.app'
+        exe = helper / 'Contents/MacOS/dsh-cua-native'
+        info = helper / 'Contents/Info.plist'
+        bid = 'com.deepseek.harness.computer-use'
+        meta = dict(CFBundleIdentifier=bid, CFBundleExecutable=exe.name)
+        arch = 'arm64'; signature = 'Signature=adhoc'; checked = []
+        def native(args, **kw):
+            path = Path(args[-1]); tool = args[0]
+            if tool == '/usr/bin/lipo':
+                self.assertIn('-archs',args)
+                return subprocess.CompletedProcess(args, 0, arch if path == exe else 'arm64', '')
+            self.assertEqual(tool, '/usr/bin/codesign')
+            if '--verify' in args:
+                self.assertIn('--strict',args); checked.append(path)
+                return subprocess.CompletedProcess(args,0,'','')
+            return subprocess.CompletedProcess(args,0,'',signature if path == helper else 'Signature=adhoc')
+        with mock.patch.object(m.subprocess,'run',side_effect=native):
+            self.assertIsNone(m.verify_app(app,ver))
+            with self.assertRaises(RuntimeError):m.verify_app(app,ver,True)
+            exe.parent.mkdir(parents=True); exe.write_bytes(bytes.fromhex('cffaedfe')+bytes(32)); exe.chmod(0o755)
+            info.write_bytes(plistlib.dumps(meta))
+            self.assertEqual(m.verify_app(app,ver,True),{'bundleId':bid,'arch':'arm64','executableSha256':hashlib.sha256(exe.read_bytes()).hexdigest()})
+            self.assertIn(helper,checked)
+            with self.assertRaises(RuntimeError):m.verify_app(app,ver)
+            for k in meta:
+                info.write_bytes(plistlib.dumps(dict(meta, **{k:'wrong'})))
+                with self.subTest(field=k),self.assertRaises(RuntimeError):m.verify_app(app,ver,True)
+            info.write_bytes(plistlib.dumps(meta))
+            for arch in ('x86_64','arm64 x86_64'):
+                with self.subTest(arch=arch),self.assertRaises(RuntimeError):m.verify_app(app,ver,True)
+            arch='arm64';signature='Authority=Developer ID Application'
+            with self.assertRaises(RuntimeError):m.verify_app(app,ver,True)
+            signature='Signature=adhoc'; exe.write_bytes(bytes.fromhex('cafebabe')+bytes(32))
+            with self.assertRaises(RuntimeError):m.verify_app(app,ver,True)
+            exe.write_bytes(bytes.fromhex('cffaedfe')+bytes(32))
+            second = base / 'another' / helper.name; second.mkdir(parents=True)
+            with self.assertRaises(RuntimeError):m.verify_app(app,ver,True)
+            second.rmdir()
+            wrong = app / 'Contents' / helper.name
+            helper.rename(wrong)
+            with self.assertRaises(RuntimeError):m.verify_app(app,ver,True)
+
     def test_codesign_failure_is_rejected(self) -> None:
         module = self._module()
         app = self._fake_app()
@@ -392,6 +438,85 @@ class LocalCandidateContractTest(unittest.TestCase):
         self._check_error(args, "scratch-root", build=True)
         self.assertFalse(target.exists())
         self.assertFalse(self.fx.marker.exists())
+
+    def test_builder_cache_check_is_read_only_and_pinned(self):
+        self.fx.make_ready(); m = self._module(); args = self.fx.args()
+        builder = self.fx.cache / 'electron-builder'; icons = builder / 'icons@1.2.3/icons-bundle.tar.gz'
+        with mock.patch.object(m.shutil,'disk_usage',return_value=types.SimpleNamespace(free=25*1024**3)):
+            cfg = m.check_exclusive(args,build=False)[1]
+            self.assertFalse(builder.exists()); self.assertFalse(cfg['includeCua']); self.assertIsNone(cfg['loopbackProxy'])
+            self.assertEqual(cfg['electronBuilderCache'], {'path':str(builder),'iconsArchive':None})
+            for url in ('http://127.0.0.1:1','http://localhost:65535'):
+                argv = ['check','--worktree',str(self.fx.worktree),'--commit',self.fx.commit,'--version',args.version,
+                        '--headers',str(args.headers),'--cache-root',str(self.fx.cache),'--node',str(args.node),
+                        '--pnpm',str(args.pnpm),'--proxy',url,'--include-cua']
+                with mock.patch('builtins.print') as report:
+                    self.assertEqual(m.main(argv), 0)
+                accepted = json.loads(report.call_args.args[0]);self.assertEqual(accepted['loopbackProxy'],url)
+                self.assertTrue(accepted['includeCua']);self.assertFalse(builder.exists())
+            icons.parent.mkdir(parents=True); icons.write_bytes(b'synthetic icons')
+            self.assertEqual(m.ICONS_ARCHIVE_SHA256,'4e5bb546c9d3ab0c2bbacc22857467bf415f742a34c2be9dd138779d2fc066f9')
+            with self.assertRaises(m.PreflightError):m.check_exclusive(args,build=False)
+            expected = hashlib.sha256(icons.read_bytes()).hexdigest()
+            with mock.patch.object(m,'ICONS_ARCHIVE_SHA256',expected):
+                rec = m.check_exclusive(args,build=False)[1]['electronBuilderCache']
+            self.assertEqual(rec['iconsArchive'],{'path':str(icons),'sha256':expected})
+            self.assertEqual(icons.read_bytes(),b'synthetic icons')
+
+    def test_cached_icon_tool_uses_commonjs_under_esm_ancestor(self):
+        self.fx.make_ready()
+        m = self._module()
+        (self.root / 'package.json').write_bytes(b'{"type":"module"}\n')
+        builder = self.fx.cache / 'electron-builder'
+        marker = builder / 'package.json'
+        tool = builder / 'icons@1.2.3/icon-tool.js'
+        tool.parent.mkdir(parents=True)
+        tool.write_text("console.log(require('node:path').basename(__filename));\n")
+        node = ['/opt/homebrew/bin/node', str(tool)]
+        m.inspect_electron_builder_cache(self.fx.cache)
+        self.assertFalse(marker.exists())
+        before = subprocess.run(node, capture_output=True, text=True, env=self.fx.env(), timeout=10)
+        self.assertNotEqual(before.returncode, 0)
+        self.assertIn('require is not defined', before.stderr)
+        run = self.root / 'run'; run.mkdir(mode=0o700)
+        previous = os.umask(0o002)
+        try:
+            env = m.private_env(run, self.fx.cache, '/n', '/bin')
+        finally:
+            os.umask(previous)
+        self.assertEqual(marker.stat().st_mode & 0o7777, 0o600)
+        self.assertEqual(marker.read_bytes(), b'{"type":"commonjs"}\n')
+        m.inspect_electron_builder_cache(self.fx.cache)
+        self.assertEqual(subprocess.check_output(node, text=True, env=env, timeout=10), 'icon-tool.js\n')
+        for conflict in (b'{"type":"module"}\n', b'{"type":"commonjs","extra":true}\n'):
+            with self.subTest(conflict=conflict):
+                marker.write_bytes(conflict)
+                with self.assertRaises(m.PreflightError): m.inspect_electron_builder_cache(self.fx.cache)
+                self.assertEqual(marker.read_bytes(), conflict)
+                with self.assertRaises(m.PreflightError): m.private_env(run, self.fx.cache, '/n', '/bin')
+                self.assertEqual(marker.read_bytes(), conflict)
+
+    def test_run_checked_sets_child_umask_without_changing_parent(self):
+        previous = os.umask(0o002)
+        try:
+            self._module().run_checked(['/bin/sh', '-c', 'mkdir child-dir && : > child-dir/file'],
+                                       self.root, self.fx.env(), self.root / 'child.log')
+            self.assertEqual(os.umask(0o002), 0o002)
+            self.assertEqual((self.root / 'child-dir').stat().st_mode & 0o7777, 0o700)
+            self.assertEqual((self.root / 'child-dir/file').stat().st_mode & 0o7777, 0o600)
+        finally:
+            os.umask(previous)
+
+    def test_builder_cache_refuses_outside_symlinks(self):
+        self.fx.make_ready(); m = self._module(); builder = self.fx.cache / 'electron-builder'
+        outside = self.root / 'outside'; outside.mkdir(mode=0o700)
+        sentinel = outside / 'keep'; sentinel.write_bytes(b'unchanged')
+        builder.symlink_to(outside,target_is_directory=True)
+        with self.assertRaises(m.PreflightError): m.check_exclusive(self.fx.args(),build=False)
+        builder.unlink(); nested=builder/'inner';nested.mkdir(parents=True)
+        (nested/'link').symlink_to(outside,target_is_directory=True)
+        with self.assertRaises(m.PreflightError): m.check_exclusive(self.fx.args(),build=False)
+        self.assertEqual(list(outside.iterdir()),[sentinel]); self.assertEqual(sentinel.read_bytes(),b'unchanged')
 
     def test_missing_electron_archive_blocks_check(self) -> None:
         self.fx.make_ready()
@@ -532,11 +657,14 @@ class LocalCandidateContractTest(unittest.TestCase):
                 "node": "v24.9.0",
                 "nodePath": str(self.fx.node),
                 "pnpmPath": str(self.fx.pnpm),
-                "nodeDir": "/fixture/node/include",
+                "headers": str(self.fx.ready_headers),
+                "nodeDir": str(self.fx.ready_headers.parent.parent),
                 "pnpm": "11.28.5",
                 "pnpmPin": "11.28.5",
             },
             "electronCache": {"path": str(self.fx.electron_archive), "sha256": "fixture"},
+            "electronBuilderCache": {"path": str(self.fx.cache / "electron-builder"), "iconsArchive": None},
+            "loopbackProxy": None, "includeCua": False,
         }
 
     def _publish_app(self) -> Path:
@@ -552,7 +680,7 @@ class LocalCandidateContractTest(unittest.TestCase):
         preflight = self._publish_preflight(output)
         with mock.patch.object(module, "run_checked", self._run_checked_mock()), \
              mock.patch.object(module, "find_app", lambda worktree, node: app), \
-             mock.patch.object(module, "verify_app", lambda app, version: None):
+             mock.patch.object(module, "verify_app", lambda app, version, include_cua=False: None):
             rc = module.run_build(args, self.fx.worktree, preflight)
         self.assertEqual(rc, 0)
         self.assertTrue(output.is_file())
@@ -563,6 +691,9 @@ class LocalCandidateContractTest(unittest.TestCase):
         self.assertEqual(provenance["artifact"]["sha256Sidecar"], str(output) + ".sha256")
         self.assertEqual(provenance["source"]["commit"], self.fx.commit)
         self.assertEqual(provenance["artifact"]["path"], str(output))
+        self.assertIs(provenance["packaging"]["includeCua"], False)
+        self.assertIsNone(provenance["artifact"]["cuaHelper"])
+        self.assertIsNone(provenance["toolchain"]["loopbackProxy"])
         with zipfile.ZipFile(output) as archive:
             self.assertIsNone(archive.testzip())
 
@@ -676,7 +807,7 @@ class LocalCandidateContractTest(unittest.TestCase):
         preflight = self._publish_preflight(output)
         with mock.patch.object(module, "run_checked", self._run_checked_record(success=False)), \
              mock.patch.object(module, "find_app", lambda worktree, node: app), \
-             mock.patch.object(module, "verify_app", lambda app, version: None):
+             mock.patch.object(module, "verify_app", lambda app, version, include_cua=False: None):
             rc = module.run_build(args, self.fx.worktree, preflight)
         self.assertEqual(rc, 3)
         self.assertFalse(output.exists())
@@ -690,7 +821,7 @@ class LocalCandidateContractTest(unittest.TestCase):
         preflight = self._publish_preflight(output)
         with mock.patch.object(module, "run_checked", self._run_checked_record(bad_stage=True)), \
              mock.patch.object(module, "find_app", lambda worktree, node: app), \
-             mock.patch.object(module, "verify_app", lambda app, version: None):
+             mock.patch.object(module, "verify_app", lambda app, version, include_cua=False: None):
             rc = module.run_build(args, self.fx.worktree, preflight)
         self.assertEqual(rc, 3)
         self.assertFalse(output.exists())
@@ -704,7 +835,7 @@ class LocalCandidateContractTest(unittest.TestCase):
         preflight = self._publish_preflight(output)
         with mock.patch.object(module, "run_checked", self._run_checked_record(write_run_json=False)), \
              mock.patch.object(module, "find_app", lambda worktree, node: app), \
-             mock.patch.object(module, "verify_app", lambda app, version: None):
+             mock.patch.object(module, "verify_app", lambda app, version, include_cua=False: None):
             rc = module.run_build(args, self.fx.worktree, preflight)
         self.assertEqual(rc, 3)
         self.assertFalse(output.exists())
@@ -718,7 +849,7 @@ class LocalCandidateContractTest(unittest.TestCase):
         preflight = self._publish_preflight(output)
         with mock.patch.object(module, "run_checked", self._run_checked_record(node="v24.8.0")), \
              mock.patch.object(module, "find_app", lambda worktree, node: app), \
-             mock.patch.object(module, "verify_app", lambda app, version: None):
+             mock.patch.object(module, "verify_app", lambda app, version, include_cua=False: None):
             rc = module.run_build(args, self.fx.worktree, preflight)
         self.assertEqual(rc, 3)
         self.assertFalse(output.exists())
@@ -762,7 +893,7 @@ class LocalCandidateContractTest(unittest.TestCase):
 
         with mock.patch.object(module, "run_checked", self._run_checked_mock()), \
              mock.patch.object(module, "find_app", lambda worktree, node: app), \
-             mock.patch.object(module, "verify_app", lambda app, version: None), \
+             mock.patch.object(module, "verify_app", lambda app, version, include_cua=False: None), \
              mock.patch.object(module.subprocess, "run", side_effect=fake_ditto):
             rc = module.run_build(args, self.fx.worktree, preflight)
         self.assertEqual(rc, 3)
@@ -782,7 +913,7 @@ class LocalCandidateContractTest(unittest.TestCase):
         before = output.read_bytes()
         with mock.patch.object(module, "run_checked", self._run_checked_mock()), \
              mock.patch.object(module, "find_app", lambda worktree, node: app), \
-             mock.patch.object(module, "verify_app", lambda app, version: None):
+             mock.patch.object(module, "verify_app", lambda app, version, include_cua=False: None):
             rc = module.run_build(args, self.fx.worktree, preflight)
         self.assertEqual(rc, 3)
         self.assertEqual(output.read_bytes(), before)
@@ -804,6 +935,72 @@ class LocalCandidateContractTest(unittest.TestCase):
         with mock.patch.object(module.subprocess, "run", return_value=mismatch):
             with self.assertRaisesRegex(module.PreflightError, "does not equal candidate pin"):
                 module.verify_pnpm_runtime(preflight, {})
+
+    def test_node_api_header_required(self):
+        self.fx.make_ready()
+        (self.fx.ready_headers / 'node_api.h').unlink()
+        self._check_error(self.fx.args(), 'node_api.h')
+
+    def test_node_prefix_only_when_adjacent_headers_absent(self):
+        self.fx.make_ready()
+        m = self._module()
+        run = self.root / 'run'; run.mkdir(mode=0o700)
+        original = self.root / 'node-install/bin/node'
+        original.parent.mkdir(parents=True)
+        # Probe the real Node execPath, not argv[0] or the PATH string.
+        shutil.copy2('/opt/homebrew/bin/node', original)
+        staged, prefix = m.stage_node(original, self.fx.ready_headers, run)
+        self.assertEqual(prefix, run / 'node-prefix')
+        self.assertEqual(staged, prefix / 'bin/node')
+        self.assertFalse(staged.is_symlink())
+        self.assertEqual(staged.stat().st_mode & 0o777, 0o755)
+        self.assertEqual(hashlib.sha256(staged.read_bytes()).digest(), hashlib.sha256(original.read_bytes()).digest())
+        # Homebrew's Node dynamically links libnode relative to its original prefix.
+        env = dict(self.fx.env(), DYLD_LIBRARY_PATH=str(Path('/opt/homebrew/bin/node').resolve().parents[1] / 'lib'))
+        invoked = Path(subprocess.check_output([str(staged), '-p', 'process.execPath'], text=True, env=env).strip())
+        self.assertEqual(invoked, staged)
+        linked = invoked.parent.parent / 'include/node'
+        self.assertTrue(linked.is_symlink())
+        self.assertEqual(linked.resolve(strict=True), self.fx.ready_headers)
+        self.assertTrue((linked / 'node_api.h').is_file())
+        adjacent = original.parent.parent / 'include/node'; adjacent.mkdir(parents=True)
+        (adjacent / 'node_api.h').write_text('existing')
+        run2 = self.root / 'unused'; run2.mkdir(mode=0o700)
+        self.assertEqual(m.stage_node(original, self.fx.ready_headers, run2), (original, None))
+        self.assertEqual(list(run2.iterdir()), [])
+
+    def test_proxy_environment_is_opt_in(self):
+        self.fx.make_ready()
+        m = self._module(); run = self.root / 'run'; run.mkdir(mode=0o700)
+        url = 'http://127.0.0.1:7890'
+        keys = ('HTTP_PROXY','HTTPS_PROXY','http_proxy','https_proxy','GLOBAL_AGENT_HTTP_PROXY','GLOBAL_AGENT_HTTPS_PROXY')
+        skip = ('NO_PROXY', 'no_proxy', 'GLOBAL_AGENT_NO_PROXY')
+        extra = ('ALL_PROXY', 'all_proxy', 'NODE_USE_ENV_PROXY', 'ELECTRON_GET_USE_PROXY', 'DSH_DESKTOP_INCLUDE_CUA')
+        with mock.patch.dict(os.environ, dict.fromkeys(keys+skip+extra, 'untrusted')):
+            env = m.private_env(run,self.fx.cache,'/n','/bin')
+            self.assertTrue(set(keys+skip+extra).isdisjoint(env))
+            env = m.private_env(run,self.fx.cache,'/n','/bin',include_cua=True,proxy=url)
+            for k in keys: self.assertEqual(env[k], url, k)
+            for k in skip: self.assertEqual(env[k], '127.0.0.1,localhost,::1', k)
+            self.assertEqual(env['NODE_USE_ENV_PROXY'], '1')
+            self.assertEqual(env['ELECTRON_GET_USE_PROXY'], 'true')
+            self.assertEqual(env['DSH_DESKTOP_INCLUDE_CUA'], '1')
+            self.assertNotIn('ALL_PROXY',env)
+        builder = self.fx.cache / 'electron-builder'
+        self.assertEqual(env['ELECTRON_BUILDER_CACHE'], str(builder))
+        self.assertEqual(builder.stat().st_mode & 0o777, 0o700)
+
+    def test_proxy_cli_rejects_without_echoing_credentials(self):
+        self.fx.make_ready()
+        for url in ('https://localhost:80','http://localhost:0','http://localhost:65536','http://localhost',
+                    'http://localhost:80/','http://localhost:80?x','http://localhost:80#x','http://localhost:80\n',
+                    'http://localhost:８０','http://192.0.2.1:80','http://localhost.example:80',
+                    'http://user:do-not-echo@127.0.0.1:80'):
+            with self.subTest(url=url):
+                result = self.fx.run('check','--proxy',url,'--headers',str(self.fx.ready_headers))
+                self.assert_no_go(result)
+                self.assertIn('proxy',result.stderr.lower())
+                self.assertNotIn('do-not-echo',result.stderr+result.stdout)
 
     def test_node_path_in_build_env(self) -> None:
         self.fx.make_ready()
@@ -843,10 +1040,21 @@ class LocalCandidateContractTest(unittest.TestCase):
             "--pnpm", str(self.fx.pnpm),
             "--headers", str(self.fx.ready_headers),
         ]
+        proxy = "http://localhost:65535"
+        argv.extend(["--include-cua", "--proxy", proxy])
+        helper = {"bundleId":"com.deepseek.harness.computer-use", "executableSha256":"c" * 64, "arch":"arm64"}
+        def package(command, cwd, env, log, guard=None):
+            node = Path(command[0]); self.assertEqual(node, log.parent.parent / "node-prefix/bin/node")
+            self.assertEqual(Path(env["PATH"].split(":")[0]), node.parent)
+            self.assertEqual(env["DSH_DESKTOP_INCLUDE_CUA"], "1"); self.assertEqual(env["HTTPS_PROXY"], proxy)
+            self._run_checked_mock(create_app=True)(command, cwd, env, log, guard)
+        def verified(app, version, include_cua=False):
+            self.assertTrue(include_cua)
+            return helper
         with mock.patch.object(module.shutil, "disk_usage", return_value=types.SimpleNamespace(total=0, used=0, free=25 * 1024 ** 3)), \
-             mock.patch.object(module, "run_checked", self._run_checked_mock(create_app=True)), \
+             mock.patch.object(module, "run_checked", package), \
              mock.patch.object(module, "find_app", lambda worktree, node: worktree / "apps/desktop/.desktop-build/targets/mac-arm64/unsigned-artifacts/mac-arm64/DeepSeek Harness.app"), \
-             mock.patch.object(module, "verify_app", lambda app, version: None):
+             mock.patch.object(module, "verify_app", verified):
             rc = module.main(argv)
         self.assertEqual(rc, 0)
         self.assertTrue(output.is_file())
@@ -856,6 +1064,11 @@ class LocalCandidateContractTest(unittest.TestCase):
         provenance = json.loads(Path(str(output) + ".provenance.json").read_text(encoding="utf-8"))
         self.assertEqual(provenance["source"]["commit"], self.fx.commit)
         self.assertEqual(provenance["artifact"]["sha256"], digest)
+        self.assertIs(provenance["packaging"]["includeCua"], True)
+        self.assertEqual(provenance["artifact"]["cuaHelper"], helper)
+        self.assertEqual(provenance["toolchain"]["loopbackProxy"], proxy)
+        self.assertEqual(Path(provenance["toolchain"]["nodeStagedPrefix"]), Path(provenance["runRoot"]) / "node-prefix")
+        self.assertEqual(provenance["toolchain"]["electronBuilderCache"], {"path":str(self.fx.cache / "electron-builder"),"iconsArchive":None})
         with zipfile.ZipFile(output) as archive:
             self.assertIsNone(archive.testzip())
 
@@ -874,7 +1087,7 @@ class LocalCandidateContractTest(unittest.TestCase):
             scratch_root=None,
             home=self.fx.home,
             tmp=self.fx.tmp,
-            min_free_gib=20,
+            min_free_gib=20, include_cua=False, proxy=None,
             node=self.fx.node,
             pnpm=self.fx.pnpm,
             headers=self.fx.ready_headers,

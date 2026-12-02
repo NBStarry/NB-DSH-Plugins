@@ -37,6 +37,14 @@ EXIT_INTERRUPT = 130
 
 TARGET = "mac-arm64"
 BUNDLE_ID = "com.deepseek.harness"
+CUA_BUNDLE_ID = BUNDLE_ID + ".computer-use"
+CUA_APP_NAME = "DSH Computer Use.app"
+CUA_HELPER_ROOT = Path("Contents/Resources/app.asar.unpacked/dsh/node_modules/@deepseek-ai/dsh-experimental-cua-macos/native/bin/darwin-arm64")
+ICONS_ARCHIVE = Path("icons@1.2.3/icons-bundle.tar.gz")
+# Pinned by electron-builder 26.17's app-builder-lib/out/toolsets/icons.js.
+ICONS_ARCHIVE_SHA256 = "4e5bb546c9d3ab0c2bbacc22857467bf415f742a34c2be9dd138779d2fc066f9"
+BUILDER_CACHE_PACKAGE_JSON = b'{"type":"commonjs"}\n'
+LOOPBACK_NO_PROXY = "127.0.0.1,localhost,::1"
 SYSTEM_RESERVE_GIB = 8
 KNOWN_PHASE_GIB = 4.82
 # Conservative floor: unknown App/aggregation/ZIP/cache peak, not a user override.
@@ -165,6 +173,59 @@ def validate_private_dir(path: Path, label: str, must_exist: bool) -> None:
             raise PreflightError(f"{label} must not be group/world-writable: {path}")
 
 
+def propagate_walk_error(error: OSError) -> None:
+    raise error
+
+
+def builder_cache_package(cache: Path, create: bool = False) -> None:
+    # The pinned icon tool is CommonJS even when the cache sits inside an ESM checkout.
+    manifest = cache / "package.json"
+    if os.path.lexists(manifest):
+        st = manifest.lstat()
+        if (not stat.S_ISREG(st.st_mode) or st.st_size != len(BUILDER_CACHE_PACKAGE_JSON)
+                or manifest.read_bytes() != BUILDER_CACHE_PACKAGE_JSON):
+            raise PreflightError(f"unexpected Electron Builder cache package.json: {manifest}")
+    elif create:
+        fd = os.open(manifest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(BUILDER_CACHE_PACKAGE_JSON)
+
+
+def inspect_electron_builder_cache(cache_root: Path) -> dict:
+    cache = cache_root / "electron-builder"
+    if cache.is_symlink():
+        raise PreflightError(f"electron-builder cache must not be a symlink: {cache}")
+    icons = None
+    if os.path.lexists(cache):
+        validate_private_dir(cache, "electron-builder cache", must_exist=True)
+        for directory, dirs, files in os.walk(cache, onerror=propagate_walk_error):
+            for name in dirs + files:
+                path = Path(directory) / name
+                st = path.lstat()
+                if stat.S_ISLNK(st.st_mode):
+                    raise PreflightError(f"electron-builder cache must not contain symlinks: {path}")
+                if (st.st_uid != os.getuid() or st.st_mode & 0o022 or not (
+                    stat.S_ISDIR(st.st_mode) or (stat.S_ISREG(st.st_mode) and st.st_nlink == 1)
+                )):
+                    raise PreflightError(f"electron-builder cache entry is not private: {path}")
+        builder_cache_package(cache)
+        archive = cache / ICONS_ARCHIVE
+        if os.path.lexists(archive):
+            if not archive.is_file() or sha256_file(archive) != ICONS_ARCHIVE_SHA256:
+                raise PreflightError(f"electron-builder icons archive SHA-256 mismatch: {archive}")
+            icons = {"path": str(archive), "sha256": ICONS_ARCHIVE_SHA256}
+    return {"path": str(cache), "iconsArchive": icons}
+
+
+def validate_proxy(proxy: str | None) -> str | None:
+    if proxy is None:
+        return None
+    match = re.fullmatch(r"http://(?:127\.0\.0\.1|localhost):([0-9]{1,5})", proxy)
+    if not match or not 1 <= int(match[1]) <= 65535:
+        raise PreflightError("--proxy must be http://127.0.0.1:PORT or http://localhost:PORT (1..65535, no credentials or URL suffix)")
+    return proxy
+
+
 def check_worktree(worktree: Path, commit: str) -> str:
     if worktree.is_symlink() or not worktree.is_dir():
         raise PreflightError(f"--worktree must be a real directory: {worktree}")
@@ -213,7 +274,7 @@ def validate_toolchain(args: argparse.Namespace, worktree: Path) -> dict:
     node = resolved_dir(args.node, "--node") if args.node else shutil.which("node")
     if not node:
         raise PreflightError("--node is required (or a Node 24 executable on PATH)")
-    node_path = Path(node)
+    node_path = Path(node).resolve(strict=True)
     node_raw, node_ver = tool_version(node_path, "node")
     if node_ver[0] != 24 or node_ver < (24, 9, 0):
         raise PreflightError(f"Node 24.9+ required, found {node_raw}")
@@ -248,14 +309,11 @@ def validate_toolchain(args: argparse.Namespace, worktree: Path) -> dict:
         headers = next((p.resolve() for p in candidates if (p / "node.h").is_file()), None)
         if headers is None:
             raise PreflightError("Node development headers not found; pass --headers (no download)")
-    for required in ("node.h", "config.gypi"):
+    for required in ("node.h", "node_api.h", "node_version.h", "config.gypi"):
         if not (headers / required).is_file():
             raise PreflightError(f"headers missing {headers / required}")
     header_version = f"{node_ver[0]}.{node_ver[1]}.{node_ver[2]}"
-    node_version_h = headers / "node_version.h"
-    if not node_version_h.is_file():
-        raise PreflightError(f"headers node_version.h is required: {node_version_h}")
-    text = node_version_h.read_text(errors="ignore")
+    text = (headers / "node_version.h").read_text(errors="ignore")
     for macro, expected in (
         ("NODE_MAJOR_VERSION", node_ver[0]),
         ("NODE_MINOR_VERSION", node_ver[1]),
@@ -302,6 +360,7 @@ def check_capacity(paths: list[Path], minimum_gib: float) -> dict:
 
 
 def check_exclusive(args: argparse.Namespace, build: bool) -> tuple[Path, dict]:
+    proxy = validate_proxy(args.proxy)
     for label, supplied in (("--worktree", args.worktree), ("--scratch-root", args.scratch_root), ("--cache-root", args.cache_root)):
         if supplied and (build or label != "--worktree"):
             assert_private_target(Path(supplied), label)
@@ -351,8 +410,10 @@ def check_exclusive(args: argparse.Namespace, build: bool) -> tuple[Path, dict]:
         cache_root = None
     if build and cache_root is None:
         raise PreflightError("--cache-root is required for build")
+    electron_builder_cache = None
     if cache_root is not None:
         validate_private_dir(cache_root, "--cache-root", must_exist=True)
+        electron_builder_cache = inspect_electron_builder_cache(cache_root)
         for required in ("pnpm-store", "downloads"):
             path = cache_root / required
             assert_private_target(path, "private cache directory")
@@ -424,17 +485,26 @@ def check_exclusive(args: argparse.Namespace, build: bool) -> tuple[Path, dict]:
         "lockSha256": hashlib.sha256((top / "pnpm-lock.yaml").read_bytes()).hexdigest(),
         "tools": tools,
         "electronCache": {"path": str(electron_cache), "sha256": electron_sha} if cache_root else None,
+        "electronBuilderCache": electron_builder_cache,
+        "includeCua": args.include_cua,
+        "loopbackProxy": proxy,
         "output": str(output) if output else None,
         "scratchRoot": str(scratch_root) if scratch_root else None,
         "capacity": capacity,
     }
 
 
-def private_env(run_root: Path, cache_root: Path, node_dir: str, node_bin: str) -> dict:
+def private_env(run_root: Path, cache_root: Path, node_dir: str, node_bin: str, *,
+                include_cua: bool = False, proxy: str | None = None) -> dict:
+    proxy = validate_proxy(proxy)
     home = run_root / "home"
     tmp = run_root / "tmp"
-    for directory in (home, tmp):
+    builder_cache = cache_root / "electron-builder"
+    for directory in (home, tmp, builder_cache):
         directory.mkdir(mode=0o700, exist_ok=True)
+    assert_private_target(builder_cache, "electron-builder cache")
+    validate_private_dir(builder_cache, "electron-builder cache", must_exist=True)
+    builder_cache_package(builder_cache, create=True)
     env = {
         "PATH": f"{node_bin}:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin",
         "HOME": str(home),
@@ -446,6 +516,7 @@ def private_env(run_root: Path, cache_root: Path, node_dir: str, node_bin: str) 
         "SHELL": "/bin/sh",
         "CI": "1",
         "DSH_DESKTOP_PACKAGE_CACHE_DIR": str(cache_root),
+        "ELECTRON_BUILDER_CACHE": str(builder_cache),
         "DSH_DESKTOP_TARGET_PLATFORM": "darwin",
         "DSH_DESKTOP_TARGET_ARCH": "arm64",
         "DSH_DESKTOP_UNSIGNED": "1",
@@ -457,14 +528,45 @@ def private_env(run_root: Path, cache_root: Path, node_dir: str, node_bin: str) 
         "npm_config_fund": "false",
         "npm_config_update_notifier": "false",
     }
+    if include_cua:
+        env["DSH_DESKTOP_INCLUDE_CUA"] = "1"
+    if proxy is not None:
+        env.update(dict.fromkeys(("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy",
+                                 "GLOBAL_AGENT_HTTP_PROXY", "GLOBAL_AGENT_HTTPS_PROXY"), proxy))
+        env.update(dict.fromkeys(("NO_PROXY", "no_proxy", "GLOBAL_AGENT_NO_PROXY"), LOOPBACK_NO_PROXY))
+        env.update(NODE_USE_ENV_PROXY="1", ELECTRON_GET_USE_PROXY="true")
     return env
+
+
+def stage_node(node: Path, headers: Path, run_root: Path) -> tuple[Path, Path | None]:
+    node = node.resolve(strict=True)
+    # The native addon resolves headers relative to process.execPath, not npm_config_nodedir.
+    if (node.parent.parent / "include/node/node_api.h").is_file():
+        return node, None
+    headers = headers.resolve(strict=True)
+    if not (headers / "node_api.h").is_file():
+        raise PreflightError(f"headers missing {headers / 'node_api.h'}")
+    prefix = run_root / "node-prefix"
+    prefix.mkdir(mode=0o700)
+    (prefix / "bin").mkdir(mode=0o700)
+    (prefix / "include").mkdir(mode=0o700)
+    staged = prefix / "bin/node"
+    expected = sha256_file(node)
+    with node.open("rb") as source, staged.open("xb") as destination:
+        shutil.copyfileobj(source, destination, length=1024 * 1024)
+    if sha256_file(staged) != expected or sha256_file(node) != expected:
+        raise PreflightError("staged Node executable SHA-256 mismatch")
+    staged.chmod(0o755)
+    (prefix / "include/node").symlink_to(headers, target_is_directory=True)
+    return staged, prefix
 
 
 def run_checked(command: list[str], cwd: Path, env: dict, log: Path, guard=None) -> None:
     with log.open("ab") as stream:
         process = subprocess.Popen(
             command, cwd=cwd, env=env, stdout=stream, stderr=subprocess.STDOUT,
-            start_new_session=True,
+            # Preserve private cache permissions even under a group-writable caller umask.
+            start_new_session=True, umask=0o077,
         )
         try:
             while True:
@@ -521,7 +623,7 @@ def find_app(worktree: Path, node: str) -> Path:
     return apps[0]
 
 
-def verify_app(app: Path, version: str) -> None:
+def verify_app(app: Path, version: str, include_cua: bool = False) -> dict | None:
     info = app / "Contents/Info.plist"
     if not info.is_file():
         raise RuntimeError(f"missing {info}")
@@ -545,6 +647,42 @@ def verify_app(app: Path, version: str) -> None:
     details_text = details.stdout + details.stderr
     if details.returncode != 0 or "Signature=adhoc" not in details_text.splitlines():
         raise RuntimeError(f"codesign is not the expected ad-hoc signature: {details_text.strip()}")
+    return verify_cua_helper(app, include_cua)
+
+
+def verify_cua_helper(app: Path, include_cua: bool) -> dict | None:
+    helpers = [Path(directory) / CUA_APP_NAME
+               for directory, dirs, files in os.walk(app, onerror=propagate_walk_error)
+               if CUA_APP_NAME in dirs or CUA_APP_NAME in files]
+    if not include_cua:
+        if helpers:
+            raise RuntimeError("unexpected DSH Computer Use.app without --include-cua")
+        return None
+    if len(helpers) != 1 or helpers[0].parent.parent != app / CUA_HELPER_ROOT:
+        raise RuntimeError("expected exactly one DSH Computer Use.app in the packaged darwin-arm64 helper generation")
+    helper = helpers[0]
+    info = helper / "Contents/Info.plist"
+    executable = helper / "Contents/MacOS/dsh-cua-native"
+    if (not helper.is_dir() or helper.resolve(strict=True) != helper
+            or any(not p.is_file() or p.resolve(strict=True) != p for p in (info, executable))
+            or not os.access(executable, os.X_OK)):
+        raise RuntimeError("CUA helper bundle, plist and executable must be real packaged files")
+    if plist_value(info, "CFBundleIdentifier") != CUA_BUNDLE_ID or plist_value(info, "CFBundleExecutable") != executable.name:
+        raise RuntimeError("unexpected CUA helper bundle identifier or executable")
+    with executable.open("rb") as stream:
+        thin_macho = stream.read(4) == b"\xcf\xfa\xed\xfe"
+    arch = subprocess.run(["/usr/bin/lipo", "-archs", str(executable)], text=True, capture_output=True)
+    if not thin_macho or arch.returncode != 0 or arch.stdout.strip() != "arm64":
+        raise RuntimeError("CUA helper executable is not thin arm64")
+    for path in (helper, executable):
+        signed = subprocess.run(["/usr/bin/codesign", "--verify", "--strict", str(path)], text=True, capture_output=True)
+        if signed.returncode != 0:
+            raise RuntimeError(f"CUA helper codesign verification failed: {signed.stderr.strip()}")
+    details = subprocess.run(["/usr/bin/codesign", "-dv", "--verbose=2", str(helper)], text=True, capture_output=True)
+    signatures = [line for line in (details.stdout + details.stderr).splitlines() if line.startswith("Signature=")]
+    if details.returncode != 0 or signatures != ["Signature=adhoc"]:
+        raise RuntimeError("CUA helper is not ad-hoc signed")
+    return {"bundleId": CUA_BUNDLE_ID, "executableSha256": sha256_file(executable), "arch": "arm64"}
 
 
 def sha256_file(path: Path) -> str:
@@ -590,13 +728,21 @@ def run_build(args: argparse.Namespace, top: Path, preflight: dict) -> int:
     os.chmod(run_root, 0o700)
     logs = run_root / "logs"
     logs.mkdir(mode=0o700)
-    cache_root = Path(args.cache_root).expanduser().resolve()
-    node = preflight["tools"]["nodePath"]
-    pnpm = preflight["tools"]["pnpmPath"]
+    cache_root = Path(args.cache_root).expanduser()
+    assert_private_target(cache_root, "--cache-root")
+    validate_private_dir(cache_root, "--cache-root", must_exist=True)
+    builder_cache = inspect_electron_builder_cache(cache_root)
+    if builder_cache != preflight["electronBuilderCache"]:
+        raise PreflightError("electron-builder cache changed since preflight")
+    tools = preflight["tools"]
+    node_path, node_prefix = stage_node(Path(tools["nodePath"]), Path(tools["headers"]), run_root)
+    node, pnpm = str(node_path), tools["pnpmPath"]
     version = preflight["version"]
-    env = private_env(run_root, cache_root, preflight["tools"]["nodeDir"], str(Path(node).parent))
+    include_cua, proxy = preflight["includeCua"], preflight["loopbackProxy"]
+    env = private_env(run_root, cache_root, str(node_prefix) if node_prefix else tools["nodeDir"],
+                      str(node_path.parent), include_cua=include_cua, proxy=proxy)
     try:
-        verify_pnpm_runtime(preflight, env)
+        verify_pnpm_runtime(preflight, env, node)
     except PreflightError as exc:
         print(f"local-candidate: preflight NO-GO: {exc}", file=sys.stderr)
         return EXIT_PREFLIGHT
@@ -633,7 +779,7 @@ def run_build(args: argparse.Namespace, top: Path, preflight: dict) -> int:
             "--", "--dir", "--build-version", version,
         ], top, env, logs / "package.log", guard)
         app = find_app(top, node)
-        verify_app(app, version)
+        cua_helper = verify_app(app, version, include_cua)
         with (logs / "package.log").open(errors="replace") as log:
             records = [line.split(" ", 1)[1].strip() for line in log if line.startswith("DESKTOP_PACKAGING_RECORD ")]
         if len(records) != 1:
@@ -695,8 +841,14 @@ def run_build(args: argparse.Namespace, top: Path, preflight: dict) -> int:
                 "pnpm": preflight["tools"]["pnpm"],
                 "headers": preflight["tools"].get("headers"),
                 "electronCache": preflight.get("electronCache"),
+                "electronBuilderCache": builder_cache,
+                "nodeRequestedPath": tools["nodePath"],
+                "nodePathUsed": node,
+                "nodeStagedPrefix": str(node_prefix) if node_prefix else None,
+                "loopbackProxy": proxy,
             },
             "packaging": {
+                "includeCua": include_cua,
                 "entry": "pnpm --dir apps/desktop run package:mac:arm64:unsigned -- --dir --build-version <version>",
                 "builtInPackagedHostSmoke": True,
                 "smokeReceipt": receipt,
@@ -722,6 +874,7 @@ def run_build(args: argparse.Namespace, top: Path, preflight: dict) -> int:
                 "bundleId": BUNDLE_ID,
                 "arch": "arm64",
                 "appUpdateSource": False,
+                "cuaHelper": cua_helper,
             },
             "runRoot": str(run_root),
         }
@@ -812,8 +965,8 @@ def verify_packaging_receipt(run_dir: str, worktree: Path) -> dict:
     return {"run": run_dir, "smokeStage": stage, "result": result}
 
 
-def verify_pnpm_runtime(preflight: dict, env: dict) -> None:
-    node = preflight["tools"]["nodePath"]
+def verify_pnpm_runtime(preflight: dict, env: dict, node: str | None = None) -> None:
+    node = node if node is not None else preflight["tools"]["nodePath"]
     pnpm = preflight["tools"]["pnpmPath"]
     pin = preflight["tools"].get("pnpmPin")
     result = subprocess.run([node, pnpm, "--version"], text=True, capture_output=True, env=env)
@@ -840,6 +993,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--pnpm", help="absolute pnpm entry")
     parser.add_argument("--headers", help="absolute Node headers include/node directory")
     parser.add_argument("--cache-root", help="private prepared packaging cache directory")
+    parser.add_argument("--include-cua", action="store_true", help="build and require the signed arm64 Computer Use helper")
+    parser.add_argument("--proxy", help="explicit HTTP loopback proxy (http://127.0.0.1:PORT or http://localhost:PORT)")
     parser.add_argument("--scratch-root", help="private exclusive work-disk directory for build intermediates")
     parser.add_argument("--min-free-gib", type=float, default=MIN_FREE_GIB,
                         help=f"conservative free-space floor; cannot be below {MIN_FREE_GIB_FLOOR} GiB")
