@@ -89,7 +89,7 @@ export function pendingEvent(type, entry) {
 export function formatPush(event, rawTitle) {
   const eventName = LABELS[event.type];
   const title = safeText(rawTitle, 128).replace(/\s+/gu, ' ') || '(untitled)';
-  const data = { sessionId: event.sessionId, title, event: eventName };
+  const data = { sessionId: event.sessionId, ...(event.memberId ? { target: event.target } : {}), title, event: eventName };
   const requestKey = event.requestId?.trim();
   if (requestKey && safeText(requestKey, 128) === requestKey) data.requestId = event.requestId;
   let hint = '';

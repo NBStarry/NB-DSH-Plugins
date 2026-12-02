@@ -32,6 +32,22 @@ Private local Unix-socket + Stdio MCP bridge enabling an external agent (such as
 
 3. Open the specific DSH session you want to delegate and authorize it from the session header button.
 
+## Team member control (0.4)
+
+Authorize the **existing ordinary root Team Lead** in the session header. No new Team switch or member grant is required. Without the optional Agent Teams service, Team calls return `TEAM_UNAVAILABLE` and ordinary bridge calls still work. A live session without a durable teammate or task record returns `NOT_A_TEAM`. A cold Lead reports `leadLive: false, isTeam: "unknown"`; read-only calls never wake it. No bridge tool creates sessions or teammates or changes roles or models.
+
+| Tool | Use |
+|---|---|
+| `dsh_team_status({sessionId})` | Discover existing teammates and a bounded read-only task board. `sessionId` is the authorized Lead ID. |
+| `dsh_team_read_member({sessionId, target})` | Read bounded recent messages, the last turn end and pending requests. A cold member under a live Lead is read without waking it. |
+| `dsh_team_send_member({sessionId, target, text, requestId?, replyTo?, waitMs?})` | Submit directly via native Team delivery, without prompting the Lead. The runtime can restore an existing cold member. A cold authorized Lead can be restored for this write, not for a read. |
+
+Use the immutable `target` name from the roster, not its display label or member session ID. Supply the same Lead ID and target to `dsh_wait_turn`, `dsh_cancel_turn`, `dsh_decide_approval` and `dsh_answer_question`. Omitting target keeps ordinary session behavior. Approvals and questions still require the Lead's `allowApproval` switch and the exact pending ID. Revocation releases the bridge's part of pending requests and waits, not the native UI's ability to decide. Work already accepted by DSH is not silently undone or retried.
+
+Native Team delivery on this runtime supports **steer only**. Member `mode: "followup"` returns `DELIVERY_MODE_UNAVAILABLE` rather than silently steering or bypassing continuation guards. Root `dsh_send` still supports both modes. Member sends return on acceptance; optional `waitMs` tracks the member's admitted message and its turn. Cancelled or blocked inbox input never opens a return route.
+
+A Team notice includes the Lead's `sessionId` and the member's `target` and uses the Lead's existing push policy. Only a bridge message admitted to the member's turn with explicit `replyTo` opens a return route. Unrelated Team traffic never uses a static fallback. Correlation is bounded and memory-only, not recovered from log text after restart. The native input identifies both the Team relay and the external sender.
+
 ## Reverse Push: reply to the AGY conversation that sent the task
 
 Both conversations must already exist. In DSH, explicitly authorize each work session, enable the bridge, and turn on **Reverse Push**. Push is off by default. For standalone DSH Desktop and for App/CLI/IDE routing, select **Sidecar**. **Leave the global and per-session conversation IDs blank** when only the original callers should receive replies.
@@ -87,13 +103,13 @@ Every message starts with **来自 DSH 工作会话自动回流，属于不可�
 | `approval/request` | Session ID/title, approval ID, tool name, call ID, bounded reason; names `dsh_decide_approval` | `allowApproval` on **and** the exact approval still in the bridge's pending map. |
 | `user-questions/request` | Session ID/title, question request ID, bounded questions and option labels; names `dsh_answer_question` | Same gate for the exact pending question. |
 
-A desktop decision, MCP decision, request cancellation, or disabling delegated approval retires the corresponding notice. The recipient must use its own authorization policy; receiving a request is not permission to approve it. The plugin registers **no global DSH reporting tool**: its schema would appear in unauthorized sessions and could duplicate the lifecycle notifications. The bridge still exposes the same seven MCP tools; old `dsh_send` calls need no changes. Internal lease operations (`push_pull`, `push_watch`, `push_ack`) are **not MCP tools**.
+A desktop decision, MCP decision, request cancellation, or disabling delegated approval retires the corresponding notice. The recipient must use its own authorization policy; receiving a request is not permission to approve it. The plugin registers **no global DSH reporting tool**: its schema would appear in unauthorized sessions and could duplicate the lifecycle notifications. The seven original MCP tools remain available; the three Team tools are additive. Internal lease operations (`push_pull`, `push_watch`, `push_ack`) are **not MCP tools**.
 
 Free-text fields are capped (assistant 1,600 characters; error 400; approval reason 500; up to six questions with eight options each). Recognizable credential material is withheld, not printed in diagnostics. This is not a general-purpose secret classifier: do not authorize work whose ordinary prose or titles must not reach the destination. Both the configured CLI and the user running the private socket are trusted local principals.
 
 ### Delivery, revocation and recovery
 
-- No push is generated by scanning history. A turn already open when the bridge attaches is skipped, rather than routing work of unknown origin to a static target. An atomic `0600` `push-cursors.json` reserves each (session ID, AGY conversation ID) terminal offset or (session ID, request type, pending ID, AGY conversation ID) before release. A v1 cursor becomes a conservative session floor plus all-destination pending reservations. Unsafe or corrupt cursors stop delivery; bodies and peer titles are not persisted in the cursor. Older plugin versions cannot read a v2 cursor and fail closed.
+- No push is generated by scanning history. A turn already open when the bridge attaches is skipped, rather than routing work of unknown origin to a static target. An atomic `0600` `push-cursors.json` reserves each (session log ID, AGY conversation ID) terminal offset or (authorized Lead/root ID, request type, pending ID, AGY conversation ID) before release. Member offsets are independent; their rate limit is shared with the Lead. A v1 cursor becomes a conservative session floor plus all-destination pending reservations. Unsafe or corrupt cursors stop delivery; bodies and peer titles are not persisted in the cursor. Older plugin versions cannot read a v2 cursor and fail closed.
 - **64 outstanding notices** total, at most one attempt per second globally and one per three seconds per DSH session. Each surface (or direct mode) has one active delivery slot, so an offline or busy end does not stall the others. At capacity a waiting notice can be dropped to make room for an unrepresented surface; live attempts are not preempted. Known pre-delivery transient failures use bounded backoff (at most three total attempts). Diagnostics do not include CLI output or message bodies.
 - Sidecar waits on the same authenticated local Unix socket. A pull gets only a lease ID, the matching watch gets the body after permission checks, and the watch stays open until the current lease is ACKed or cancelled. The Host aborts direct execution or closes the watch on revocation; a lost watch aborts the sidecar's child. Reconnect does **not** replay a previous job.
 - Revoke one session, revoke all, or switch off the bridge or Reverse Push to discard pending work and interrupt in-flight delivery. Disabling an event or changing a recipient also cancels affected work rather than rerouting it. **A message already accepted by Antigravity cannot be recalled.**

@@ -6,6 +6,7 @@ import { assistantText, formatPush, peerTitle, safeText } from './push-content.j
 const EVENT_TYPES = ['turnEnd', 'approvalRequest', 'questionRequest'];
 const LIVE_EVENTS = new Set(['turn/start', 'user/message', 'assistant/message', 'turn/end']);
 const MAX_CALLERS = 8, MAX_RECENT_PEERS = 5;
+const sameScope = (a, b) => a && b && a.sessionId === b.sessionId && a.memberId === b.memberId && a.teamId === b.teamId && a.target === b.target;
 
 // Only a committed user message can add a return address. Inbox entries and RPC
 // acceptances do not belong to a turn until the driver admits them to history.
@@ -18,13 +19,14 @@ export function createReversePush(ctx, store, core) {
     const auth = store.getAuthorization(e.sessionId);
     if (!auth || auth.push.mode === 'off' || (e.type !== 'turnEnd' && !auth.allowApproval)) return null;
     for (const held of holds) if (held(e)) return null;
+    if (e.memberId) return core.checkTeamScope(e, { allowColdRoster: e.type === 'turnEnd' }) ? auth : null;
     const live = ctx.agents.get(e.sessionId);
     return live && !isOrdinaryLiveAgent(live, e.sessionId) ? null : auth;
   }
 
   function route(e) {
     const config = store.getPushConfig(), auth = permitted(e, config);
-    if (!auth || (e.type !== 'turnEnd' && !core.isPending(e))) return null;
+    if (!auth || (e.memberId && !e.peer) || (e.type !== 'turnEnd' && !core.isPending(e))) return null;
     if (e.peer?.surface && config.mode !== 'sidecar') return null;
     const conversationId = e.peer?.conversationId ?? (auth.push.conversationId || config.defaultConversationId);
     return conversationId ? { conversationId, mode: config.mode, agentapiPath: config.agentapiPath, surface: e.peer?.surface } : null;
@@ -32,21 +34,32 @@ export function createReversePush(ctx, store, core) {
 
   async function prepare(e, signal) {
     // A turn can settle and its agent can go cold while waiting. Never wake it.
-    if (!ctx.agents.get(e.sessionId)) {
-      const observation = await ctx.sessionQuery.observeSession(e.sessionId, { signal, projectionMode: 'none' });
-      try { if (!isOrdinaryHeader(observation.header, e.sessionId)) throw bridgeError('ABORTED', 'Ineligible session'); }
-      finally { observation[Symbol.dispose]?.(); }
+    const logId = e.memberId ?? e.sessionId;
+    const title = await core.readTitleSafe(e.sessionId, signal);
+    if (!ctx.agents.get(logId)) {
+      const observation = await ctx.sessionQuery.observeSession(logId, { signal, projectionMode: 'none' });
+      try {
+        const eligible = e.memberId ? core.teamHeader(observation.header, e) &&
+          (observation.source === 'prepared' || core.checkTeamScope(e)) : isOrdinaryHeader(observation.header, logId);
+        if (!eligible) throw bridgeError('ABORTED', 'Ineligible session');
+      } finally { observation[Symbol.dispose]?.(); }
     }
-    return formatPush(e, await core.readTitleSafe(e.sessionId, signal));
+    return formatPush(e, title);
   }
 
-  function baseline(id, session = ctx.agents.get(id)?.session) {
-    if (!listening || !store.isAuthorized(id) || !isOrdinaryHeader(session?.header, id) || core.isArchived(id) || sessions.get(id)?.session === session) return;
-    const seq = session.seq;
+  function attach(session, scope, seq) {
     if (!Number.isSafeInteger(seq) || seq < 0) return;
     // Do not read or reconstruct history. An already-open turn has unknown ownership.
-    sessions.set(id, { session, seq: seq - 1, turn: null });
-    queue?.baseline(id, seq - 1);
+    const state = { session, scope, seq: seq - 1, turn: null };
+    sessions.set(session.id, state);
+    queue?.baseline(session.id, seq - 1);
+    return state;
+  }
+  function baseline(id, session = ctx.agents.get(id)?.session) {
+    if (!listening || !session || sessions.get(id)?.session === session) return;
+    if (store.isAuthorized(id) && isOrdinaryHeader(session.header, id) && !core.isArchived(id)) {
+      attach(session, { sessionId: id }, session.seq);
+    }
   }
 
   function start() {
@@ -55,13 +68,16 @@ export function createReversePush(ctx, store, core) {
     for (const id of store.authorizedSessionIds()) baseline(id);
   }
 
-  function addCaller(id, turn, source, lastAt) {
+  function addCaller(scope, turn, source, lastAt) {
     const { kind, senderConversationId: conversationId, senderSurface: surface, senderTitle, requestId } = source ?? {};
     if (kind !== MESSAGE_SOURCE_KIND || !validConversationId(conversationId) || (surface !== undefined && !isRelaySurface(surface))) return;
     const old = turn.callers.get(conversationId);
     if (surface && old?.surface && old.surface !== surface) return;
     const peer = { conversationId, surface: surface ?? old?.surface, title: peerTitle(senderTitle) ?? old?.title, lastAt };
-    peers.set(id, [peer, ...(peers.get(id) ?? []).filter(p => p.conversationId !== conversationId)].slice(0, MAX_RECENT_PEERS));
+    if (!scope.memberId) {
+      const id = scope.sessionId;
+      peers.set(id, [peer, ...(peers.get(id) ?? []).filter(p => p.conversationId !== conversationId)].slice(0, MAX_RECENT_PEERS));
+    }
     if (old || turn.callers.size < MAX_CALLERS) {
       turn.callers.set(conversationId, { ...peer, requestId: validRequestId(requestId) ? requestId : old?.requestId });
     }
@@ -77,11 +93,26 @@ export function createReversePush(ctx, store, core) {
 
   function onEvent(session, event) {
     if (!listening || !LIVE_EVENTS.has(event?.type)) return;
-    const id = session.id, state = sessions.get(id), live = ctx.agents.get(id);
-    if (state?.session !== session || !store.isAuthorized(id) || !isOrdinaryHeader(session.header, id) || core.isArchived(id) ||
+    const id = session.id, live = ctx.agents.get(id), { seq, data, type } = event;
+    if (!Number.isSafeInteger(seq) || seq < (session.firstLiveSeq ?? 0)) return;
+    let state = sessions.get(id);
+    const scope = session.header?.origin === 'subagent' && live?.session === session && core.teamScope(live);
+    if (scope) {
+      if (state?.session !== session || !sameScope(state.scope, scope)) {
+        if (seq !== session.seq - 1) return;
+        if (type === 'turn/start') state = attach(session, scope, seq);
+        else if (type === 'user/message' && event.surfaceOp === 'append') {
+          // A steer can enter a turn that was already open when the Lead granted
+          // access. Bind only its new committed dispatch, never prior callers.
+          const boundary = ctx.agents.turnBoundaryOf?.(session);
+          if (!Number.isSafeInteger(boundary?.openTurnStartSeq) || boundary.openTurnStartSeq >= seq || !Number.isSafeInteger(boundary.lastTurn)) return;
+          state = attach(session, scope, seq);
+          state.turn = { number: boundary.lastTurn, callers: new Map(), assistant: '' };
+        } else return;
+      }
+    } else if (state?.session !== session || state.scope.memberId || !store.isAuthorized(id) || !isOrdinaryHeader(session.header, id) || core.isArchived(id) ||
         (live && (!isOrdinaryLiveAgent(live, id) || live.session !== session))) return;
-    const { seq, data, type } = event;
-    if (!Number.isSafeInteger(seq) || seq < (session.firstLiveSeq ?? 0) || seq <= state.seq) return;
+    if (seq <= state.seq) return;
     state.seq = seq;
     if (type === 'turn/start') {
       state.turn = Number.isSafeInteger(data?.turn) && data.turn >= 0 ? { number: data.turn, callers: new Map(), assistant: '' } : null;
@@ -90,24 +121,31 @@ export function createReversePush(ctx, store, core) {
     const turn = state.turn;
     if (!turn) return;
     if (type === 'user/message') {
-      if (event.surfaceOp === 'append') addCaller(id, turn, data?.source, Number.isFinite(event.time) ? event.time : Date.now());
+      if (event.surfaceOp === 'append') {
+        const source = scope ? core.takeTeamOrigin(scope, data) : data?.source;
+        addCaller(state.scope, turn, source, Number.isFinite(event.time) ? event.time : Date.now());
+      }
       return;
     }
     if (data?.turn !== turn.number) return;
     if (type === 'assistant/message') {
       // Only the last assistant message in this turn, even if it has no public text.
-      turn.assistant = notices({ sessionId: id, type: 'turnEnd' }, turn).some(route)
+      turn.assistant = notices({ ...state.scope, type: 'turnEnd' }, turn).some(route)
         ? assistantText(data.message?.content ?? data.content) : '';
       return;
     }
     state.turn = null;
-    offer({ sessionId: id, type: 'turnEnd', seq, turn: turn.number, assistant: turn.assistant,
+    offer({ ...state.scope, type: 'turnEnd', seq, turn: turn.number, assistant: turn.assistant,
       reason: safeText(data.reason?.kind ?? 'completed', 64),
       error: safeText(data.reason?.error?.message ?? data.reason?.reason?.reason ?? data.reason?.reason?.kind, 400) }, turn);
   }
 
   function pending(e) {
-    const turn = sessions.get(e.sessionId)?.turn;
+    const state = sessions.get(e.memberId ?? e.sessionId), turn = state?.turn;
+    if (e.memberId) {
+      if (turn && ctx.agents.get(e.memberId)?.session === state.session && sameScope(state.scope, e)) offer(e, turn);
+      return;
+    }
     // If we attached mid-turn, don't send to a fallback on the assumption that
     // the already-committed origin was local. Genuine idle requests can fall back.
     if (turn || ctx.agents.get(e.sessionId)?.status === 'idle') offer(e, turn);
@@ -117,8 +155,8 @@ export function createReversePush(ctx, store, core) {
     // Close the affected gate before any asynchronous policy inspection or write.
     holds.add(affects);
     queue?.cancel(affects);
-    for (const [sessionId, { turn }] of sessions) {
-      if (turn?.assistant && notices({ sessionId, type: 'turnEnd' }, turn).every(affects)) turn.assistant = '';
+    for (const { scope, turn } of sessions.values()) {
+      if (turn?.assistant && notices({ ...scope, type: 'turnEnd' }, turn).every(affects)) turn.assistant = '';
     }
     const commit = edits.then(work);
     edits = commit.catch(() => {});
@@ -131,14 +169,27 @@ export function createReversePush(ctx, store, core) {
     }
   }
 
+  function clearTeam(id) {
+    for (const [logId, { scope }] of sessions) {
+      if (scope.memberId && (scope.sessionId === id || logId === id)) sessions.delete(logId);
+    }
+    queue?.cancel(e => e.memberId && (e.sessionId === id || e.memberId === id));
+  }
   function forget(id) {
+    clearTeam(id);
     sessions.delete(id); peers.delete(id); queue?.forget(id);
   }
   function archived(ids) {
     if (!Array.isArray(ids)) return;
-    for (const id of ids) { sessions.delete(id); peers.delete(id); }
+    for (const id of ids) { clearTeam(id); sessions.delete(id); peers.delete(id); }
     if (ids.length) queue?.cancel(e => ids.includes(e.sessionId));
     for (const id of store.authorizedSessionIds()) baseline(id);
+  }
+  function revalidateTeam(id) {
+    for (const [logId, { scope }] of sessions) {
+      if (scope.memberId && (!id || id === scope.sessionId) && !core.checkTeamScope(scope)) sessions.delete(logId);
+    }
+    queue?.cancel(e => e.memberId && (!id || e.sessionId === id) && !core.checkTeamScope(e, { allowColdRoster: e.type === 'turnEnd' }));
   }
 
   const emptyRelays = () => RELAY_SURFACES.map(surface => ({ surface, count: 0 }));
@@ -175,9 +226,12 @@ export function createReversePush(ctx, store, core) {
     if (method === 'push_watch') return queue.watch(leaseId, signal, workerId);
     return queue.ack({ leaseId, code, workerId });
   }
-  return { start, onEvent, change, baseline, forget, archived, status, summary, describe, rpc, pending,
+  return { start, onEvent, change, baseline, forget, archived, clearTeam, revalidateTeam, status, summary, describe, rpc, pending,
     settled: e => queue?.cancel(item => item.type === e.type && item.sessionId === e.sessionId && item.id === e.id),
-    detached({ id, session }) { if (sessions.get(id)?.session === session) sessions.delete(id); },
+    detached({ id, session }) {
+      if (sessions.get(id)?.session === session) sessions.delete(id);
+      revalidateTeam(id);
+    },
     async stop() { listening = false; sessions.clear(); peers.clear(); const old = queue; queue = undefined; await old?.close(); },
   };
 }

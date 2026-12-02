@@ -48,7 +48,7 @@ test('relay resolves exact surface and executable priorities without reading AGY
   assert.throws(() => relayOptions([], { DSH_BRIDGE_SURFACE: 'unknown' }));
 });
 
-test('MCP 0.3 offers an optional exact return address and preserves legacy calls', async () => {
+test('root MCP sends retain the 0.3 exact return address and legacy calls', async () => {
   const tool = TOOLS.find(t => t.name === 'dsh_send'), schema = tool.inputSchema;
   assert.deepEqual(schema.required, ['sessionId', 'text']); assert.match(tool.description, /not completed/);
   const r = schema.properties.replyTo;
@@ -58,7 +58,7 @@ test('MCP 0.3 offers an optional exact return address and preserves legacy calls
   assert.equal(r.properties.conversationId.pattern, '^[A-Za-z0-9][A-Za-z0-9._:-]*$');
   for (const [id, valid] of [['a._:-Z99', true], ['a\n', false], [' abc', false], ['-x', false]]) assert.equal(new RegExp(r.properties.conversationId.pattern).test(id), valid);
   const calls = [], mcp = createMcpHandler({ rpc: (method, params) => { calls.push([method, params]); return { accepted: true }; } });
-  const init = await mcp({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }); assert.equal(init.result.serverInfo.version, '0.3.0');
+  const init = await mcp({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }); assert.equal(init.result.serverInfo.version, '0.4.0');
   const base = { sessionId: 'dsh-target', text: 'test task' };
   for (const args of [base, { ...base, replyTo: { conversationId: 'origin-7', title: 'Caller', surface: 'ide' } }]) {
     await mcp({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'dsh_send', arguments: args } });
@@ -152,7 +152,7 @@ test('private socket sidecar watches before starting and acks once; bearer is re
   assert.equal(await processOne(target, signal, { surface: 'ide', agentapiPath: f.job.agentapiPath }), true);
   assert.deepEqual(steps.map(([m]) => m), ['push_pull', 'push_watch', 'push_ack']);
   assert.deepEqual(JSON.parse(await readFile(f.record)), ['send-message', `--title=${f.job.title}`, '--', f.job.conversationId, f.job.body]);
-  assert.equal(TOOLS.length, 7); assert.equal(TOOLS.some(t => /push/.test(t.name)), false);
+  assert.equal(TOOLS.length, 10); assert.equal(TOOLS.some(t => /push/.test(t.name)), false);
   await chmod(endpoint, 0o644); assert.throws(() => sidecarTarget(endpoint), /unavailable/);
   assert.throws(() => sidecarTarget('http://invalid'), /unavailable/);
 });

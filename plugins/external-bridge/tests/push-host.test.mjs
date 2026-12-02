@@ -63,10 +63,10 @@ function sidecar(f, surface) {
   const exited = once(worker, 'exit');
   return async () => { worker.kill('SIGTERM'); await exited; };
 }
-function pending(f, type, text) {
+function pending(f, type, text, agent = f.agent1) {
   let resolve;
   const ui = new Promise(r => { resolve = r; });
-  const common = { agent: f.agent1, signal: new AbortController().signal };
+  const common = { agent, signal: new AbortController().signal };
   const question = type === 'questionRequest';
   const req = question ? { ...common, questions: [{ id: 'choice', question: text }] }
     : { ...common, toolName: 'sample-tool', callId: 'test-call', reason: text, args: { private: 'PRIVATE_TOOL_INPUT' } };
@@ -97,7 +97,7 @@ test('private sidecar: authorized turn → explicit override → ACK; no replay,
     assert.equal(args[1], '--title=DSH · turn/end · ' + redactedTitle);
     assert.equal(JSON.parse(args[4].split('\n').at(-1)).title, redactedTitle);
     assert.equal(resolutions, 0); assert.equal(listReads, 0);
-    assert.equal(TOOLS.length, 7); assert.ok(!TOOLS.some(t => /create|push/i.test(t.name)));
+    assert.equal(TOOLS.length, 10); assert.ok(!TOOLS.some(t => /create|push/i.test(t.name)));
     const s = await status(f);
     assert.equal(s.authorizedSessions.find(row => row.sessionId === id).title, redactedTitle);
     assert.doesNotMatch(JSON.stringify([s.pushStatus, s.audit, s.sidecarConfigSnippet]), /VISIBLE_result|PRIVATE_USER_INPUT|PRIVATE_THOUGHT/);
@@ -425,6 +425,151 @@ test('open turn after Host restart cannot leak historical peer work to a static 
     completeTurn(f, 3, 'NEW_LOCAL_RESULT');
     assert.equal((await status(f)).pushStatus.queueLength, 1);
   } finally { await f.unload(); }
+});
+
+function addTeam(f, targets = ['worker']) {
+  const lead = f.agent1, teamId = 'fixture-team', children = new Map();
+  const members = targets.map((name, i) => {
+    const id = 'member-' + i, events = [];
+    const agent = { id, status: 'running', options: { subagentDepth: 1 }, session: {
+      id, header: { id, origin: 'subagent', parentSession: lead.id, delegationDepth: 1 }, firstLiveSeq: 0,
+      get seq() { return events.length; }, snapshotEvents: () => events,
+    } };
+    const append = (type, data, surfaceOp) => {
+      const event = { type, seq: events.length, time: Date.now(), data, ...(surfaceOp ? { surfaceOp } : {}) };
+      events.push(event);
+      for (const fn of f.listeners.get('session/event')) fn(agent.session, event);
+      return event;
+    };
+    children.set(name, { agent, events, append }); f.liveAgents.set(id, agent);
+    return { id, name, role: 'teammate', status: 'running' };
+  });
+  let sequence = 0;
+  const teams = {
+    tryMembership(a) {
+      if (a === lead) return { root: lead, role: 'lead', name: 'lead', id: teamId };
+      const row = members.find(m => children.get(m.name).agent === a);
+      return row && { root: lead, role: 'teammate', name: row.name, id: teamId };
+    },
+    listMembers(a) { assert.equal(a, lead); return [{ id: lead.id, role: 'lead', name: 'lead', status: 'running' }, ...members]; },
+    async sendMessage(a, { target, content, signal }) {
+      assert.equal(a, lead); signal.throwIfAborted();
+      const child = children.get(target), messageId = 'native-message-' + ++sequence;
+      child.message = { id: messageId, role: 'user', source: { kind: 'agent-message', form: 'relay', senderSessionId: a.id },
+        content: [{ type: 'text', text: 'Team message from lead:' }, ...structuredClone(content)] };
+      return { messageId };
+    },
+  };
+  f.ctx.get = name => name === 'agentTeams' ? teams : undefined;
+  return { teams, children, members, lead };
+}
+
+async function memberSend(f, target, peer = 'AGY-Dispatch') {
+  return rpc(f, 'team_send_member', { sessionId: id, target, text: 'SYNTHETIC_MEMBER_PROMPT', requestId: 'rq-' + target,
+    replyTo: { conversationId: peer, surface: 'cli' } });
+}
+function memberStart(child, turn = 1, message = child.message) {
+  child.append('turn/start', { turn });
+  child.append('user/message', message, 'append');
+}
+function memberEnd(child, turn = 1) {
+  child.append('assistant/message', { turn, message: { content: [{ type: 'text', text: 'SYNTHETIC_MEMBER_RESULT' },
+    { type: 'reasoning', text: 'PRIVATE_CHILD_THOUGHT' }] } }, 'append');
+  return child.append('turn/end', { turn, reason: { kind: 'completed' } });
+}
+
+test('Team reverse push: existing sidecar delivers exact member approval, question and terminal scopes', async t => {
+  const f = await setup(t, 'sidecar');
+  const { children, lead } = addTeam(f);
+  const worker = children.get('worker');
+  await withSidecars(t, f, 'cli');
+  const sent = await memberSend(f, 'worker');
+  assert.equal(sent.memberId, worker.agent.id);
+  assert.equal(lead.steered.length, 0);
+  memberStart(worker);
+  const approve = pending(f, 'approvalRequest', 'member approval', worker.agent);
+  const answer = pending(f, 'questionRequest', 'member question', worker.agent);
+  try {
+    const calls = await waitForSent(f, 2), [a, q] = calls.map(payload);
+    assert.equal(a.event, 'approval/request'); assert.equal(q.event, 'user-questions/request');
+    await assert.rejects(() => rpc(f, 'decide_approval', { sessionId: id, approvalId: a.approvalId, decision: 'reject' }), { code: 'NOT_FOUND' });
+    assert.equal((await rpc(f, 'decide_approval', { sessionId: id, target: 'worker', approvalId: a.approvalId, decision: 'reject' })).decided, true);
+    assert.equal((await rpc(f, 'answer_question', { sessionId: id, target: 'worker', questionRequestId: q.questionRequestId,
+      answers: [{ id: 'choice', selected: [], custom: 'fixture' }] })).answered, true);
+    memberEnd(worker);
+    const all = await waitForSent(f, 3);
+    for (const call of all) {
+      const body = payload(call);
+      assert.equal(call.args[3], 'AGY-Dispatch'); assert.equal(call.surface, 'cli');
+      assert.equal(body.sessionId, id); assert.equal(body.target, 'worker'); assert.equal(body.requestId, 'rq-worker');
+      assert.doesNotMatch(call.args[4], /SYNTHETIC_MEMBER_PROMPT|PRIVATE_CHILD_THOUGHT|PRIVATE_TOOL_INPUT/);
+    }
+    assert.equal(payload(all[2]).assistant, 'SYNTHETIC_MEMBER_RESULT');
+  } finally { await approve(); await answer(); }
+});
+
+test('a newly admitted steer binds an already open member turn, without replaying earlier output', async t => {
+  const f = await setup(t, 'sidecar');
+  await auth(f, false);
+  const { children } = addTeam(f), worker = children.get('worker');
+  worker.append('turn/start', { turn: 1 });
+  worker.append('assistant/message', { turn: 1, message: { content: [{ type: 'text', text: 'EARLIER_OUTPUT' }] } }, 'append');
+  f.ctx.agents.turnBoundaryOf = () => ({ lastTurn: 1, openTurnStartSeq: 0 });
+  await auth(f, true);
+  await memberSend(f, 'worker');
+  worker.append('user/message', worker.message, 'append');
+  worker.append('turn/end', { turn: 1, reason: { kind: 'completed' } });
+  await withSidecars(t, f, 'cli');
+  const [call] = await waitForSent(f, 1);
+  assert.equal(payload(call).target, 'worker');
+  assert.equal(call.args[3], 'AGY-Dispatch');
+  assert.doesNotMatch(call.args[4], /EARLIER_OUTPUT/);
+});
+
+test('member cursors are separate; unrelated or forged Team messages never use a static fallback', async t => {
+  const f = await setup(t, 'sidecar');
+  const { children, teams } = addTeam(f, ['one', 'two', 'unrelated']);
+  const unrelated = children.get('unrelated');
+  await memberSend(f, 'one'); await memberSend(f, 'two');
+  for (const name of ['one', 'two']) {
+    const child = children.get(name); memberStart(child); memberEnd(child);
+  }
+  memberStart(unrelated, 1, { ...children.get('one').message, id: 'forged-message' }); memberEnd(unrelated);
+  assert.equal((await status(f)).pushStatus.queueLength, 2);
+  const alreadyQueued = { seq: 3, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } };
+  f.listeners.get('session/event')[0](children.get('one').agent.session, alreadyQueued);
+  assert.equal((await status(f)).pushStatus.queueLength, 2);
+  teams.tryMembership = a => a === f.agent1 ? { root: a, role: 'lead', name: 'lead', id: 'other-generation' } : undefined;
+  await withSidecars(t, f, 'cli');
+  await until(async () => (await status(f)).pushStatus.queueLength === 0, 'moved member jobs were not revoked');
+  assert.deepEqual(await sent(f), []);
+});
+
+for (const gate of ['revoke', 'allowApproval false', 'bridge off', 'archive']) test('Team cascade: ' + gate + ' clears member notices and waiters', async t => {
+  const f = await setup(t, 'sidecar');
+  const { children } = addTeam(f), child = children.get('worker');
+  await memberSend(f, 'worker'); memberStart(child); const first = memberEnd(child);
+  await memberSend(f, 'worker', 'AGY-Next'); memberStart(child, 2);
+  const waiting = rpc(f, 'wait_turn', { sessionId: id, target: 'worker', sinceSeq: first.seq, messageId: 'never-admitted', timeoutMs: 5000 });
+  const rejected = assert.rejects(waiting);
+  const approve = pending(f, 'approvalRequest', 'pending member approval', child.agent);
+  const answer = pending(f, 'questionRequest', 'pending member question', child.agent);
+  try {
+    assert.equal((await status(f)).pushStatus.queueLength, 3);
+    if (gate === 'revoke') await auth(f, false);
+    else if (gate === 'allowApproval false') await post(f, '/sessions/authorize', { sessionId: id, authorized: true, allowApproval: false });
+    else if (gate === 'bridge off') await post(f, '/toggle', { enabled: false });
+    else {
+      f.ctx.workspaceRegistry.archivedSessionIds = [id];
+      f.listeners.get('domain/changed')[0]({ domain: 'workspace', table: '', operation: 'put', value: { archivedSessionIds: [id] } });
+    }
+    await rejected;
+    const s = await status(f);
+    assert.equal(s.pushStatus.queueLength, 0);
+    assert.deepEqual(s.pending, { approvals: [], questions: [] });
+    memberEnd(child, 2);
+    assert.equal((await status(f)).pushStatus.queueLength, 0);
+  } finally { await approve(); await answer(); }
 });
 
 test('internal leasing and user-only configuration cannot be called as MCP tools', async () => {

@@ -1,9 +1,9 @@
 {
   "name": "@local/dsh-external-bridge",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
-  "description": "Private local MCP bridge for authorized DSH sessions, with opt-in replies to originating Antigravity conversations.",
+  "description": "Private local MCP bridge for authorized DSH sessions, with Team member control and opt-in replies to Antigravity.",
   "engines": {
     "node": ">=20.0.0",
     "dsh": "^0.2.2-alpha.2"
@@ -19,6 +19,7 @@
   "files": [
     "index.js",
     "core.js",
+    "team-access.js",
     "store.js",
     "socket-server.js",
     "client.js",

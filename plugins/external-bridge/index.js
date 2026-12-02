@@ -211,11 +211,14 @@ export function apply(ctx, config = {}) {
       if (typeof body.enabled !== 'boolean') {
         return jsonResponse(400, { ok: false, error: 'enabled must be boolean' });
       }
-      await push.change(() => true, async () => {
-        await store.setEnabled(body.enabled);
-        if (!body.enabled) core.onRevokeAll();
-        await syncServer();
-      }, true);
+      const release = !body.enabled ? core.holdTeam() : undefined;
+      try {
+        await push.change(() => true, async () => {
+          await store.setEnabled(body.enabled);
+          if (!body.enabled) core.onRevokeAll();
+          await syncServer();
+        }, true);
+      } finally { release?.(); }
       return jsonResponse(200, await buildUiStatus(request.signal));
     } catch (error) {
       return jsonResponse(error?.statusCode ?? 500, { ok: false, error: String(error?.message ?? error) });
@@ -254,12 +257,16 @@ export function apply(ctx, config = {}) {
       }
       // Apply the narrow gate before any asynchronous eligibility query; approval changes do not cancel unrelated turns.
       const changingGrant = !authorized || !store.isAuthorized(sessionId);
-      await push.change(e => e.sessionId === sessionId && (changingGrant || (allowApproval === false && e.type !== 'turnEnd')), async () => {
-        if (authorized) await core.inspectSessionEligibility(sessionId, request.signal);
-        await store.setSessionAuthorization(sessionId, { authorized, allowApproval, requireAuthorized });
-        if (!authorized) { core.onSessionRevoked(sessionId); push.forget(sessionId); }
-        else if (allowApproval === false) core.onApprovalDisabled(sessionId);
-      });
+      const release = !authorized || allowApproval === false ? core.holdTeam(sessionId, authorized) : undefined;
+      if (release) push.clearTeam(sessionId);
+      try {
+        await push.change(e => e.sessionId === sessionId && (changingGrant || (allowApproval === false && (e.memberId || e.type !== 'turnEnd'))), async () => {
+          if (authorized) await core.inspectSessionEligibility(sessionId, request.signal);
+          await store.setSessionAuthorization(sessionId, { authorized, allowApproval, requireAuthorized });
+          if (!authorized) { core.onSessionRevoked(sessionId); push.forget(sessionId); }
+          else if (allowApproval === false) { core.onApprovalDisabled(sessionId); push.clearTeam(sessionId); }
+        });
+      } finally { release?.(); }
       return jsonResponse(200, await buildUiStatus(request.signal));
     } catch (error) {
       return jsonResponse(error?.statusCode ?? 500, { ok: false, error: String(error?.message ?? error) });
@@ -269,12 +276,15 @@ export function apply(ctx, config = {}) {
   const revokeAllRoute = async (request) => {
     if (request.method !== 'POST') return jsonResponse(405, { ok: false, error: 'Method not allowed' });
     try {
-      await push.change(() => true, async () => {
-        const ids = store.authorizedSessionIds();
-        await store.revokeAllSessions();
-        for (const id of ids) push.forget(id);
-        core.onRevokeAll();
-      });
+      const release = core.holdTeam();
+      try {
+        await push.change(() => true, async () => {
+          const ids = store.authorizedSessionIds();
+          await store.revokeAllSessions();
+          for (const id of ids) push.forget(id);
+          core.onRevokeAll();
+        });
+      } finally { release(); }
       return jsonResponse(200, await buildUiStatus(request.signal));
     } catch (error) {
       return jsonResponse(error?.statusCode ?? 500, { ok: false, error: String(error?.message ?? error) });
@@ -336,12 +346,20 @@ export function apply(ctx, config = {}) {
   ctx.on('approval/request', (request, next) => core.handleApprovalRequest(request, next), { prepend: true });
   ctx.on('user-questions/request', (request, next) => core.handleQuestionRequest(request, next), { prepend: true });
   ctx.on('session/event', (session, event) => {
-    try { core.onSessionEvent(session, event); push.onEvent(session, event); } catch { /* never disrupt session stream */ }
+    try {
+      if (event.type === 'team/member') {
+        core.onTeamRosterChanged(session.id); push.revalidateTeam(session.id);
+      } else { core.onSessionEvent(session, event); push.onEvent(session, event); }
+    } catch { /* never disrupt session stream */ }
   });
-  ctx.on('agent/created', ({ agent }) => { push.baseline(agent.id, agent.session); });
-  ctx.on('agent/disposed', ({ agent }) => { push.detached(agent); });
+  ctx.on('agent/created', ({ agent }) => { core.onAgentCreated(agent); push.baseline(agent.id, agent.session); });
+  ctx.on('agent/disposed', ({ agent }) => { core.onAgentDisposed(agent); push.detached(agent); });
   ctx.on('domain/changed', change => {
-    if (change.domain === 'workspace' && change.table === '' && change.operation === 'put') push.archived(change.value?.archivedSessionIds);
+    if (change.domain === 'workspace' && change.table === '' && change.operation === 'put') {
+      const ids = change.value?.archivedSessionIds;
+      if (Array.isArray(ids)) core.onArchived(ids);
+      push.archived(ids);
+    }
   });
 
   void syncServer();

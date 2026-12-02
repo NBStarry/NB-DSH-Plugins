@@ -14,6 +14,7 @@
  *      questions (`user-questions/request`) on authorized sessions when
  *      `allowApproval` is enabled, racing cleanly with the Desktop UI.
  */
+import { createTeamAccess, teamHeader, validTarget } from './team-access.js';
 import { randomUUID } from 'node:crypto';
 import { peerTitle, pendingEvent, safeText } from './push-content.js';
 import { isRelaySurface, validConversationId } from './push-transport.js';
@@ -218,6 +219,27 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
   const pendingQuestions = new Map(); // questionRequestId -> entry
   const waiters = new Map(); // sessionId -> Set<waiter>
   let closed = false;
+  const team = createTeamAccess(ctx, { assertAuthorized, isArchived, isOrdinaryHeader, isOrdinaryLiveAgent, bridgeError });
+  const fields = e => e.memberId ? { memberId: e.memberId, target: e.target, teamId: e.teamId } : {};
+  const exact = (a, b) => a.sessionId === b.sessionId && a.memberId === b.memberId && a.teamId === b.teamId && a.target === b.target;
+  const holds = new Set();
+  const held = (id, approval = false) => [...holds].some(h => (!h.id || h.id === id) && (!h.approvalOnly || approval));
+  function holdTeam(id, approvalOnly = false) {
+    const token = { id, approvalOnly }; holds.add(token);
+    releaseMembers(id, 'Team permission changing');
+    return () => holds.delete(token);
+  }
+  const teamScope = a => { const s = team.scope(a); return s && !held(s.sessionId) ? s : null; };
+  const checkTeamScope = (s, options) => !!s && !held(s.sessionId) && team.check(s, options);
+  function assertScope(s) {
+    assertAuthorized(s.sessionId);
+    if (s.memberId && !checkTeamScope(s)) throw bridgeError('FORBIDDEN', 'Team member identity changed', 403);
+  }
+  function interactionScope(agent) {
+    const id = agent?.session?.id;
+    const s = id && isOrdinaryLiveAgent(agent, id) ? { sessionId: id } : team.scope(agent);
+    return !closed && s && (!s.memberId || !held(s.sessionId, true)) && store.isEnabled() && !isArchived(s.sessionId) && store.isApprovalAllowed(s.sessionId) ? s : null;
+  }
 
   function isArchived(sessionId) {
     const archived = ctx.workspaceRegistry?.archivedSessionIds;
@@ -283,20 +305,21 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
   }
 
   function pendingChanged(type, entry) {
-    try { onPending?.(pendingEvent(type, entry)); } catch { /* observers cannot decide requests */ }
+    try { onPending?.({ ...pendingEvent(type, entry), ...fields(entry) }); } catch { /* observers cannot decide requests */ }
   }
 
   function removePending(table, type, id) {
     const entry = table.get(id);
     if (!entry || !table.delete(id)) return;
-    try { onSettled?.({ type, sessionId: entry.sessionId, id }); } catch { /* never affect the waterfall */ }
+    try { onSettled?.({ type, sessionId: entry.sessionId, ...fields(entry), id }); } catch { /* never affect the waterfall */ }
   }
 
-  function publicApprovalsFor(sessionId) {
+  function publicApprovalsFor(sessionId, scope = { sessionId }) {
     const list = [];
     for (const entry of pendingApprovals.values()) {
-      if (entry.sessionId === sessionId) {
+      if (exact(entry, scope)) {
         list.push({
+          ...fields(entry),
           approvalId: entry.approvalId,
           sessionId: entry.sessionId,
           toolName: entry.toolName,
@@ -309,11 +332,12 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     return list;
   }
 
-  function publicQuestionsFor(sessionId) {
+  function publicQuestionsFor(sessionId, scope = { sessionId }) {
     const list = [];
     for (const entry of pendingQuestions.values()) {
-      if (entry.sessionId === sessionId) {
+      if (exact(entry, scope)) {
         list.push({
+          ...fields(entry),
           questionRequestId: entry.questionRequestId,
           sessionId: entry.sessionId,
           questions: entry.questions,
@@ -342,13 +366,13 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
 
   function releasePendingForSession(sessionId) {
     for (const [id, entry] of pendingApprovals) {
-      if (entry.sessionId === sessionId) {
+      if (entry.sessionId === sessionId || entry.memberId === sessionId) {
         removePending(pendingApprovals, 'approvalRequest', id);
         entry.detachExternal();
       }
     }
     for (const [id, entry] of pendingQuestions) {
-      if (entry.sessionId === sessionId) {
+      if (entry.sessionId === sessionId || entry.memberId === sessionId) {
         removePending(pendingQuestions, 'questionRequest', id);
         entry.detachExternal();
       }
@@ -387,9 +411,9 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     }
   }
 
-  function sessionStatusOf(sessionId, liveAgent) {
-    if (publicApprovalsFor(sessionId).length > 0) return 'waiting_approval';
-    if (publicQuestionsFor(sessionId).length > 0) return 'waiting_question';
+  function sessionStatusOf(sessionId, liveAgent, scope) {
+    if (publicApprovalsFor(sessionId, scope).length > 0) return 'waiting_approval';
+    if (publicQuestionsFor(sessionId, scope).length > 0) return 'waiting_question';
     if (liveAgent) return liveAgent.status === 'running' ? 'running' : 'idle';
     return 'persisted';
   }
@@ -439,10 +463,11 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     }
     assertEnabled();
     return { sessions: sessions.filter(row => store.isAuthorized(row.sessionId) && !isArchived(row.sessionId))
-      .map(row => ({ ...row, ...(describePush?.(row.sessionId) ?? { pushEnabled: false, recentPeers: [] }) })), push: push() };
+      .map(row => ({ ...row, ...(row.live && isOrdinaryLiveAgent(ctx.agents.get(row.sessionId), row.sessionId) ? { hasTeam: team.hasTeam(row.sessionId) } : {}),
+        ...(describePush?.(row.sessionId) ?? { pushEnabled: false, recentPeers: [] }) })), push: push() };
   }
 
-  async function resolveAuthorizedAgent(sessionId, signal) {
+  async function resolveAuthorizedAgent(sessionId, signal, beforeResume) {
     assertAuthorized(sessionId);
     const existing = ctx.agents?.get?.(sessionId);
     if (existing) {
@@ -457,6 +482,7 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     if (!record || !isOrdinaryHeader(record.header, sessionId)) {
       throw bridgeError('NOT_FOUND', 'Authorized session no longer exists as an ordinary session', 404);
     }
+    beforeResume?.();
     const resolved = await ctx.sessionController.resolveAgent(sessionId);
     if (resolved?.error) {
       const detail = typeof resolved.error === 'string' ? resolved.error : resolved.error.message;
@@ -545,41 +571,47 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     return { cancelled: true, sessionId, clearQueue, status: sessionStatusOf(sessionId, target) };
   }
 
-  async function readRecent({ sessionId, sinceSeq = -1, maxMessages = 10, maxChars = 16_000, signal } = {}) {
-    assertAuthorized(sessionId);
+  async function readRecent({ sessionId, sinceSeq = -1, maxMessages = 10, maxChars = 16_000, signal } = {}, scope = { sessionId }, observedEvents) {
+    assertScope(scope);
     if (!Number.isSafeInteger(sinceSeq) || sinceSeq < -1) {
       throw bridgeError('INVALID_REQUEST', 'sinceSeq must be an integer >= -1', 400);
     }
-    const live = ctx.agents?.get?.(sessionId);
+    const id = scope.memberId ?? sessionId;
+    const live = ctx.agents?.get?.(id);
     let events;
-    if (live && isOrdinaryLiveAgent(live, sessionId) && typeof live.session?.snapshotEvents === 'function') {
-      events = live.session.snapshotEvents();
+    if (observedEvents) {
+      events = observedEvents;
+    } else if (live && (scope.memberId ? exact(team.scope(live) ?? {}, scope) : isOrdinaryLiveAgent(live, id)) && typeof live.session?.snapshotEvents === 'function') {
+      events = live.session.snapshotEvents(scope.memberId ? live.session.inheritedEventCount ?? 0 : undefined);
     } else if (typeof ctx.sessionQuery?.observeSession === 'function') {
-      const obs = await ctx.sessionQuery.observeSession(sessionId, { signal, projectionMode: 'none' });
+      const obs = await ctx.sessionQuery.observeSession(id, { signal, projectionMode: 'none' });
       try {
-        if (!isOrdinaryHeader(obs.header, sessionId)) {
+        assertScope(scope);
+        if (scope.memberId ? (!teamHeader(obs.header, scope) || (obs.source !== 'prepared' && !exact(teamScope(ctx.agents.get(id)) ?? {}, scope))) : !isOrdinaryHeader(obs.header, id)) {
           throw bridgeError('FORBIDDEN', 'Session is not an ordinary session', 403);
         }
         events = obs.events ?? obs.snapshotEvents?.() ?? [];
+        if (scope.memberId && obs.inheritedEventCount) events = events.slice(obs.inheritedEventCount);
       } finally {
         obs[Symbol.dispose]?.();
       }
     } else {
       events = [];
     }
-    assertAuthorized(sessionId);
+    assertScope(scope);
     const summary = summarizeEvents(events, { sinceSeq, maxMessages, maxChars });
     return {
-      sessionId,
-      status: sessionStatusOf(sessionId, live),
+      ...scope,
+      status: sessionStatusOf(sessionId, live, scope),
       ...summary,
-      pendingApprovals: publicApprovalsFor(sessionId),
-      pendingQuestions: publicQuestionsFor(sessionId),
+      pendingApprovals: publicApprovalsFor(sessionId, scope),
+      pendingQuestions: publicQuestionsFor(sessionId, scope),
     };
   }
 
-  async function waitTurn({ sessionId, sinceSeq = -1, timeoutMs = DEFAULT_WAIT_MS, signal } = {}) {
-    assertAuthorized(sessionId);
+  async function waitTurn({ sessionId, sinceSeq = -1, timeoutMs = DEFAULT_WAIT_MS, signal, messageId } = {}, scope = { sessionId }, observedEvents) {
+    assertScope(scope);
+    const id = scope.memberId ?? sessionId;
     if (!Number.isSafeInteger(sinceSeq) || sinceSeq < -1) {
       throw bridgeError('INVALID_REQUEST', 'sinceSeq must be an integer >= -1', 400);
     }
@@ -587,27 +619,27 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
       ? Math.min(timeoutMs, MAX_WAIT_MS)
       : DEFAULT_WAIT_MS;
 
-    // Immediate checks: pending approval/question or turn already ended after sinceSeq.
-    const openApprovals = publicApprovalsFor(sessionId);
-    if (openApprovals.length > 0) {
-      return { event: 'approval_pending', sessionId, status: 'waiting_approval', pendingApprovals: openApprovals };
+    const message = scope.memberId ? messageId : undefined;
+    if (message !== undefined && !validRequestId(message)) throw bridgeError('INVALID_REQUEST', 'Invalid messageId');
+    const live = ctx.agents.get(id);
+    const memberEvents = a => a?.session?.snapshotEvents?.(a.session.inheritedEventCount ?? 0) ?? [];
+    const history = observedEvents ?? (scope.memberId ? memberEvents(live) : isOrdinaryLiveAgent(live, id) ? live.session.snapshotEvents?.() ?? [] : []);
+    const admitted = events => {
+      const i = events.findIndex(e => e.type === 'user/message' && e.surfaceOp === 'append' && e.seq > sinceSeq && e.data?.id === message);
+      return i < 0 ? null : { ended: events.find((e, n) => n > i && e.type === 'turn/end') };
+    };
+    const matching = message ? admitted(history) : null;
+    // A pending request in a later turn cannot replace this send's terminal result.
+    if (!message || (matching && !matching.ended)) {
+      const approvals = publicApprovalsFor(sessionId, scope), questions = publicQuestionsFor(sessionId, scope);
+      if (approvals.length) return { event: 'approval_pending', ...scope, status: 'waiting_approval', pendingApprovals: approvals };
+      if (questions.length) return { event: 'question_pending', ...scope, status: 'waiting_question', pendingQuestions: questions };
     }
-    const openQuestions = publicQuestionsFor(sessionId);
-    if (openQuestions.length > 0) {
-      return { event: 'question_pending', sessionId, status: 'waiting_question', pendingQuestions: openQuestions };
-    }
-    const live = ctx.agents?.get?.(sessionId);
-    if (live && isOrdinaryLiveAgent(live, sessionId) && typeof live.session?.snapshotEvents === 'function') {
-      const snap = summarizeEvents(live.session.snapshotEvents(), { sinceSeq, maxMessages: 5 });
-      if (snap.lastTurnEnd && snap.lastTurnEnd.seq > sinceSeq && live.status !== 'running') {
-        return {
-          event: 'turn_end',
-          sessionId,
-          status: sessionStatusOf(sessionId, live),
-          turnEnd: snap.lastTurnEnd,
-          latestSeq: snap.latestSeq,
-        };
-      }
+    const snapshot = message ? (matching?.ended ? [matching.ended] : []) :
+      (scope.memberId || isOrdinaryLiveAgent(live, id) ? history : []);
+    const snap = summarizeEvents(snapshot, { sinceSeq, maxMessages: 5 });
+    if (snap.lastTurnEnd && snap.lastTurnEnd.seq > sinceSeq && (message || live?.status !== 'running')) {
+      return { event: 'turn_end', ...scope, status: sessionStatusOf(sessionId, live, scope), turnEnd: snap.lastTurnEnd, latestSeq: snap.latestSeq };
     }
 
     return new Promise((resolve, reject) => {
@@ -616,14 +648,15 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
       const cleanup = () => {
         clearTimeout(timer);
         signal?.removeEventListener('abort', onAbort);
-        const set = waiters.get(sessionId);
+        const set = waiters.get(id);
         if (set) {
           set.delete(waiter);
-          if (set.size === 0) waiters.delete(sessionId);
+          if (set.size === 0) waiters.delete(id);
         }
       };
       const done = (value) => {
         if (settled) return;
+        try { assertScope(scope); } catch (e) { return fail(e); }
         settled = true;
         cleanup();
         resolve(value);
@@ -636,9 +669,15 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
       };
       const onAbort = () => fail(bridgeError('ABORTED', 'Wait cancelled by caller', 499));
       const waiter = {
+        scope,
         notify(payload) {
           if (payload.event === 'turn_end' && typeof payload.turnEnd?.seq === 'number' && payload.turnEnd.seq <= sinceSeq) {
             return;
+          }
+          if (!exact(payload, scope)) return;
+          if (message) {
+            const match = admitted(memberEvents(ctx.agents.get(id)));
+            if (!match || (payload.event === 'turn_end' ? match.ended?.seq !== payload.turnEnd.seq : match.ended)) return;
           }
           done(payload);
         },
@@ -648,20 +687,22 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
       };
       if (signal?.aborted) return onAbort();
       signal?.addEventListener('abort', onAbort, { once: true });
-      let set = waiters.get(sessionId);
+      let set = waiters.get(id);
       if (!set) {
         set = new Set();
-        waiters.set(sessionId, set);
+        waiters.set(id, set);
       }
       set.add(waiter);
       timer = setTimeout(() => {
-        const current = ctx.agents?.get?.(sessionId);
+        const current = ctx.agents?.get?.(id);
+        const match = message ? admitted(memberEvents(current)) : null;
+        const showPending = !message || (match && !match.ended);
         done({
           event: 'timeout',
-          sessionId,
-          status: sessionStatusOf(sessionId, current),
-          pendingApprovals: publicApprovalsFor(sessionId),
-          pendingQuestions: publicQuestionsFor(sessionId),
+          ...scope,
+          status: sessionStatusOf(sessionId, current, scope),
+          pendingApprovals: showPending ? publicApprovalsFor(sessionId, scope) : [],
+          pendingQuestions: showPending ? publicQuestionsFor(sessionId, scope) : [],
         });
       }, boundedMs);
       timer.unref?.();
@@ -670,17 +711,9 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
 
   function handleApprovalRequest(request, next) {
     const agent = request?.agent;
-    const sessionId = agent?.session?.id;
-    if (
-      closed
-      || !store.isEnabled()
-      || !sessionId
-      || !store.isApprovalAllowed(sessionId)
-      || isArchived(sessionId)
-      || !isOrdinaryLiveAgent(agent, sessionId)
-    ) {
-      return next();
-    }
+    const scope = interactionScope(agent);
+    if (!scope) return next();
+    const { sessionId } = scope;
 
     const approvalId = randomUUID();
     const uiCancel = new AbortController();
@@ -713,7 +746,7 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
 
     const entry = {
       approvalId,
-      sessionId,
+      ...scope,
       toolName: typeof request.toolName === 'string' ? request.toolName : 'unknown',
       callId: typeof request.callId === 'string' ? request.callId : undefined,
       reason: truncateText(typeof request.displayReason === 'string' ? request.displayReason
@@ -736,11 +769,11 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     };
     pendingApprovals.set(approvalId, entry);
     pendingChanged('approvalRequest', entry);
-    notifyWaiters(sessionId, {
+    notifyWaiters(scope.memberId ?? sessionId, {
       event: 'approval_pending',
-      sessionId,
+      ...scope,
       status: 'waiting_approval',
-      pendingApprovals: publicApprovalsFor(sessionId),
+      pendingApprovals: publicApprovalsFor(sessionId, scope),
     });
 
     // If no Desktop UI peer is attached, next() resolves 'unavailable' immediately;
@@ -779,9 +812,9 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     });
   }
 
-  function decideApproval({ sessionId, approvalId, decision } = {}) {
-    assertAuthorized(sessionId);
-    if (!store.isApprovalAllowed(sessionId)) {
+  function decideApproval({ sessionId, approvalId, decision } = {}, scope = { sessionId }) {
+    assertScope(scope);
+    if ((scope.memberId && held(sessionId, true)) || !store.isApprovalAllowed(sessionId)) {
       throw bridgeError('FORBIDDEN', 'External approval is disabled for this session', 403);
     }
     if (typeof approvalId !== 'string' || !approvalId) {
@@ -791,7 +824,7 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
       throw bridgeError('INVALID_REQUEST', 'decision must be "allow" or "reject"', 400);
     }
     const entry = pendingApprovals.get(approvalId);
-    if (!entry || entry.sessionId !== sessionId) {
+    if (!entry || !exact(entry, scope)) {
       throw bridgeError('NOT_FOUND', 'Pending approval not found or already resolved', 404);
     }
     const outcome = decision === 'allow' ? 'allowed-once' : 'rejected';
@@ -805,23 +838,14 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
       ok: true,
       detail: `tool=${safeText(entry.toolName, 80)} id=${approvalId.slice(0, 8)}`,
     });
-    return { decided: true, sessionId, approvalId, toolName: entry.toolName, outcome };
+    return { decided: true, ...scope, approvalId, toolName: entry.toolName, outcome };
   }
 
   function handleQuestionRequest(request, next) {
     const agent = request?.agent;
-    const sessionId = agent?.session?.id;
-    if (
-      closed
-      || !store.isEnabled()
-      || !sessionId
-      || !store.isApprovalAllowed(sessionId)
-      || isArchived(sessionId)
-      || !isOrdinaryLiveAgent(agent, sessionId)
-      || !Array.isArray(request.questions)
-    ) {
-      return next();
-    }
+    const scope = interactionScope(agent);
+    if (!scope || !Array.isArray(request.questions)) return next();
+    const { sessionId } = scope;
 
     const questionRequestId = randomUUID();
     const uiCancel = new AbortController();
@@ -863,7 +887,7 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
 
     const entry = {
       questionRequestId,
-      sessionId,
+      ...scope,
       questions: sanitizedQuestions,
       createdAt: now(),
       answer(answers) {
@@ -884,11 +908,11 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     };
     pendingQuestions.set(questionRequestId, entry);
     pendingChanged('questionRequest', entry);
-    notifyWaiters(sessionId, {
+    notifyWaiters(scope.memberId ?? sessionId, {
       event: 'question_pending',
-      sessionId,
+      ...scope,
       status: 'waiting_question',
-      pendingQuestions: publicQuestionsFor(sessionId),
+      pendingQuestions: publicQuestionsFor(sessionId, scope),
     });
 
     const uiRace = new Promise((resolve) => {
@@ -922,16 +946,16 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     });
   }
 
-  function answerQuestion({ sessionId, questionRequestId, answers } = {}) {
-    assertAuthorized(sessionId);
-    if (!store.isApprovalAllowed(sessionId)) {
+  function answerQuestion({ sessionId, questionRequestId, answers } = {}, scope = { sessionId }) {
+    assertScope(scope);
+    if ((scope.memberId && held(sessionId, true)) || !store.isApprovalAllowed(sessionId)) {
       throw bridgeError('FORBIDDEN', 'External interaction answering is disabled for this session', 403);
     }
     if (typeof questionRequestId !== 'string' || !questionRequestId) {
       throw bridgeError('INVALID_REQUEST', 'questionRequestId is required', 400);
     }
     const entry = pendingQuestions.get(questionRequestId);
-    if (!entry || entry.sessionId !== sessionId) {
+    if (!entry || !exact(entry, scope)) {
       throw bridgeError('NOT_FOUND', 'Pending question request not found or already resolved', 404);
     }
     const accepted = entry.answer(answers);
@@ -944,12 +968,15 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
       ok: true,
       detail: `id=${questionRequestId.slice(0, 8)} count=${answers.length}`,
     });
-    return { answered: true, sessionId, questionRequestId };
+    return { answered: true, ...scope, questionRequestId };
   }
 
   function onSessionEvent(session, event) {
-    const sessionId = session?.id;
-    if (!sessionId || !store.isAuthorized(sessionId)) return;
+    const id = session?.id;
+    const live = id && ctx.agents?.get?.(id);
+    const scope = live?.session === session ? team.scope(live) : null;
+    if (!scope && (!id || !store.isAuthorized(id) || isArchived(id))) return;
+    const sessionId = scope?.sessionId ?? id;
     if (event?.type === 'turn/end') {
       const turnEnd = {
         seq: event.seq,
@@ -959,9 +986,9 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
           ? truncateText(event.data.reason.error.message, 500)
           : undefined,
       };
-      notifyWaiters(sessionId, {
+      notifyWaiters(id, {
         event: 'turn_end',
-        sessionId,
+        sessionId, ...fields(scope ?? {}),
         status: 'idle',
         turnEnd,
         latestSeq: event.seq,
@@ -969,16 +996,107 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     }
   }
 
-  function onSessionRevoked(sessionId) {
-    releasePendingForSession(sessionId);
-    releaseWaitersForSession(sessionId, 'Session authorization was revoked');
+  // The Team service controls message IDs. A fresh one-shot marker, available only
+  // to this dispatch, also identifies a committed message arriving before its receipt.
+  const memberSends = new Map();
+  function clearMemberSends(id) {
+    for (const [marker, x] of memberSends) if (!id || x.scope.sessionId === id || x.scope.memberId === id) {
+      memberSends.delete(marker); x.abort.abort();
+    }
   }
-
-  function onApprovalDisabled(sessionId) {
-    releasePendingForSession(sessionId);
+  function takeTeamOrigin(scope, data) {
+    const src = data?.source, blocks = data?.content;
+    if (!scope?.memberId || !checkTeamScope(scope) || !validRequestId(data?.id) || data.role !== 'user' ||
+      src?.kind !== 'agent-message' || src.form !== 'relay' || src.senderSessionId !== scope.sessionId ||
+      !Array.isArray(blocks) || blocks.length !== 3 || blocks[0]?.text !== 'Team message from lead:' ||
+      blocks[0]?.type !== 'text' || blocks[1]?.type !== 'text' || blocks[2]?.type !== 'text') return null;
+    const marker = blocks[1].text, x = memberSends.get(marker);
+    if (!x || x.at + REQUEST_ID_TTL_MS < now() || x.consumed || !exact(x.scope, scope) ||
+        (x.messageId && x.messageId !== data.id)) return null;
+    x.consumed = true; x.messageId = data.id;
+    if (x.accepted) memberSends.delete(marker);
+    return x.origin;
   }
+  function validateMemberSend({ text, requestId, replyTo, mode = 'steer' }) {
+    if (typeof text !== 'string' || !text.trim() || text.length > MAX_MESSAGE_LENGTH || Buffer.byteLength(text) > MAX_MESSAGE_LENGTH) {
+      throw bridgeError('INVALID_REQUEST', 'Invalid member message text');
+    }
+    if (mode !== 'steer' && mode !== 'followup') throw bridgeError('INVALID_REQUEST', 'Invalid send mode');
+    // Raw Agent.followup bypasses private subagent closing/structured-result gates.
+    if (mode === 'followup') throw bridgeError('DELIVERY_MODE_UNAVAILABLE', 'Native Team delivery supports steer only', 409);
+    if (requestId !== undefined && !validRequestId(requestId)) throw bridgeError('INVALID_REQUEST', 'Invalid requestId');
+    return { text, requestId, peer: replyAddress(replyTo), mode };
+  }
+  async function sendMember({ text, requestId, peer, mode }, { scope, teams, lead, agent }, signal) {
+    const key = JSON.stringify(['team', scope.sessionId, scope.teamId, scope.memberId, scope.target, peer?.conversationId ?? null, requestId]);
+    const duplicate = checkIdempotency(key, requestId);
+    const unknown = () => bridgeError('DELIVERY_UNKNOWN', 'Team send not confirmed; inspect member before retrying', 502);
+    if (duplicate?.unknown) throw unknown();
+    if (duplicate) return { ...duplicate, deduplicated: true };
+    for (const [marker, x] of memberSends) {
+      if (x.accepted && x.at + REQUEST_ID_TTL_MS < now()) memberSends.delete(marker);
+      else if (requestId && x.key === key && !x.accepted) throw bridgeError('CONFLICT', 'Identical Team send is in progress', 409);
+    }
+    if (memberSends.size >= MAX_REQUEST_IDS) throw bridgeError('RATE_LIMITED', 'Too many outstanding member sends', 429);
+    assertScope(scope);
+    if (ctx.agents.get(scope.sessionId) !== lead) throw bridgeError('FORBIDDEN', 'Team Lead changed', 403);
+    if (typeof teams.sendMessage !== 'function') throw bridgeError('TEAM_UNAVAILABLE', 'Native Team delivery unavailable', 503);
+    signal?.throwIfAborted(); chargeRate(scope.sessionId);
+    const beforeSeq = Number.isSafeInteger(agent?.session?.seq) ? agent.session.seq - 1 : agent?.session?.snapshotEvents?.().at(-1)?.seq ?? -1;
+    const marker = '[External bridge dispatch: ' + randomUUID() + ']';
+    const origin = peer ? { kind: MESSAGE_SOURCE_KIND, senderConversationId: peer.conversationId,
+      ...(peer.title ? { senderTitle: peer.title } : {}), ...(peer.surface ? { senderSurface: peer.surface } : {}), ...(requestId ? { requestId } : {}) } : null;
+    const x = { scope, key, at: now(), origin, abort: new AbortController() };
+    memberSends.set(marker, x);
+    try {
+      const content = [...(peer ? [{ type: 'text', text: marker }] : []), { type: 'text', text: (peer ? peerEnvelope(peer.conversationId) : '[From external MCP]\n\n') + text }];
+      const admissionSignal = signal ? AbortSignal.any([signal, x.abort.signal]) : x.abort.signal;
+      const receipt = await teams.sendMessage(lead, { target: scope.target, content, signal: admissionSignal });
+      if (!validRequestId(receipt?.messageId) || (x.messageId && x.messageId !== receipt.messageId)) throw bridgeError('DELIVERY_UNKNOWN', 'Native receipt could not be correlated', 502);
+      if (!checkTeamScope(scope, { allowColdRoster: true }) || x.abort.signal.aborted) throw bridgeError('DELIVERY_UNKNOWN', 'Team authorization changed after admission', 502);
+      x.accepted = true; x.messageId = receipt.messageId;
+      if (!peer || x.consumed) memberSends.delete(marker);
+      const result = { accepted: true, ...scope, mode, messageId: receipt.messageId, beforeSeq };
+      rememberIdempotency(key, requestId, result);
+      store.recordAudit({ action: 'mcp.team.send', sessionId: scope.sessionId, ok: true, detail: 'chars=' + text.length });
+      return result;
+    } catch {
+      memberSends.delete(marker);
+      // An exception after starting native admission is not proof it never committed.
+      rememberIdempotency(key, requestId, { unknown: true });
+      throw unknown();
+    }
+  }
+  function releaseMembers(id, reason) {
+    for (const [table, type] of [[pendingApprovals, 'approvalRequest'], [pendingQuestions, 'questionRequest']]) for (const [key, e] of table) {
+      if (e.memberId && (!id || e.sessionId === id || e.memberId === id)) { removePending(table, type, key); e.detachExternal(); }
+    }
+    for (const set of waiters.values()) for (const w of [...set]) if (w.scope.memberId && (!id || w.scope.sessionId === id || w.scope.memberId === id)) w.cancel(reason);
+    clearMemberSends(id);
+  }
+  function release(id, includeRootWaiters, reason) {
+    releasePendingForSession(id);
+    for (const set of waiters.values()) for (const w of [...set]) {
+      if ((w.scope.sessionId === id && (includeRootWaiters || w.scope.memberId)) || w.scope.memberId === id) w.cancel(reason);
+    }
+    clearMemberSends(id);
+  }
+  const onSessionRevoked = id => release(id, true, 'Session authorization was revoked');
+  const onApprovalDisabled = id => release(id, false, 'External approvals were disabled');
+  function onTeamRosterChanged(id) {
+    const scopes = [...memberSends.values()].map(x => x.scope);
+    for (const set of waiters.values()) for (const w of set) scopes.push(w.scope);
+    scopes.push(...pendingQuestions.values(), ...pendingApprovals.values());
+    for (const s of scopes) if (s.memberId && (!id || s.sessionId === id) && !checkTeamScope(s)) release(s.memberId, true, 'Team identity changed');
+  }
+  const onAgentCreated = agent => {
+    for (const x of memberSends.values()) if (x.scope.memberId === agent.id && !exact(teamScope(agent) ?? {}, x.scope)) release(agent.id, true, 'Invalid restored member');
+  };
+  const onArchived = ids => { for (const id of ids) releaseMembers(id, 'Session was archived'); };
+  const onAgentDisposed = a => { if (a?.id) releaseMembers(a.id, 'Agent disposed'); };
 
   function onRevokeAll() {
+    releaseMembers(undefined, 'All external authorizations were revoked');
     for (const id of [...waiters.keys()]) releaseWaitersForSession(id, 'All external authorizations were revoked');
     for (const entry of pendingApprovals.values()) entry.detachExternal();
     pendingApprovals.clear();
@@ -999,6 +1117,52 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
       throw bridgeError('INVALID_REQUEST', 'params must be an object', 400);
     }
     const input = params ?? {};
+    if (method === 'team_status') {
+      if (held(input.sessionId)) throw bridgeError('FORBIDDEN', 'Team authorization changing', 403);
+      const result = await team.status(input.sessionId, signal);
+      assertAuthorized(input.sessionId);
+      if (held(input.sessionId)) throw bridgeError('FORBIDDEN', 'Team authorization changing', 403);
+      for (const m of result.members) {
+        const s = { sessionId: result.sessionId, teamId: result.teamId, target: m.target, memberId: m.memberId };
+        m.pendingApprovals = publicApprovalsFor(s.sessionId, s); m.pendingQuestions = publicQuestionsFor(s.sessionId, s);
+      }
+      return result;
+    }
+    if (method === 'team_read_member' || method === 'team_send_member' || input.target !== undefined) {
+      if (!['team_read_member', 'team_send_member', 'cancel_turn', 'wait_turn', 'decide_approval', 'answer_question'].includes(method)) throw bridgeError('INVALID_REQUEST', 'Unsupported target');
+      const admission = () => {
+        assertAuthorized(input.sessionId);
+        if (held(input.sessionId)) throw bridgeError('FORBIDDEN', 'Team authorization changing', 403);
+        signal?.throwIfAborted();
+      };
+      admission();
+      if (!validTarget(input.target)) throw bridgeError('INVALID_REQUEST', 'Invalid teammate target');
+      const send = method === 'team_send_member' ? validateMemberSend(input) : null;
+      if (send && !ctx.agents.get(input.sessionId)) {
+        const teams = ctx.get ? ctx.get('agentTeams') : ctx.agentTeams;
+        if (typeof teams?.sendMessage !== 'function') throw bridgeError('TEAM_UNAVAILABLE', 'Native Team service unavailable', 503);
+        await resolveAuthorizedAgent(input.sessionId, signal, admission);
+      }
+      const binding = await team.resolve(input.sessionId, input.target, signal, method === 'team_read_member' || method === 'wait_turn');
+      const s = binding.scope;
+      assertScope(s); signal?.throwIfAborted();
+      switch (method) {
+        case 'team_send_member': return sendMember(send, binding, signal);
+        case 'cancel_turn': {
+          if (input.clearQueue !== undefined && typeof input.clearQueue !== 'boolean') throw bridgeError('INVALID_REQUEST', 'clearQueue must be boolean');
+          const a = binding.agent;
+          if (!a || a.status !== 'running') return { ...s, cancelled: false, status: a ? 'idle' : 'persisted' };
+          if (!exact(teamScope(a) ?? {}, s)) throw bridgeError('FORBIDDEN', 'Stale Team member', 403);
+          if (input.clearQueue === false) binding.teams.interrupt(binding.lead, s.target);
+          else a.cancel({kind:'user'}, {keepInbox:false});
+          return { ...s, cancelled: true, clearQueue: input.clearQueue !== false };
+        }
+        case 'team_read_member': return readRecent({ ...input, signal }, s, binding.events);
+        case 'wait_turn': return waitTurn({ ...input, signal }, s, binding.events);
+        case 'decide_approval': return decideApproval(input, s);
+        case 'answer_question': return answerQuestion(input, s);
+      }
+    }
     switch (method) {
       case 'list_authorized_sessions':
         return listAuthorizedSessions(signal);
@@ -1020,6 +1184,7 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
   }
 
   return {
+    teamScope, teamHeader, checkTeamScope, takeTeamOrigin, holdTeam, onTeamRosterChanged, onAgentCreated, onArchived, onAgentDisposed,
     inspectSessionEligibility,
     isArchived, isPending, readTitleSafe,
     listAuthorizedSessions,
@@ -1039,10 +1204,10 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     dispatchRpc,
     pendingSummary: () => ({
       approvals: [...pendingApprovals.values()].map((e) => ({
-        approvalId: e.approvalId, sessionId: e.sessionId, toolName: safeText(e.toolName, 96), reason: safeText(e.reason, 240), createdAt: e.createdAt,
+        approvalId: e.approvalId, sessionId: e.sessionId, ...fields(e), toolName: safeText(e.toolName, 96), reason: safeText(e.reason, 240), createdAt: e.createdAt,
       })),
       questions: [...pendingQuestions.values()].map((e) => ({
-        questionRequestId: e.questionRequestId, sessionId: e.sessionId, count: e.questions.length, createdAt: e.createdAt,
+        questionRequestId: e.questionRequestId, sessionId: e.sessionId, ...fields(e), count: e.questions.length, createdAt: e.createdAt,
       })),
     }),
   };

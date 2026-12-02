@@ -143,10 +143,12 @@ export function createPushQueue({ directory, route, prepare, deliver, isPending,
     const r = destination(event);
     if (!r) return false;
     if (event.type === 'turnEnd') {
+      // A teammate owns the log offset; its Lead owns authorization and rate limits.
+      const logId = event.memberId ?? event.sessionId;
       // If a new session's baseline could not fit, never treat it as an empty floor.
-      if (!floors.has(event.sessionId) && floors.size >= MAX_SESSIONS) { lastErrorCode = 'CURSOR_FULL'; return false; }
-      const pair = [event.sessionId, r.conversationId], key = JSON.stringify(pair);
-      if (event.seq <= Math.max(floors.get(event.sessionId) ?? -1, turns.get(key)?.[2] ?? -1)) return false;
+      if (!validId(logId) || (!floors.has(logId) && floors.size >= MAX_SESSIONS)) { lastErrorCode = 'CURSOR_FULL'; return false; }
+      const pair = [logId, r.conversationId], key = JSON.stringify(pair);
+      if (event.seq <= Math.max(floors.get(logId) ?? -1, turns.get(key)?.[2] ?? -1)) return false;
       if (!turns.has(key) && turns.size >= MAX_SESSIONS) { lastErrorCode = 'CURSOR_FULL'; return false; }
       turns.set(key, [...pair, event.seq]); changed();
     } else {
@@ -174,7 +176,7 @@ export function createPushQueue({ directory, route, prepare, deliver, isPending,
   }
   function forget(sessionId) {
     if (closed || broken || !validId(sessionId)) return;
-    cancel(e => e.sessionId === sessionId);
+    cancel(e => e.sessionId === sessionId || e.memberId === sessionId);
     let dirty = floors.delete(sessionId);
     for (const [k, [id]] of turns) if (id === sessionId) { turns.delete(k); dirty = true; }
     if (dirty) changed();

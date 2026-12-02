@@ -3,7 +3,7 @@
  * Zero-dependency Stdio MCP Server for @local/dsh-external-bridge.
  *
  * Connects to the DSH Host plugin over its private local Unix Domain Socket
- * using the revocable 0600 bridge token. Exposes 7 explicit tools and NEVER
+ * using the revocable 0600 bridge token. Exposes explicit, authorized session and Team tools and NEVER
  * exposes session creation.
  *
  * Configuration (environment variables):
@@ -23,8 +23,21 @@ import { fileURLToPath } from 'node:url';
 
 import { RELAY_SURFACES } from './push-transport.js';
 
-const SERVER_INFO = { name: 'dsh-external-bridge', version: '0.3.0' };
+const SERVER_INFO = { name: 'dsh-external-bridge', version: '0.4.0' };
 const SUPPORTED_PROTOCOL_VERSIONS = ['2025-03-26', '2024-11-05'];
+
+const memberTarget = { type: 'string', minLength: 1, maxLength: 64, pattern: '^[a-z0-9]+(-[a-z0-9]+)*$',
+  description: 'Existing teammate target from dsh_team_status, not its display name or session ID.' };
+const replyTo = {
+  type: 'object', description: 'Optional return address of your current Antigravity conversation. Omit if its exact ID is unknown; never guess a recent conversation.',
+  required: ['conversationId'], additionalProperties: false,
+  properties: {
+    conversationId: { type: 'string', minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]*$' },
+    title: { type: 'string', maxLength: 120, description: 'Display label of the originating conversation.' },
+    surface: { type: 'string', enum: RELAY_SURFACES, description: 'Originating Antigravity surface.' },
+  },
+};
+const leadSession = { type: 'string', description: 'Explicitly authorized DSH Team Lead session ID.' };
 
 export const TOOLS = [
   {
@@ -46,15 +59,7 @@ export const TOOLS = [
         text: { type: 'string', description: 'Instruction text to send to the session.' },
         mode: { type: 'string', enum: ['steer', 'followup'], description: 'steer (default) injects at the next step or wakes an idle session; followup queues for the next turn.' },
         requestId: { type: 'string', description: 'Optional idempotency key to prevent duplicate sends on retry.' },
-        replyTo: {
-          type: 'object', description: 'Optional return address of your current Antigravity conversation. Omit if its exact ID is unknown; never guess a recent conversation.',
-          required: ['conversationId'], additionalProperties: false,
-          properties: {
-            conversationId: { type: 'string', minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]*$' },
-            title: { type: 'string', maxLength: 120, description: 'Display label of the originating conversation.' },
-            surface: { type: 'string', enum: RELAY_SURFACES, description: 'Originating Antigravity surface.' },
-          },
-        },
+        replyTo,
         waitMs: { type: 'integer', minimum: 0, maximum: 300000, description: 'Optional milliseconds to wait after sending for turn end or pending approval/question.' },
       },
       required: ['sessionId', 'text'],
@@ -67,7 +72,8 @@ export const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        sessionId: { type: 'string', description: 'Exact authorized DSH session ID.' },
+        sessionId: { type: 'string', description: 'Exact authorized DSH session ID (the Lead ID when target is supplied).' },
+        target: memberTarget,
         sinceSeq: { type: 'integer', minimum: -1, description: 'Wait for a turn_end after this sequence number (use beforeSeq from dsh_send).' },
         timeoutMs: { type: 'integer', minimum: 100, maximum: 300000, description: 'Maximum milliseconds to wait (default 60000, max 300000).' },
       },
@@ -96,7 +102,8 @@ export const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        sessionId: { type: 'string', description: 'Exact authorized DSH session ID.' },
+        sessionId: { type: 'string', description: 'Exact authorized DSH session ID (the Lead ID when target is supplied).' },
+        target: memberTarget,
         clearQueue: { type: 'boolean', description: 'Whether to also clear pending queued messages (default true).' },
       },
       required: ['sessionId'],
@@ -109,7 +116,8 @@ export const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        sessionId: { type: 'string', description: 'Exact authorized DSH session ID.' },
+        sessionId: { type: 'string', description: 'Exact authorized DSH session ID (the Lead ID when target is supplied).' },
+        target: memberTarget,
         approvalId: { type: 'string', description: 'Exact pending approvalId from dsh_list_authorized_sessions / dsh_wait_turn / dsh_read_recent.' },
         decision: { type: 'string', enum: ['allow', 'reject'], description: '"allow" grants allowed-once; "reject" denies the action.' },
         note: { type: 'string', description: 'Optional short audit note.' },
@@ -124,7 +132,8 @@ export const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        sessionId: { type: 'string', description: 'Exact authorized DSH session ID.' },
+        sessionId: { type: 'string', description: 'Exact authorized DSH session ID (the Lead ID when target is supplied).' },
+        target: memberTarget,
         questionRequestId: { type: 'string', description: 'Exact pending questionRequestId.' },
         answers: {
           type: 'array',
@@ -142,6 +151,37 @@ export const TOOLS = [
       },
       required: ['sessionId', 'questionRequestId', 'answers'],
       additionalProperties: false,
+    },
+  },
+  {
+    name: 'dsh_team_status',
+    description: 'Read the Team roster, pending member requests and a bounded task board for an authorized Lead. Does not wake offline sessions.',
+    inputSchema: { type: 'object', properties: { sessionId: leadSession }, required: ['sessionId'], additionalProperties: false },
+  },
+  {
+    name: 'dsh_team_read_member',
+    description: 'Read bounded recent output and pending requests for one existing teammate, without waking it.',
+    inputSchema: {
+      type: 'object', properties: {
+        sessionId: leadSession, target: memberTarget,
+        sinceSeq: { type: 'integer', minimum: -1, description: 'Return events after this member log offset.' },
+        maxMessages: { type: 'integer', minimum: 1, maximum: 50, description: 'Recent message limit (default 10).' },
+        maxChars: { type: 'integer', minimum: 512, maximum: 64000, description: 'Total message text limit (default 16000).' },
+      }, required: ['sessionId', 'target'], additionalProperties: false,
+    },
+  },
+  {
+    name: 'dsh_team_send_member',
+    description: 'Send directly to one existing teammate, without prompting the Lead. Acceptance is not completion.',
+    inputSchema: {
+      type: 'object', properties: {
+        sessionId: leadSession, target: memberTarget,
+        text: { type: 'string', description: 'Task text for the teammate.' },
+        mode: { type: 'string', enum: ['steer', 'followup'], description: 'Use steer (default), which may wake the member. Native Team delivery rejects followup on this runtime.' },
+        requestId: { type: 'string', description: 'Retry key scoped to the Lead, target and Antigravity caller.' },
+        replyTo,
+        waitMs: { type: 'integer', minimum: 0, maximum: 300000, description: 'Optional wait for this member’s turn end, approval or question.' },
+      }, required: ['sessionId', 'target', 'text'], additionalProperties: false,
     },
   },
 ];
@@ -235,16 +275,24 @@ export function createMcpHandler({ rpc = callBridgeRpc } = {}) {
     switch (name) {
       case 'dsh_list_authorized_sessions':
         return rpc('list_authorized_sessions', {});
+      case 'dsh_team_status':
+        return rpc('team_status', args);
+      case 'dsh_team_read_member':
+        return rpc('team_read_member', args);
+      case 'dsh_team_send_member':
       case 'dsh_send': {
         const { waitMs, ...sendParams } = args;
-        const sent = await rpc('send_message', { mode: 'steer', ...sendParams });
+        const team = name === 'dsh_team_send_member';
+        const sent = await rpc(team ? 'team_send_member' : 'send_message', { mode: 'steer', ...sendParams });
         if (Number.isInteger(waitMs) && waitMs > 0) {
-          const waited = await rpc('wait_turn', {
-            sessionId: sendParams.sessionId,
-            sinceSeq: sent.beforeSeq,
-            timeoutMs: waitMs,
-          });
-          return { ...sent, wait: waited };
+          const wait = { sessionId: sendParams.sessionId, sinceSeq: sent.beforeSeq, timeoutMs: waitMs };
+          if (!team) return { ...sent, wait: await rpc('wait_turn', wait) };
+          try {
+            return { ...sent, wait: await rpc('wait_turn', { ...wait, target: sendParams.target, messageId: sent.messageId }) };
+          } catch (error) {
+            // The write was already accepted; a failed wait is not a reason to send again.
+            return { ...sent, wait: { event: 'unavailable', code: error.code ?? 'WAIT_UNAVAILABLE' } };
+          }
         }
         return sent;
       }
