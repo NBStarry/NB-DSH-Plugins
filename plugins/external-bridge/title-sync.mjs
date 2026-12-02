@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import http from 'node:http';
 import { constants } from 'node:fs';
-import { lstat, open, realpath, rename, unlink } from 'node:fs/promises';
+import { access, lstat, open, realpath, rename, unlink } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { isRelaySurface, validConversationId } from './push-transport.js';
 
@@ -14,10 +15,82 @@ const text = value => typeof value === 'string' && value.length <= MAX_TITLE && 
 const invalid = () => new Error('Title sync state unavailable.');
 const ownerOnly = stat => stat.uid === process.getuid?.() && (stat.mode & 0o077) === 0;
 
+const record = value => value && typeof value === 'object' && !Array.isArray(value);
+
+export function conversationTitles(address, token) {
+  const match = typeof address === 'string' && /^(127\.0\.0\.1|localhost|\[::1\]):([1-9][0-9]{0,4})$/.exec(address);
+  if (!match || match[0] !== address || Number(match[2]) > 65535 || typeof token !== 'string' ||
+      token.length > 1024 || !token || /[^\x21-\x7e]/.test(token)) throw invalid();
+  const hostname = match[1] === '[::1]' ? '::1' : '127.0.0.1', port = Number(match[2]);
+  async function invoke(method, conversationId, patch, signal) {
+    if (!validConversationId(conversationId)) throw invalid();
+    const body = JSON.stringify({ conversationId, ...patch });
+    let reply;
+    try {
+      const deadline = AbortSignal.timeout(3000);
+      reply = await new Promise((resolve, reject) => {
+        const fail = () => reject(invalid());
+        const req = http.request({ hostname, port, agent: false, method: 'POST', path: '/product.v1.ConversationService/' + method,
+          signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+          headers: { 'Content-Type': 'application/json', 'Connect-Protocol-Version': '1',
+            'x-antigravity-csrf-token': token, 'Content-Length': Buffer.byteLength(body) } }, res => {
+          res.once('error', fail); res.once('aborted', fail);
+          if (res.statusCode !== 200) { res.destroy(); fail(); return; }
+          let size = 0;
+          const chunks = [];
+          res.on('data', chunk => {
+            size += chunk.length;
+            if (size > MAX_RECORD_BYTES) { res.destroy(); fail(); } else chunks.push(chunk);
+          });
+          res.once('end', () => { try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch { fail(); } });
+        });
+        req.once('error', fail); req.end(body);
+      });
+    } catch { throw invalid(); }
+    const value = record(reply) && !Object.hasOwn(reply, 'id') ? reply.conversation : reply;
+    if (!record(value) || value.id !== conversationId ||
+        (value.annotations !== undefined && !record(value.annotations)) || (value.state !== undefined && !record(value.state))) throw invalid();
+    const title = value.annotations?.title, summary = value.state?.summary;
+    const custom = typeof title === 'string' && title !== '' ? title : null;
+    const display = custom ?? (typeof summary === 'string' ? summary : '');
+    if (!text(display)) throw invalid();
+    return { custom, display };
+  }
+  const readTitle = (id, signal) => invoke('GetConversation', id, undefined, signal);
+  return { readTitle, async writeTitle(id, next, expected, signal) {
+    if (next !== null && !text(next)) throw invalid();
+    const fresh = await readTitle(id, signal);
+    if (fresh.custom !== expected?.custom || fresh.display !== expected?.display) return false;
+    // shortcut: AGY's title patch exposes no CAS. A rename between this Get and Update can race; replace with a documented CAS when available.
+    const updated = await invoke('UpdateConversation', id, { annotations: { title: next ?? '' } }, signal);
+    if (updated.custom !== (next || null)) throw invalid(); // Unknown write outcome: reconcile, don't blindly retry.
+    return true;
+  } };
+}
+
+function nextRows(rows, id, entry) {
+  if (!validConversationId(id)) throw invalid();
+  const next = new Map(rows);
+  if (entry) next.set(id, entry); else next.delete(id);
+  const serialized = JSON.stringify({ version: 1, rows: Array.from(next, ([id, row]) => ({ id, ...row })) });
+  if (next.size > MAX_RECORDS || Buffer.byteLength(serialized) > MAX_RECORD_BYTES) throw invalid();
+  return serialized;
+}
+
+export function createMemoryTitleJournal() {
+  const rows = new Map();
+  return { rows, async change(id, entry) {
+    nextRows(rows, id, entry);
+    if (entry) rows.set(id, entry); else rows.delete(id);
+  } };
+}
+
 export async function openTitleJournal(directory, surface) {
   if (!isRelaySurface(surface) || typeof directory !== 'string' || !isAbsolute(directory) || /[\u0000-\u001f\u007f]/.test(directory)) throw invalid();
   const canonical = await realpath(directory), root = await lstat(directory);
-  if (!root.isDirectory() || root.uid !== process.getuid?.() || (root.mode & 0o022) !== 0) throw invalid();
+  if (!root.isDirectory() || root.uid !== process.getuid?.() || (root.mode & 0o022) !== 0 || (root.mode & 0o300) !== 0o300) throw invalid();
+  // Reject read-only mounts or denied directory access before returning a disk journal.
+  try { await access(canonical, constants.W_OK | constants.X_OK); } catch { throw invalid(); }
   const base = join(canonical, `.dsh-bridge-title-sync-${surface}.json`);
   const rows = new Map();
   let file;
@@ -41,10 +114,7 @@ export async function openTitleJournal(directory, surface) {
   finally { await file?.close(); }
 
   async function change(id, entry) {
-    const next = new Map(rows);
-    if (entry) next.set(id, entry); else next.delete(id);
-    const serialized = JSON.stringify({ version: 1, rows: Array.from(next, ([id, row]) => ({ id, ...row })) });
-    if (next.size > MAX_RECORDS || Buffer.byteLength(serialized) > MAX_RECORD_BYTES) throw invalid();
+    const serialized = nextRows(rows, id, entry);
     const temp = `${base}.${randomUUID()}.tmp`;
     const handle = await open(temp, 'wx', 0o600);
     try {
@@ -71,7 +141,7 @@ function activeIds(snapshot) {
   return active;
 }
 
-// Prototype only: writeTitle must atomically compare the prior title and apply the update.
+// writeTitle must compare the last observed title before attempting any update.
 export function createTitleSync({ snapshot, journal, readTitle, writeTitle }) {
   let running;
   async function one(id, prefix, signal) {

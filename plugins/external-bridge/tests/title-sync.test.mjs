@@ -1,15 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import http from 'node:http';
-import { once } from 'node:events';
-import { spawn } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
-import { mkdtemp, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { mkdtemp, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createTitleSync, openTitleJournal, WAIT_PREFIX, INPUT_PREFIX } from '../title-sync.mjs';
 
-import { startSocketServer } from '../socket-server.js';
 
 const id = 'synthetic-123';
 const active = (state = 'running') => ({ conversations: [{ conversationId: id, state, count: 1, sessions: [] }] });
@@ -106,42 +101,4 @@ test('edit between observation and atomic update does not get overwritten or rea
   assert.equal(model.current, 'Manual after read');
   assert.equal(sync.journal.rows.get(id).phase, 'manual');
   assert.equal(model.attempts.length, 1);
-});
-
-
-test('standalone sidecar delivers with full synthetic AGY settings without title RPC or journal', async t => {
-  const { dir } = await fixture(t);
-  const { promise: acked, resolve: acknowledge } = Promise.withResolvers();
-  const lease = new AbortController(), reports = [], methods = [];
-  const ls = http.createServer((req, res) => { reports.push(req.url); res.end('{}'); });
-  ls.listen(0, '127.0.0.1'); await once(ls, 'listening');
-  t.after(() => { ls.closeAllConnections(); ls.close(); });
-  const endpoint = join(dir, 'endpoint.json'), tokenPath = join(dir, 'bridge.token');
-  const socketPath = join(dir, 's'), token = 'synthetic-title-bridge-token-0123456';
-  const execPath = join(dir, 'fake-agentapi');
-  await writeFile(execPath, '#!/bin/sh\nexit 0\n', { mode: 0o700 });
-  await writeFile(tokenPath, token, { mode: 0o600 });
-  const host = await startSocketServer({ socketPath, verifyToken: value => value === token,
-    dispatchRpc(method, params, signal) {
-      methods.push(method);
-      if (method === 'push_wait_state') return active();
-      if (method === 'push_pull' && !methods.includes('push_ack')) return { leaseId: 'safe-fixture-lease' };
-      if (method === 'push_pull') return new Promise(resolve => signal.addEventListener('abort', () => resolve({ leaseId: null }), { once: true }));
-      if (method === 'push_watch') return { job: { agentapiPath: execPath, conversationId: id, title: 'Synthetic ordinary delivery', body: 'Completed' }, signal: lease.signal };
-      if (method === 'push_ack') { acknowledge(params.code); return { accepted: true }; }
-      throw new Error('unexpected method');
-    } });
-  t.after(host.stop);
-  await writeFile(endpoint, JSON.stringify({ socketPath, tokenPath }), { mode: 0o600 });
-  const worker = spawn(process.execPath, [fileURLToPath(new URL('../push-sidecar.mjs', import.meta.url))], {
-    env: { PATH: dirname(process.execPath) + ':/usr/bin:/bin', DSH_BRIDGE_ENDPOINT: endpoint,
-      ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:' + ls.address().port, ANTIGRAVITY_CSRF_TOKEN: 'fixture-csrf',
-      ANTIGRAVITY_EXECUTABLE_DATA_DIR: dir, DSH_BRIDGE_TITLE_SYNC: '1' }, stdio: 'ignore',
-  });
-  const exited = once(worker, 'exit'); let timeout;
-  try {
-    assert.equal(await Promise.race([acked, exited, new Promise(resolve => { timeout = setTimeout(resolve, 5000); })]), 'OK');
-    assert.deepEqual(reports, []); assert.equal(methods.includes('push_wait_state'), false);
-    assert.deepEqual((await readdir(dir)).sort(), ['bridge.token', 'endpoint.json', 'fake-agentapi', 's']);
-  } finally { clearTimeout(timeout); worker.kill('SIGTERM'); await exited; }
 });

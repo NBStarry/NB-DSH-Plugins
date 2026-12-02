@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as pause } from 'node:timers/promises';
 import { callBridgeRpc } from './mcp-server.mjs';
 import { classifyPushError, deliverAgentapi, isRelaySurface } from './push-transport.js';
+import { conversationTitles, createMemoryTitleJournal, createTitleSync, openTitleJournal } from './title-sync.mjs';
 
 const unavailable = () => new Error('Private bridge endpoint unavailable.');
 function privateOwner(stat) {
@@ -106,6 +107,42 @@ export async function processOne(target, signal, { surface = 'app', agentapiPath
   } finally { watch.close(); }
 }
 
+function startTitles(endpoint, surface, env, signal) {
+  if (surface === 'cli' || env.DSH_BRIDGE_TITLE_SYNC === '0' || !env.ANTIGRAVITY_LS_ADDRESS || !env.ANTIGRAVITY_CSRF_TOKEN) return () => {};
+  let client;
+  try { client = conversationTitles(env.ANTIGRAVITY_LS_ADDRESS, env.ANTIGRAVITY_CSRF_TOKEN); } catch { return () => {}; }
+  if (!client) return () => {};
+  const sync = (async () => {
+    const dataDir = env.ANTIGRAVITY_EXECUTABLE_DATA_DIR;
+    const journal = dataDir && isAbsolute(dataDir)
+      ? await openTitleJournal(dataDir, surface).catch(() => createMemoryTitleJournal()) : createMemoryTitleJournal();
+    return createTitleSync({ journal, ...client,
+      snapshot: signal => callBridgeRpc('push_wait_state', { surface }, {
+        target: sidecarTarget(endpoint), signal: AbortSignal.any([signal, AbortSignal.timeout(3000)]), timeoutMs: 3000,
+      }) });
+  })().catch(() => null);
+  let running = false, fresh = false;
+  async function tick(afterAck = false) {
+    if (signal.aborted) return;
+    // An in-flight snapshot may predate the ACK; coalesce ACKs into one fresh read.
+    if (running) { if (afterAck) fresh = true; return; }
+    running = true;
+    try {
+      const titles = await sync;
+      do {
+        fresh = false;
+        if (!signal.aborted) await titles?.tick(signal);
+      } while (fresh && !signal.aborted);
+    } catch { /* Titles do not affect message leases. */ }
+    finally { running = false; }
+  }
+  const timer = setInterval(() => void tick(), 2000);
+  timer.unref();
+  signal.addEventListener('abort', () => clearInterval(timer), { once: true });
+  void tick();
+  return () => void tick(true);
+}
+
 async function main() {
   const options = relayOptions(process.argv.slice(2), process.env);
   const endpoint = process.env.DSH_BRIDGE_ENDPOINT;
@@ -113,8 +150,9 @@ async function main() {
   const lifecycle = new AbortController();
   const stop = () => lifecycle.abort();
   process.once('SIGINT', stop); process.once('SIGTERM', stop); process.once('SIGHUP', stop); process.once('exit', stop);
+  const refreshTitles = startTitles(endpoint, options.surface, process.env, lifecycle.signal);
   while (!lifecycle.signal.aborted) {
-    try { if (await processOne(sidecarTarget(endpoint), lifecycle.signal, options)) continue; }
+    try { if (await processOne(sidecarTarget(endpoint), lifecycle.signal, options)) { refreshTitles(); continue; } }
     catch { /* Reopen the endpoint after restart/rotation; never replay a leased job. */ }
     await pause(1000, undefined, { signal: lifecycle.signal }).catch(() => {});
   }

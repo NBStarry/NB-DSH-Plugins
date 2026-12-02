@@ -30,6 +30,7 @@
     "push-queue.js",
     "push-transport.js",
     "push-sidecar.mjs",
+    "title-sync.mjs",
     "ui/send-status.html",
     "ui/THIRD_PARTY_NOTICES.txt",
     "cordis.patch.yml",
