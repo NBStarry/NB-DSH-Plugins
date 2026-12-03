@@ -84,12 +84,12 @@ function portal(onDispose) {
 function fixture(t, { start = sample, mountFailure = false, mountBarrier, legacyRemote = false, rejectPost = false } = {}) {
   const registrations = [], disposers = [], calls = [], portals = [], tabs = [];
   const events = new EventEmitter();
-  let dictionary, plugin, host = start, conflict, listed = { byId: {} }, remoteMounted = false;
+  let dictionary, plugin, host = start, conflict, remoteMounted = false;
   const namespaceScopes = new Set();
-  const listListeners = new Set();
+  const listed = { byId: {} };
   const store = { getSnapshot: () => ({ openState: 'open', subagent: { address: { parentSessionId: 'wrong-binding-parent' } } }) };
   const retain = { getSnapshot: () => ({ retainedBy: { mainView: 1 } }) };
-  const list = { getSnapshot: () => listed, subscribe: fn => { listListeners.add(fn); return () => listListeners.delete(fn); } };
+  const list = { getSnapshot: () => listed, subscribe: () => () => {} };
   const tKey = (key, args) => (dictionary[key] ?? key).replace(/\{(\w+)\}/g, (all, name) => args?.[name] ?? all);
   const transport = (method, args) => { calls.push({ method, args: plain(args) }); };
   const remote = {
@@ -216,13 +216,6 @@ function fixture(t, { start = sample, mountFailure = false, mountBarrier, legacy
   return { calls, portals, tabs, entry, draw, dispose, events,
     pane: () => render(draw(paneSlot, sidebarKey)),
     conflictWith: value => { conflict = value; },
-    async startSession(value) {
-      await act(async () => {
-        host = value;
-        listed = { byId: { [sessionId]: { running: true } } };
-        for (const fn of listListeners) fn();
-      });
-    },
     async emit(value) {
       await act(async () => { host = value; for (const stream of portals) stream.portal.push(value); });
     },
@@ -379,17 +372,36 @@ test('new posts increment the shared unread badge until the Board view is select
   assert.doesNotMatch(shortcut(), /unread/i);
 });
 
-test('a non-Team stream ends with an empty view and no write affordances', async t => {
+test('the non-Team empty view opens the board on the same stream without refreshing', async t => {
   const f = fixture(t, { start: empty });
   const view = f.pane();
   assert.ok(await view.findByText('This session is not part of a Team.'));
+  assert.ok(view.getByText('If this session starts or joins a Team, the board will appear here automatically.'));
   assert.equal(view.queryByRole('textbox', { name: 'Message' }), null);
   assert.equal(view.queryByRole('button', { name: 'Edit overview' }), null);
-  assert.deepEqual(f.calls.map(call => call.method), ['mount', 'injectNamespace', 'watch', 'disposeWatch']);
-  await f.startSession(sample);
-  await loaded(view);
-  assert.deepEqual(seen(f, 'watch').map(call => call.args), [{ sessionId }, { sessionId }]);
-  assert.equal(seen(f, 'mount').length, 1);
+  assert.deepEqual(f.calls.map(call => call.method), ['mount', 'injectNamespace', 'watch']);
+  await f.emit(sample);
+  assert.ok(await loaded(view));
+  assert.equal(view.queryByText('This session is not part of a Team.'), null);
+  assert.deepEqual(f.calls.map(call => call.method), ['mount', 'injectNamespace', 'watch']);
+  view.unmount();
+  assert.deepEqual(seen(f, 'disposeWatch').map(call => call.args), [{ sessionId }]);
+});
+
+test('Refresh reconnects a dropped stream even while the session is not a Team', async t => {
+  const f = fixture(t, { start: empty });
+  const view = f.pane();
+  assert.ok(await view.findByText('This session is not part of a Team.'));
+  await act(async () => { f.portals[0].portal.dispose(); });
+  assert.match((await view.findByRole('alert')).textContent, /live stream ended/i);
+  fireEvent.click(button(view, 'Refresh'));
+  await waitFor(() => assert.equal(seen(f, 'watch').length, 2));
+  assert.deepEqual(seen(f, 'snapshot').map(call => call.args), [{ sessionId }]);
+  assert.ok(await view.findByText('This session is not part of a Team.'));
+  assert.equal(view.queryByRole('alert'), null);
+  await f.emit(sample);
+  assert.ok(await loaded(view));
+  assert.equal(seen(f, 'watch').length, 2);
 });
 
 test('read-only Teams can read but never edit, post, or interrupt', async t => {

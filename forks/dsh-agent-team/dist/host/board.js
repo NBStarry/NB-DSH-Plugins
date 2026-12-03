@@ -235,24 +235,40 @@ import { setTimeout as delay } from "node:timers/promises";
 function createBoardFeed() {
   const topics = /* @__PURE__ */ new Map();
   return {
-    changed(root) {
-      for (const notify of topics.get(root) ?? []) notify();
+    changed(key) {
+      for (const notify of topics.get(key) ?? []) notify();
     },
-    async *watch(root, signal, snapshot) {
+    async *watch(key, signal, snapshot) {
       if (signal.aborted) return;
       let dirty = false, wake;
       const notify = () => {
         dirty = true;
         wake?.();
       };
-      const listeners = topics.get(root) ?? /* @__PURE__ */ new Set();
-      topics.set(root, listeners);
-      listeners.add(notify);
+      const keys = /* @__PURE__ */ new Set();
+      const listen = (key2) => {
+        if (keys.has(key2)) return;
+        keys.add(key2);
+        const listeners = topics.get(key2) ?? /* @__PURE__ */ new Set();
+        topics.set(key2, listeners);
+        listeners.add(notify);
+      };
+      const unlisten = (key2) => {
+        const listeners = topics.get(key2);
+        listeners.delete(notify);
+        if (!listeners.size) topics.delete(key2);
+        keys.delete(key2);
+      };
+      listen(key);
       signal.addEventListener("abort", notify, { once: true });
       try {
-        yield snapshot();
         while (!signal.aborted) {
-          if (!dirty) await new Promise((resolve) => {
+          dirty = false;
+          const frame = await snapshot(listen);
+          if (signal.aborted) return;
+          for (const topic of keys) if (topic !== key && topic !== frame.teamId) unlisten(topic);
+          yield frame;
+          if (!dirty && !signal.aborted) await new Promise((resolve) => {
             wake = resolve;
           });
           wake = void 0;
@@ -263,13 +279,10 @@ function createBoardFeed() {
             if (signal.aborted) return;
             throw error;
           }
-          dirty = false;
-          yield snapshot();
         }
       } finally {
         signal.removeEventListener("abort", notify);
-        listeners.delete(notify);
-        if (!listeners.size) topics.delete(root);
+        for (const topic of keys) unlisten(topic);
       }
     }
   };
@@ -278,25 +291,26 @@ function createBoardFeed() {
 // board/host-events.js
 var spawnTools = /* @__PURE__ */ new Set(["spawn_teammate", "spawn_teammate_with_model"]);
 function trackBoardEvents(ctx, membership, feed, brief) {
-  const trackers = /* @__PURE__ */ new WeakMap();
+  const trackers = /* @__PURE__ */ new Map();
   const roots = /* @__PURE__ */ new Map();
-  function remember(agent, root) {
-    roots.set(agent.id, { agent, root });
+  function remember(agent, teamId) {
+    roots.set(agent.id, { agent, teamId });
   }
   function observe(agent, event) {
     const m = membership(agent);
     if (!m) return;
-    remember(agent, m.root);
-    const tracker = trackers.get(m.root) ?? createActivityTracker();
-    trackers.set(m.root, tracker);
-    if (tracker.observe(agent.id, event)) feed.changed(m.root);
+    remember(agent, m.id);
+    const tracker = trackers.get(m.id) ?? createActivityTracker();
+    trackers.set(m.id, tracker);
+    if (tracker.observe(agent.id, event)) feed.changed(m.id);
   }
   function created(agent) {
     const m = membership(agent);
     if (m) {
-      remember(agent, m.root);
-      feed.changed(m.root);
+      remember(agent, m.id);
+      feed.changed(m.id);
     }
+    if (agent.id !== m?.id) feed.changed(agent.id);
   }
   ctx.on("agent/created", ({ agent }) => {
     created(agent);
@@ -310,8 +324,10 @@ function trackBoardEvents(ctx, membership, feed, brief) {
     const entry = roots.get(agent.id);
     if (entry?.agent !== agent) return;
     roots.delete(agent.id);
-    trackers.get(entry.root)?.remove(agent.id);
-    feed.changed(entry.root);
+    if (entry.teamId === agent.id) trackers.delete(entry.teamId);
+    else trackers.get(entry.teamId)?.remove(agent.id);
+    feed.changed(entry.teamId);
+    if (agent.id !== entry.teamId) feed.changed(agent.id);
   });
   for (const agent of ctx.agents.list()) created(agent);
   ctx.on("tools/result", (exec, result) => {
@@ -324,11 +340,9 @@ function trackBoardEvents(ctx, membership, feed, brief) {
     if (!member || id2 !== void 0 && id2 !== member.id) return;
     void brief(exec.agent, member.id, target2, args).catch(() => ctx.logger.warn("Team Board: failed to record spawn brief."));
   });
-  return (root, members) => {
-    const rows = (trackers.get(root) ?? createActivityTracker()).snapshot(members.map((m) => m.id));
+  return (teamId, members) => {
+    const rows = (trackers.get(teamId) ?? createActivityTracker()).snapshot(members.map((m) => m.id));
     for (const m of members) {
-      const agent = ctx.agents.get(m.id);
-      if (agent) remember(agent, root);
       if (!rows[m.id].updatedAt) rows[m.id].running = m.status === "running";
     }
     return rows;
@@ -411,7 +425,7 @@ var spec = { name: "local_team_board", version: 1, layout: "per-record", tables:
   overviews: { valueSchema: overviewSchema }
 } };
 var now = () => (/* @__PURE__ */ new Date()).toISOString();
-var unavailable = () => new RemoteError("team-board/unavailable", "No exact live Team session is available.", {});
+var unavailable = () => new RemoteError("team-board/unavailable", "No Team could be resolved for this session.", {});
 var emptySnapshot = () => ({
   ...emptyBoard(),
   teamId: null,
@@ -461,56 +475,118 @@ var TeamBoard = class extends TypertRemoteService {
     if (!m) throw unavailable();
     return m;
   }
-  authority(sessionId, write = false) {
+  authority(write = false) {
     const peer = this.ctx.invocation?.peer;
     const writable = peer?.interactions === "answer";
     if (peer?.principal?.kind !== "owner" || write && !writable) {
       throw new RemoteError("team-board/forbidden", "Board operation is not permitted.", {});
     }
-    const root = this.membership(this.ctx.agents.get(sessionId))?.root;
-    if (write && !root) throw unavailable();
-    return { root, writable };
+    return writable;
+  }
+  signal(caller = this.ctx.invocation?.signal) {
+    const life = this.board.life.signal;
+    return caller ? AbortSignal.any([caller, life]) : life;
   }
   state(teamId) {
     const posts = this.board.posts.get(teamId) ?? [];
     return { posts, latestBoardSeq: posts.at(-1)?.seq ?? 0, overview: this.board.overviews.get(teamId) ?? emptyBoard().overview };
   }
-  view(root, writable) {
-    if (!root) return emptySnapshot();
-    const m = this.requireMember(root), members = this.ctx.agentTeams.listMembers(root);
+  liveTeam(root) {
+    const m = this.membership(root);
+    if (!m || m.root !== root) return null;
+    return { id: m.id, root, members: this.ctx.agentTeams.listMembers(root), tasks: this.ctx.agentTeams.listTasks(root) };
+  }
+  async resolveColdTeam(sessionId, signal, listen) {
+    const query = this.ctx.get?.("sessionQuery");
+    if (!query) return null;
+    const observe = async (id2) => {
+      const obs = await query.observeSession(id2, { signal, projectionMode: "all" });
+      try {
+        signal.throwIfAborted();
+        return { header: obs.header, team: obs.projections?.values?.agentTeam };
+      } finally {
+        obs[Symbol.dispose]();
+      }
+    };
+    try {
+      const source = await observe(sessionId);
+      if (source.header.origin !== "subagent") return this.liveTeam(this.ctx.agents.get(sessionId)) ?? this.coldTeam(sessionId, source.team);
+      const leadId = source.header.parentSession;
+      if (!leadId || leadId === sessionId) return null;
+      listen?.(leadId);
+      const memberOf = (team2) => team2?.members.some((m) => m.id === sessionId && m.role === "teammate" && (m.status === "running" || m.status === "inactive" || m.status === "provisioning"));
+      const live = this.liveTeam(this.ctx.agents.get(leadId));
+      if (live) return memberOf(live) ? live : null;
+      const parent = await observe(leadId);
+      if (parent.header.origin === "subagent") return null;
+      const team = this.liveTeam(this.ctx.agents.get(leadId)) ?? this.coldTeam(leadId, parent.team);
+      return memberOf(team) ? team : null;
+    } catch {
+      signal.throwIfAborted();
+      return null;
+    }
+  }
+  coldTeam(id2, projection) {
+    if (projection?.failure) return null;
+    const members = projection?.members.map(({ id: id3, name, role, phase, error }) => ({
+      id: id3,
+      name,
+      role,
+      status: phase === "active" ? this.ctx.agents.get(id3)?.status === "running" ? "running" : "inactive" : phase,
+      ...error === void 0 ? {} : { diagnostics: [error] }
+    })) ?? [];
+    if (!members.some((m) => m.id === id2 && m.role === "lead")) members.unshift({ id: id2, name: "lead", role: "lead", status: "inactive" });
+    return { id: id2, members, tasks: projection?.tasks.map((task) => ({ ...task, archived: task.archived ?? false })) ?? [] };
+  }
+  async resolveTeam(sessionId, signal, listen) {
+    signal.throwIfAborted();
+    const m = this.membership(this.ctx.agents.get(sessionId));
+    if (m) {
+      listen?.(m.id);
+      return this.liveTeam(m.root);
+    }
+    return this.resolveColdTeam(sessionId, signal, listen);
+  }
+  view(team, writable) {
+    if (!team) return emptySnapshot();
+    const { id: id2, members, tasks } = team;
     return snapshotSchema.parse({
-      ...this.state(m.id),
-      teamId: m.id,
-      leadSessionId: root.id,
+      ...this.state(id2),
+      teamId: id2,
+      leadSessionId: id2,
       isTeam: true,
       writable,
       members,
-      tasks: this.ctx.agentTeams.listTasks(root),
-      activity: this.board.activity(root, members)
+      tasks,
+      activity: this.board.activity(id2, members)
     });
   }
-  transact(agent, fn) {
-    const m = this.requireMember(agent), tails = this.board.tails;
-    const run = (tails.get(m.id) ?? Promise.resolve()).then(() => {
-      if (this.requireMember(agent).root !== m.root) throw unavailable();
-      return fn(m, this.state(m.id));
+  transact(id2, signal, fn) {
+    signal.throwIfAborted();
+    const { tails, life } = this.board;
+    const run = (tails.get(id2) ?? Promise.resolve()).then(() => {
+      life.signal.throwIfAborted();
+      signal.throwIfAborted();
+      return fn(this.state(id2));
     });
     const tail = run.catch(() => {
     });
-    tails.set(m.id, tail);
+    tails.set(id2, tail);
     void tail.then(() => {
-      if (tails.get(m.id) === tail) tails.delete(m.id);
+      if (tails.get(id2) === tail) tails.delete(id2);
     });
     return run;
   }
-  async post(agent, args, { user = false, brief, signal = this.board.life.signal } = {}) {
-    return this.transact(agent, async (m, state) => {
-      signal.throwIfAborted();
-      const author = user ? "user" : m.name, id2 = brief ? `spawn:${brief.id}` : randomUUID();
-      if (brief && state.posts.some((p) => p.id === id2)) return;
-      const { recipients, skipped } = brief ? { recipients: [], skipped: [] } : parseMentions(args.message, this.ctx.agentTeams.listMembers(agent), args.mentions, user ? null : author, args.notify);
+  async post(agent, args, { team, brief, signal = this.board.life.signal } = {}) {
+    const member = team ? void 0 : this.requireMember(agent);
+    const id2 = team?.id ?? member.id;
+    return this.transact(id2, signal, async (state) => {
+      if (member && this.requireMember(agent).root !== member.root) throw unavailable();
+      const author = member?.name ?? "user", postId = brief ? `spawn:${brief.id}` : randomUUID();
+      if (brief && state.posts.some((p) => p.id === postId)) return;
+      const { recipients, skipped } = brief ? { recipients: [], skipped: [] } : parseMentions(args.message, agent ? this.ctx.agentTeams.listMembers(agent) : team.members, args.mentions, team ? null : author, args.notify);
       const next = appendPost(state, {
-        id: id2,
+        id: postId,
         time: now(),
         author,
         kind: args.kind ?? "discussion",
@@ -519,16 +595,17 @@ var TeamBoard = class extends TypertRemoteService {
         deliveries: []
       });
       const post = next.posts.at(-1);
-      await this.board.posts.put(m.id, next.posts);
-      this.board.feed.changed(m.root);
+      await this.board.posts.put(id2, next.posts);
+      this.board.feed.changed(id2);
       const deliveries = [];
       for (const target2 of recipients) {
         try {
-          this.requireMember(agent);
+          const current = this.requireMember(agent);
+          if (current.id !== id2) throw unavailable();
           signal.throwIfAborted();
           const content = [{ type: "text", text: `[Discussion Board #${post.seq} | @${author} -> ${recipients.map((n) => "@" + n).join(", ")}]
 ${post.text}` }];
-          if (user && target2 === "lead") await m.root.steer({ id: randomUUID(), role: "user", content, source: { kind: "user" } });
+          if (team && target2 === "lead") await agent.steer({ id: randomUUID(), role: "user", content, source: { kind: "user" } });
           else await this.ctx.agentTeams.sendMessage(agent, { target: target2, content, signal });
           deliveries.push({ target: target2, status: "delivered" });
         } catch {
@@ -537,8 +614,8 @@ ${post.text}` }];
       }
       const finished = { ...post, deliveries };
       if (deliveries.length) {
-        await this.board.posts.put(m.id, [...next.posts.slice(0, -1), finished]);
-        this.board.feed.changed(m.root);
+        await this.board.posts.put(id2, [...next.posts.slice(0, -1), finished]);
+        this.board.feed.changed(id2);
       }
       return {
         post: finished,
@@ -547,11 +624,18 @@ ${post.text}` }];
       };
     });
   }
-  progress(agent, patch, user = false) {
-    return this.transact(agent, async (m, state) => {
-      const { overview } = updateOverview(state, patch, { author: user ? "user" : m.name, role: user ? "owner" : m.role, time: now() });
-      await this.board.overviews.put(m.id, overview);
-      this.board.feed.changed(m.root);
+  progress(agent, patch) {
+    const m = this.requireMember(agent);
+    return this.saveOverview(m.id, patch, this.board.life.signal, () => {
+      if (this.requireMember(agent).root !== m.root) throw unavailable();
+      return { author: m.name, role: m.role };
+    });
+  }
+  saveOverview(id2, patch, signal, actor) {
+    return this.transact(id2, signal, async (state) => {
+      const { overview } = updateOverview(state, patch, { ...actor(), time: now() });
+      await this.board.overviews.put(id2, overview);
+      this.board.feed.changed(id2);
       return overview;
     });
   }
@@ -559,53 +643,62 @@ ${post.text}` }];
     const state = this.state(this.requireMember(agent).id);
     return { posts: readPosts(state, args), latestBoardSeq: state.latestBoardSeq };
   }
-  snapshot(request) {
-    const { root, writable } = this.authority(requests.snapshot.parse(request).sessionId);
-    return this.view(root, writable);
+  async snapshot(request) {
+    const { sessionId } = requests.snapshot.parse(request), writable = this.authority();
+    return this.view(await this.resolveTeam(sessionId, this.signal()), writable);
   }
   async *watch(request, signal) {
-    const { sessionId } = requests.watch.parse(request), { root } = this.authority(sessionId);
-    if (signal.aborted || this.board.life.signal.aborted) return;
-    if (!root) {
-      yield emptySnapshot();
-      return;
-    }
-    for await (const frame of this.board.feed.watch(root, AbortSignal.any([signal, this.board.life.signal]), () => {
-      const current = this.authority(sessionId);
-      return this.view(current.root === root ? root : void 0, current.writable);
-    })) {
-      yield frame;
-      if (!frame.isTeam) return;
-    }
+    const { sessionId } = requests.watch.parse(request);
+    this.authority();
+    const lifetime = this.signal(signal);
+    yield* this.board.feed.watch(sessionId, lifetime, async (listen) => {
+      const writable = this.authority();
+      return this.view(await this.resolveTeam(sessionId, lifetime, listen), writable);
+    });
   }
   async postUserMessage(request) {
-    const { sessionId, ...args } = requests.postUserMessage.parse(request);
-    const { root, writable } = this.authority(sessionId, true);
-    const signal = this.ctx.invocation.signal;
-    await this.post(root, { ...args, kind: "user" }, {
-      user: true,
-      signal: signal ? AbortSignal.any([signal, this.board.life.signal]) : this.board.life.signal
-    });
-    return this.view(root, writable);
+    const { sessionId, ...args } = requests.postUserMessage.parse(request), writable = this.authority(true), signal = this.signal();
+    let team = await this.resolveTeam(sessionId, signal);
+    if (!team) throw unavailable();
+    if (args.notify !== false && !team.root) {
+      const controller = this.ctx.get?.("sessionController");
+      if (!controller?.resolveAgent) {
+        throw new RemoteError("team-board/lead-cold", "Open the Lead conversation to activate it before sending notifications.", {});
+      }
+      signal.throwIfAborted();
+      const { agent, error } = await controller.resolveAgent(team.id);
+      signal.throwIfAborted();
+      const live = agent?.id === team.id ? this.liveTeam(agent) : null;
+      if (!live) throw error ?? unavailable();
+      team = live;
+    }
+    await this.post(team.root, { ...args, kind: "user" }, { team, signal });
+    return this.view(this.liveTeam(team.root) ?? team, writable);
   }
   async updateOverview(request) {
-    const { sessionId, ...patch } = requests.updateOverview.parse(request);
-    const { root, writable } = this.authority(sessionId, true);
+    const { sessionId, ...patch } = requests.updateOverview.parse(request), writable = this.authority(true), signal = this.signal();
+    const team = await this.resolveTeam(sessionId, signal);
+    if (!team) throw unavailable();
     try {
-      await this.progress(root, patch, true);
+      await this.saveOverview(team.id, patch, signal, () => ({ author: "user", role: "owner" }));
     } catch (error) {
       if (error.code !== "TEAM_BOARD_REVISION_CONFLICT") throw error;
       throw new RemoteError("team-board/revision-conflict", error.message, {});
     }
-    return this.view(root, writable);
+    return this.view(this.liveTeam(team.root) ?? team, writable);
   }
-  interruptMember(request) {
-    const { sessionId, target: target2 } = requests.interruptMember.parse(request);
-    const { root, writable } = this.authority(sessionId, true);
+  async interruptMember(request) {
+    const { sessionId, target: target2 } = requests.interruptMember.parse(request), writable = this.authority(true), signal = this.signal();
     if (target2 === "lead") throw new Error("Choose a teammate, not the Lead.");
-    this.ctx.agentTeams.interrupt(root, target2);
-    this.board.feed.changed(root);
-    return this.view(root, writable);
+    const team = await this.resolveTeam(sessionId, signal);
+    if (!team) throw unavailable();
+    signal.throwIfAborted();
+    if (!team.root || !team.members.some((m) => m.name === target2 && m.role === "teammate" && m.status === "running")) {
+      throw new RemoteError("team-board/member-not-running", "Only an online, running teammate can be interrupted.", {});
+    }
+    this.ctx.agentTeams.interrupt(team.root, target2);
+    this.board.feed.changed(team.id);
+    return this.view(this.liveTeam(team.root), writable);
   }
 };
 export {

@@ -1,33 +1,46 @@
 import { setTimeout as delay } from 'node:timers/promises';
 
-// Invalidation only: snapshots are built under fresh authority by the consumer.
+// Subscribe before reading so an invalidation during an async snapshot isn't lost.
 export function createBoardFeed() {
   const topics = new Map();
   return {
-    changed(root) { for (const notify of topics.get(root) ?? []) notify(); },
-    async *watch(root, signal, snapshot) {
+    changed(key) { for (const notify of topics.get(key) ?? []) notify(); },
+    async *watch(key, signal, snapshot) {
       if (signal.aborted) return;
       let dirty = false, wake;
       const notify = () => { dirty = true; wake?.(); };
-      const listeners = topics.get(root) ?? new Set();
-      topics.set(root, listeners);
-      listeners.add(notify);
+      const keys = new Set();
+      const listen = key => {
+        if (keys.has(key)) return;
+        keys.add(key);
+        const listeners = topics.get(key) ?? new Set();
+        topics.set(key, listeners);
+        listeners.add(notify);
+      };
+      const unlisten = key => {
+        const listeners = topics.get(key);
+        listeners.delete(notify);
+        if (!listeners.size) topics.delete(key);
+        keys.delete(key);
+      };
+      listen(key);
       signal.addEventListener('abort', notify, { once: true });
       try {
-        yield snapshot();
         while (!signal.aborted) {
-          if (!dirty) await new Promise(resolve => { wake = resolve; });
+          dirty = false;
+          const frame = await snapshot(listen);
+          if (signal.aborted) return;
+          for (const topic of keys) if (topic !== key && topic !== frame.teamId) unlisten(topic);
+          yield frame;
+          if (!dirty && !signal.aborted) await new Promise(resolve => { wake = resolve; });
           wake = undefined;
           if (signal.aborted) return;
           try { await delay(100, undefined, { signal }); }
           catch (error) { if (signal.aborted) return; throw error; }
-          dirty = false;
-          yield snapshot();
         }
       } finally {
         signal.removeEventListener('abort', notify);
-        listeners.delete(notify);
-        if (!listeners.size) topics.delete(root);
+        for (const topic of keys) unlisten(topic);
       }
     },
   };

@@ -150,6 +150,10 @@ function memoryStorage() {
 const owner = { principal: { kind: 'owner' }, interactions: 'answer' };
 const rootRequest = { sessionId: 'root' };
 const memberRequest = { sessionId: 'worker-id' };
+const coldRoot = { sessionId: 'cold-root' };
+const coldWorker = { sessionId: 'cold-worker' };
+const coldChild = { sessionId: 'cold-independent-child' };
+const emptySnapshot = { ...emptyBoard(), teamId: null, leadSessionId: null, isTeam: false, writable: false, members: [], tasks: [], activity: {} };
 
 function hostFixture(t, storageDomain = memoryStorage()) {
   const events = new EventEmitter();
@@ -158,6 +162,17 @@ function hostFixture(t, storageDomain = memoryStorage()) {
   const steered = [], sent = [], interrupted = [], warnings = [], registered = new Set();
   const tasks = [{ id: 'task-1', revision: 1, subject: 'Test Board', description: '', status: 'pending',
     blockedBy: [], writeScopes: [], ready: true, writeScopeWarnings: [], archived: false }];
+  const observed = [], released = [], resolved = [];
+  const coldTasks = [{ ...tasks[0], subject: 'Persisted cold task', ownerName: 'cold-worker' }];
+  const records = new Map([
+    [coldRoot.sessionId, { header: { id: coldRoot.sessionId }, agentTeam: { members: [
+      { id: coldRoot.sessionId, name: 'lead', role: 'lead', phase: 'active' },
+      { id: coldWorker.sessionId, name: 'cold-worker', role: 'teammate', phase: 'active' },
+    ], tasks: coldTasks } }],
+    [coldWorker.sessionId, { header: { id: coldWorker.sessionId, parentSession: coldRoot.sessionId, origin: 'subagent' } }],
+    [coldChild.sessionId, { header: { id: coldChild.sessionId, parentSession: coldRoot.sessionId, origin: 'subagent' },
+      agentTeam: { members: [{ id: coldChild.sessionId, name: 'lead', role: 'lead', phase: 'active' }], tasks: [] } }],
+  ]);
   function effect(setup) {
     const result = setup();
     if (typeof result === 'function') return result;
@@ -204,6 +219,24 @@ function hostFixture(t, storageDomain = memoryStorage()) {
   };
   const ctx = {
     invocation: { peer: owner }, storageDomain, agentTeams,
+    sessionQuery: {
+      async observeSession(id, { signal } = {}) {
+        signal?.throwIfAborted();
+        observed.push(id);
+        const row = records.get(id);
+        if (!row) throw Object.assign(new Error('No fixed session record'), { code: 'session/not-found' });
+        return { source: 'prepared', header: row.header, projections: { values: row.agentTeam ? { agentTeam: row.agentTeam } : {} },
+          [Symbol.dispose]() { released.push(id); } };
+      },
+    },
+    sessionController: {
+      async resolveAgent(id) {
+        resolved.push(id);
+        if (id !== coldRoot.sessionId) return { error: { code: 'session/not-found' } };
+        const agent = registry.get(id) ?? attach(id, 'lead');
+        return { agent };
+      },
+    },
     get: service => ctx[service],
     agents: { get: id => registry.get(id), list: () => [...registry.values()] },
     logger: { warn: message => warnings.push(message) },
@@ -220,7 +253,7 @@ function hostFixture(t, storageDomain = memoryStorage()) {
   t.after(close);
   const tool = (agent, name, input = {}) => agent.tools.get(name).execute(input, { agent, signal: t.signal });
   return { ctx, root, worker, standalone, other, storageDomain, attach, close, events, registry, memberRows,
-    steered, sent, interrupted, warnings, registered, tasks, tool };
+    steered, sent, interrupted, warnings, registered, tasks, tool, observed, released, resolved, coldTasks, records };
 }
 
 async function mount(t, storageDomain) {
@@ -319,7 +352,7 @@ test('successful spawn outcomes log one brief per member without dispatching ano
 });
 
 test('only owner-answer peers write; Lead and teammate progress obey CAS without completing tasks', async t => {
-  const { board, ctx, worker, tool, interrupted } = await mount(t);
+  const { board, ctx, worker, root, tool, interrupted, memberRows } = await mount(t);
   const patch = { ...memberRequest, title: 'Owner title', groups: [group], expectedRevision: 0 };
   const post = { ...memberRequest, message: 'Unauthorised write' };
   const interrupt = { ...memberRequest, target: 'worker' };
@@ -346,6 +379,8 @@ test('only owner-answer peers write; Lead and teammate progress obey CAS without
   await assert.rejects(async () => board.interruptMember({ ...interrupt, target: 'lead' }), /[Ll]ead/);
   const watch = board.watch(memberRequest, t.signal);
   assert.equal((await watch.next()).done, false);
+  await assert.rejects(board.interruptMember(interrupt), { code: 'team-board/member-not-running' });
+  memberRows.get(root).find(row => row.id === worker.id).status = 'running';
   await board.interruptMember(interrupt);
   assert.deepEqual(interrupted, [['root', 'worker']]);
   assert.equal(await Promise.race([watch.next().then(frame => frame.done), delay(1000, 'missing invalidation', { ref: false })]), false);
@@ -411,10 +446,85 @@ test('watch coalesces changes over 100 ms and invalidates a detached member sess
   const detached = await afterBurst;
   assert.equal(detached.value.isTeam, false);
   assert.deepEqual(detached.value.activity, {});
-  assert.equal((await watch.next()).done, true);
+  const waiting = watch.next();
+  assert.equal(await Promise.race([waiting, delay(125, 'still subscribed')]), 'still subscribed');
+  cancel.abort();
+  assert.equal((await waiting).done, true);
   assert.equal(worker.tools.size, 0);
   const rootFrame = await board.snapshot({ sessionId: root.id });
   assert.equal(rootFrame.activity[worker.id]?.waitingApproval ?? false, false);
+});
+
+test('cold root and exact durable member resolve the same Board without resuming an Agent', async t => {
+  const { board, coldTasks, observed, released, resolved, registry } = await mount(t);
+  const root = await board.snapshot(coldRoot);
+  const worker = await board.snapshot(coldWorker);
+  assert.equal(root.isTeam, true);
+  assert.equal(root.writable, true);
+  assert.equal(root.teamId, coldRoot.sessionId);
+  assert.equal(root.leadSessionId, coldRoot.sessionId);
+  assert.deepEqual(worker, root);
+  assert.deepEqual(root.tasks, coldTasks);
+  assert.deepEqual(root.members.map(({ id, status }) => [id, status]), [[coldRoot.sessionId, 'inactive'], [coldWorker.sessionId, 'inactive']]);
+  assert.equal(root.activity[coldWorker.sessionId].running, false);
+  assert.deepEqual(await board.snapshot(coldChild), emptySnapshot, 'a subagent projection cannot claim its own Team');
+  await assert.rejects(board.postUserMessage({ ...coldChild, message: 'Do not cross the roster boundary' }), { code: 'team-board/unavailable' });
+  assert.ok(observed.includes(coldWorker.sessionId));
+  assert.deepEqual([...released].sort(), [...observed].sort());
+  assert.deepEqual(resolved, []);
+  assert.equal(registry.has(coldRoot.sessionId), false);
+});
+
+test('cold overview and announcement persist without a wake; interrupt does not restore the member', async t => {
+  const { board, storageDomain, close, resolved, registry, steered, sent, interrupted } = await mount(t);
+  const update = await board.updateOverview({ ...coldWorker, goal: 'Cold goal', expectedRevision: 0 });
+  assert.equal(update.overview.revision, 1);
+  await assert.rejects(board.updateOverview({ ...coldRoot, goal: 'Stale cold goal', expectedRevision: 0 }), { code: 'team-board/revision-conflict' });
+  const posted = await board.postUserMessage({ ...coldRoot, message: '@lead Cold announcement', notify: false });
+  assert.deepEqual(posted.posts.map(({ seq, mentions, deliveries }) => [seq, mentions, deliveries]), [[1, [], []]]);
+  await assert.rejects(async () => board.interruptMember({ ...coldWorker, target: 'cold-worker' }), { code: 'team-board/member-not-running' });
+  assert.deepEqual([...resolved, ...steered, ...sent, ...interrupted], []);
+  assert.equal(registry.has(coldRoot.sessionId), false);
+  await close();
+  const reopened = await mount(t, storageDomain);
+  const snapshot = await reopened.board.snapshot(coldWorker);
+  assert.equal(snapshot.overview.goal, 'Cold goal');
+  assert.equal(snapshot.posts[0].text, '@lead Cold announcement');
+  assert.deepEqual(reopened.resolved, []);
+});
+
+test('a notifying cold post resumes exactly the Lead and records accepted delivery', async t => {
+  const { board, resolved, steered, sent } = await mount(t);
+  const snapshot = await board.postUserMessage({ ...coldWorker, message: '@lead Please see this update', notify: true });
+  assert.deepEqual(resolved, [coldRoot.sessionId]);
+  assert.deepEqual(snapshot.posts[0].deliveries, [{ target: 'lead', status: 'delivered' }]);
+  assert.equal(steered.length, 1);
+  assert.equal(steered[0].id, coldRoot.sessionId);
+  assert.match(steered[0].message.content[0].text, /^\[Discussion Board #1 \| @user -> @lead\]/);
+  assert.deepEqual(sent, []);
+});
+
+test('an empty watch upgrades on Agent creation and abort stops invalidations', { timeout: 2_000 }, async t => {
+  const { board, attach, events, observed, resolved } = await mount(t);
+  const request = { sessionId: 'not-mounted-yet' };
+  const cancel = new AbortController();
+  t.after(() => cancel.abort());
+  const watch = board.watch(request, cancel.signal);
+  assert.deepEqual(await watch.next(), { done: false, value: emptySnapshot });
+  const firstChange = watch.next();
+  const root = attach(request.sessionId, 'lead');
+  const upgraded = await firstChange;
+  assert.equal(upgraded.done, false);
+  assert.equal(upgraded.value.leadSessionId, request.sessionId);
+  assert.equal(upgraded.value.isTeam, true);
+  const waiting = watch.next();
+  cancel.abort();
+  assert.equal((await waiting).done, true);
+  const callsAfterAbort = observed.length;
+  events.emit('session/event', root.session, { type: 'turn/start', data: { turn: 1 }, time: 100 });
+  assert.equal((await watch.next()).done, true);
+  assert.equal(observed.length, callsAfterAbort);
+  assert.deepEqual(resolved, []);
 });
 
 test('non-Team sessions have no scoped tools, empty snapshots, and no write authority', { timeout: 2_000 }, async t => {
@@ -428,11 +538,15 @@ test('non-Team sessions have no scoped tools, empty snapshots, and no write auth
   assert.equal(readTool.when({ agent: root }), false);
   assert.throws(() => readTool.execute({}, { agent: standalone, signal: t.signal }), /caller/i);
   const request = { sessionId: standalone.id };
-  const empty = { ...emptyBoard(), teamId: null, leadSessionId: null, isTeam: false, writable: false, members: [], tasks: [], activity: {} };
-  assert.deepEqual(await board.snapshot(request), empty);
-  const watch = board.watch(request, t.signal);
-  assert.deepEqual(await watch.next(), { done: false, value: empty });
-  assert.equal((await watch.next()).done, true);
+  assert.deepEqual(await board.snapshot(request), emptySnapshot);
+  const cancel = new AbortController();
+  t.after(() => cancel.abort());
+  const watch = board.watch(request, cancel.signal);
+  assert.deepEqual(await watch.next(), { done: false, value: emptySnapshot });
+  const waiting = watch.next();
+  assert.equal(await Promise.race([waiting, delay(125, 'still subscribed')]), 'still subscribed');
+  cancel.abort();
+  assert.equal((await waiting).done, true);
   for (const write of [() => board.postUserMessage({ ...request, message: 'no' }),
     () => board.updateOverview({ ...request, title: 'no', expectedRevision: 0 }),
     () => board.interruptMember({ ...request, target: 'worker' })]) {

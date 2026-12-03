@@ -248,7 +248,6 @@ function createBoardAdapter(mount) {
           }
           first = false;
           emit(entry, snapshot);
-          if (!snapshot.isTeam) return;
         }
         if (live()) throw new Error("Team Board live stream ended. Refresh to reconnect.");
       } catch (error) {
@@ -270,7 +269,7 @@ function createBoardAdapter(mount) {
       const snapshot = decode(await (await service()).snapshot({ sessionId: id2 }));
       if (entry && !closed && entry.generation === generation) {
         if (entry.state.snapshot === previous || newer(snapshot, entry.state.snapshot)) emit(entry, snapshot);
-        if (snapshot.isTeam && !entry.watching) start(id2, entry);
+        if (!entry.watching) start(id2, entry);
       }
     } catch (error) {
       if (entry && !closed && entry.generation === generation && !entry.watching) fail(entry, error);
@@ -2020,7 +2019,7 @@ var boardEn = {
   "board.error": "Could not load the Team Board: {message}",
   "board.unavailable": "Team Board is unavailable. Try refreshing.",
   "board.nonTeam": "This session is not part of a Team.",
-  "board.nonTeamGuide": "If you start or join a Team in this session, refresh to open its board.",
+  "board.nonTeamGuide": "If this session starts or joins a Team, the board will appear here automatically.",
   "board.readOnly": "Read-only \xB7 You can view the Team Board but cannot make changes.",
   "board.unread": "{count} unread posts",
   "board.runningCount": "{count} running members",
@@ -2098,7 +2097,7 @@ var boardZh = {
   "board.error": "\u65E0\u6CD5\u52A0\u8F7D\u56E2\u961F\u770B\u677F\uFF1A{message}",
   "board.unavailable": "\u56E2\u961F\u770B\u677F\u6682\u4E0D\u53EF\u7528\uFF0C\u8BF7\u5C1D\u8BD5\u5237\u65B0\u3002",
   "board.nonTeam": "\u5F53\u524D\u4F1A\u8BDD\u4E0D\u5C5E\u4E8E\u4EFB\u4F55\u56E2\u961F\u3002",
-  "board.nonTeamGuide": "\u5728\u6B64\u4F1A\u8BDD\u521B\u5EFA\u6216\u52A0\u5165\u56E2\u961F\u540E\uFF0C\u53EF\u4EE5\u5237\u65B0\u4EE5\u6253\u5F00\u56E2\u961F\u770B\u677F\u3002",
+  "board.nonTeamGuide": "\u6B64\u4F1A\u8BDD\u521B\u5EFA\u6216\u52A0\u5165\u56E2\u961F\u540E\uFF0C\u770B\u677F\u4F1A\u81EA\u52A8\u663E\u793A\u3002",
   "board.readOnly": "\u53EA\u8BFB \xB7 \u4F60\u53EF\u4EE5\u67E5\u770B\u56E2\u961F\u770B\u677F\uFF0C\u4F46\u4E0D\u80FD\u4FEE\u6539\u3002",
   "board.unread": "{count} \u6761\u672A\u8BFB\u5E16\u5B50",
   "board.runningCount": "{count} \u4F4D\u6210\u5458\u6B63\u5728\u8FD0\u884C",

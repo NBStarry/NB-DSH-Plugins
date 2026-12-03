@@ -121,7 +121,6 @@ export function createBoardAdapter(mount: Mount | undefined) {
           }
           first = false
           emit(entry, snapshot)
-          if (!snapshot.isTeam) return
         }
         if (live()) throw new Error('Team Board live stream ended. Refresh to reconnect.')
       } catch (error) {
@@ -143,7 +142,7 @@ export function createBoardAdapter(mount: Mount | undefined) {
       const snapshot = decode(await (await service()).snapshot({ sessionId: id }))
       if (entry && !closed && entry.generation === generation) {
         if (entry.state.snapshot === previous || newer(snapshot, entry.state.snapshot)) emit(entry, snapshot)
-        if (snapshot.isTeam && !entry.watching) start(id, entry)
+        if (!entry.watching) start(id, entry)
       }
     } catch (error) {
       if (entry && !closed && entry.generation === generation && !entry.watching) fail(entry, error)
