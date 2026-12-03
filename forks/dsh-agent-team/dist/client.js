@@ -428,45 +428,154 @@ var import_react2 = require("react");
 
 // packages/experimental/client-ui-agent-team/src/client/TeamBoardPane.module.css
 var TeamBoardPane_default = {
-  root: "TeamBoardPane_root",
-  header: "TeamBoardPane_header",
-  cardHeader: "TeamBoardPane_cardHeader",
-  row: "TeamBoardPane_row",
-  filters: "TeamBoardPane_filters",
-  toolbar: "TeamBoardPane_toolbar",
-  composer: "TeamBoardPane_composer",
   title: "TeamBoardPane_title",
   shortcut: "TeamBoardPane_shortcut",
+  shortcutLabel: "TeamBoardPane_shortcutLabel",
+  shortcutBadge: "TeamBoardPane_shortcutBadge",
+  tabBadge: "TeamBoardPane_tabBadge",
+  root: "TeamBoardPane_root",
+  srOnly: "TeamBoardPane_srOnly",
   posts: "TeamBoardPane_posts",
-  primary: "TeamBoardPane_primary",
-  danger: "TeamBoardPane_danger",
-  error: "TeamBoardPane_error",
+  spin: "TeamBoardPane_spin",
+  "tb-spin": "TeamBoardPane_tb-spin",
+  "tb-pulse": "TeamBoardPane_tb-pulse",
+  dot: "TeamBoardPane_dot",
+  memberDot: "TeamBoardPane_memberDot",
+  topBar: "TeamBoardPane_topBar",
+  topBarTitle: "TeamBoardPane_topBarTitle",
+  segmented: "TeamBoardPane_segmented",
+  segment: "TeamBoardPane_segment",
+  segmentCount: "TeamBoardPane_segmentCount",
+  segmentUnread: "TeamBoardPane_segmentUnread",
+  iconButton: "TeamBoardPane_iconButton",
+  primaryButton: "TeamBoardPane_primaryButton",
+  outlineButton: "TeamBoardPane_outlineButton",
+  accentOutlineButton: "TeamBoardPane_accentOutlineButton",
+  subtleButton: "TeamBoardPane_subtleButton",
+  ghostButton: "TeamBoardPane_ghostButton",
+  dangerButton: "TeamBoardPane_dangerButton",
+  notice: "TeamBoardPane_notice",
   errorNotice: "TeamBoardPane_errorNotice",
+  noticeIcon: "TeamBoardPane_noticeIcon",
+  emptyWrap: "TeamBoardPane_emptyWrap",
+  empty: "TeamBoardPane_empty",
+  emptyIcon: "TeamBoardPane_emptyIcon",
+  emptyInline: "TeamBoardPane_emptyInline",
   overview: "TeamBoardPane_overview",
   discussion: "TeamBoardPane_discussion",
-  field: "TeamBoardPane_field",
   section: "TeamBoardPane_section",
-  progress: "TeamBoardPane_progress",
-  list: "TeamBoardPane_list",
-  grid: "TeamBoardPane_grid",
-  muted: "TeamBoardPane_muted",
-  card: "TeamBoardPane_card",
+  sectionHeader: "TeamBoardPane_sectionHeader",
+  sectionTitle: "TeamBoardPane_sectionTitle",
+  heroEyebrow: "TeamBoardPane_heroEyebrow",
+  lightboxHeader: "TeamBoardPane_lightboxHeader",
+  sectionIcon: "TeamBoardPane_sectionIcon",
+  accentIcon: "TeamBoardPane_accentIcon",
+  sectionCount: "TeamBoardPane_sectionCount",
+  filterCount: "TeamBoardPane_filterCount",
   hero: "TeamBoardPane_hero",
-  empty: "TeamBoardPane_empty",
+  heroHeader: "TeamBoardPane_heroHeader",
   published: "TeamBoardPane_published",
-  notice: "TeamBoardPane_notice",
-  badge: "TeamBoardPane_badge",
-  chip: "TeamBoardPane_chip",
-  text: "TeamBoardPane_text",
-  mention: "TeamBoardPane_mention",
-  imageStrip: "TeamBoardPane_imageStrip",
-  imageSurface: "TeamBoardPane_imageSurface",
-  imageStatus: "TeamBoardPane_imageStatus",
+  publishedConflict: "TeamBoardPane_publishedConflict",
+  publishedHeading: "TeamBoardPane_publishedHeading",
+  heroTitle: "TeamBoardPane_heroTitle",
+  heroGoal: "TeamBoardPane_heroGoal",
+  heroMeta: "TeamBoardPane_heroMeta",
+  editForm: "TeamBoardPane_editForm",
+  field: "TeamBoardPane_field",
+  fieldLabel: "TeamBoardPane_fieldLabel",
+  input: "TeamBoardPane_input",
+  textarea: "TeamBoardPane_textarea",
+  conflictBanner: "TeamBoardPane_conflictBanner",
+  errorBanner: "TeamBoardPane_errorBanner",
+  formActions: "TeamBoardPane_formActions",
+  visualCard: "TeamBoardPane_visualCard",
   imageMain: "TeamBoardPane_imageMain",
-  imageThumb: "TeamBoardPane_imageThumb",
+  imageSurface: "TeamBoardPane_imageSurface",
+  zoomBadge: "TeamBoardPane_zoomBadge",
+  visualFooter: "TeamBoardPane_visualFooter",
   imageDetails: "TeamBoardPane_imageDetails",
+  imageCaption: "TeamBoardPane_imageCaption",
+  imageMetaRow: "TeamBoardPane_imageMetaRow",
+  imageCounter: "TeamBoardPane_imageCounter",
+  imageStrip: "TeamBoardPane_imageStrip",
+  postImageStrip: "TeamBoardPane_postImageStrip",
+  imageThumb: "TeamBoardPane_imageThumb",
+  imageStatus: "TeamBoardPane_imageStatus",
   lightbox: "TeamBoardPane_lightbox",
-  lightboxInner: "TeamBoardPane_lightboxInner"
+  lightboxInner: "TeamBoardPane_lightboxInner",
+  lightboxClose: "TeamBoardPane_lightboxClose",
+  lightboxStage: "TeamBoardPane_lightboxStage",
+  lightboxFooter: "TeamBoardPane_lightboxFooter",
+  lightboxNav: "TeamBoardPane_lightboxNav",
+  progressCard: "TeamBoardPane_progressCard",
+  progressItem: "TeamBoardPane_progressItem",
+  progressHeader: "TeamBoardPane_progressHeader",
+  progressLabel: "TeamBoardPane_progressLabel",
+  progressPct: "TeamBoardPane_progressPct",
+  progressBar: "TeamBoardPane_progressBar",
+  groupGrid: "TeamBoardPane_groupGrid",
+  memberGrid: "TeamBoardPane_memberGrid",
+  list: "TeamBoardPane_list",
+  card: "TeamBoardPane_card",
+  taskCard: "TeamBoardPane_taskCard",
+  memberCard: "TeamBoardPane_memberCard",
+  cardHeader: "TeamBoardPane_cardHeader",
+  cardTitle: "TeamBoardPane_cardTitle",
+  taskSubject: "TeamBoardPane_taskSubject",
+  memberHandle: "TeamBoardPane_memberHandle",
+  cardBody: "TeamBoardPane_cardBody",
+  cardMeta: "TeamBoardPane_cardMeta",
+  metaChip: "TeamBoardPane_metaChip",
+  metaText: "TeamBoardPane_metaText",
+  monoTag: "TeamBoardPane_monoTag",
+  time: "TeamBoardPane_time",
+  badge: "TeamBoardPane_badge",
+  taskSubjectRow: "TeamBoardPane_taskSubjectRow",
+  blockedRow: "TeamBoardPane_blockedRow",
+  selectWrap: "TeamBoardPane_selectWrap",
+  selectLabel: "TeamBoardPane_selectLabel",
+  selectControl: "TeamBoardPane_selectControl",
+  selectChevron: "TeamBoardPane_selectChevron",
+  select: "TeamBoardPane_select",
+  memberIdentity: "TeamBoardPane_memberIdentity",
+  roleBadge: "TeamBoardPane_roleBadge",
+  memberModel: "TeamBoardPane_memberModel",
+  memberDesc: "TeamBoardPane_memberDesc",
+  pendingTool: "TeamBoardPane_pendingTool",
+  memberActivity: "TeamBoardPane_memberActivity",
+  memberActions: "TeamBoardPane_memberActions",
+  timeline: "TeamBoardPane_timeline",
+  timelineItem: "TeamBoardPane_timelineItem",
+  timelineDot: "TeamBoardPane_timelineDot",
+  timelineBody: "TeamBoardPane_timelineBody",
+  timelineMeta: "TeamBoardPane_timelineMeta",
+  timelineText: "TeamBoardPane_timelineText",
+  filters: "TeamBoardPane_filters",
+  postList: "TeamBoardPane_postList",
+  postCard: "TeamBoardPane_postCard",
+  postHeader: "TeamBoardPane_postHeader",
+  postAuthorRow: "TeamBoardPane_postAuthorRow",
+  avatar: "TeamBoardPane_avatar",
+  authorName: "TeamBoardPane_authorName",
+  postSeq: "TeamBoardPane_postSeq",
+  postBody: "TeamBoardPane_postBody",
+  mention: "TeamBoardPane_mention",
+  postFooter: "TeamBoardPane_postFooter",
+  deliveryList: "TeamBoardPane_deliveryList",
+  deliveryChip: "TeamBoardPane_deliveryChip",
+  deliveryQuiet: "TeamBoardPane_deliveryQuiet",
+  composerDock: "TeamBoardPane_composerDock",
+  composerBox: "TeamBoardPane_composerBox",
+  composerField: "TeamBoardPane_composerField",
+  composerInput: "TeamBoardPane_composerInput",
+  chipBar: "TeamBoardPane_chipBar",
+  chip: "TeamBoardPane_chip",
+  wakeHint: "TeamBoardPane_wakeHint",
+  composerFooter: "TeamBoardPane_composerFooter",
+  checkLabel: "TeamBoardPane_checkLabel",
+  checkbox: "TeamBoardPane_checkbox",
+  composerSubmitRow: "TeamBoardPane_composerSubmitRow",
+  shortcutHint: "TeamBoardPane_shortcutHint"
 };
 
 // packages/experimental/client-ui-agent-team/src/client/TeamBoardPane.tsx
@@ -489,24 +598,174 @@ function expectedRecipients(text2, members, announceOnly) {
   if (!mentions.size) mentions.add("lead");
   return reachable.filter((name) => mentions.has("all") || mentions.has(name));
 }
+function formatCompactTime(value) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  const sameYear = date.getFullYear() === (/* @__PURE__ */ new Date()).getFullYear();
+  return date.toLocaleString(void 0, sameYear ? { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false } : { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
+}
 function Time({ value }) {
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("time", { className: TeamBoardPane_default.muted, dateTime: value, title: value, children: new Date(value).toLocaleString() });
+  const full = new Date(value);
+  const title2 = Number.isNaN(full.getTime()) ? value : full.toLocaleString();
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("time", { className: TeamBoardPane_default.time, dateTime: value, title: title2, children: formatCompactTime(value) });
 }
 function authorLabel(name, t) {
   return name === "user" ? t("board.user") : `@${name}`;
 }
+function authorTone(name) {
+  if (name === "user") return "user";
+  if (name === "lead") return "lead";
+  let hash = 0;
+  for (let i = 0; i < name.length; i++) hash = hash * 31 + name.charCodeAt(i) >>> 0;
+  return ["a", "b", "c", "d"][hash % 4];
+}
+function authorInitial(name, t) {
+  const text2 = name === "user" ? t("board.user") : name;
+  return (text2.trim()[0] ?? "?").toUpperCase();
+}
 function entryBadge(snapshot, unreadCount, t) {
   if (!snapshot?.isTeam) return null;
-  if (unreadCount > 0) return { count: unreadCount, label: t("board.unread", { count: unreadCount }) };
+  if (unreadCount > 0) return { count: unreadCount, label: t("board.unread", { count: unreadCount }), tone: "info" };
   const count = snapshot.members.filter((member) => isRunning(snapshot, member)).length;
-  return count ? { count, label: t("board.runningCount", { count }) } : null;
+  return count ? { count, label: t("board.runningCount", { count }), tone: "success" } : null;
+}
+function Icon({ size = 14, className, children }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+    "svg",
+    {
+      className,
+      width: size,
+      height: size,
+      viewBox: "0 0 24 24",
+      fill: "none",
+      stroke: "currentColor",
+      strokeWidth: 1.75,
+      strokeLinecap: "round",
+      strokeLinejoin: "round",
+      "aria-hidden": "true",
+      children
+    }
+  );
+}
+function IconBoard({ size = 14 }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Icon, { size, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("rect", { x: "3", y: "3", width: "18", height: "18", rx: "3" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M9 3v18" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M14 8h3" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M14 12h3" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M14 16h2" })
+  ] });
+}
+function IconRefresh({ spinning = false }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Icon, { size: 14, className: spinning ? TeamBoardPane_default.spin : void 0, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M21 12a9 9 0 1 1-2.64-6.36" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M21 3v6h-6" })
+  ] });
+}
+function IconOverview() {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Icon, { size: 13, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("rect", { x: "3", y: "3", width: "7", height: "7", rx: "1.5" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("rect", { x: "14", y: "3", width: "7", height: "7", rx: "1.5" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("rect", { x: "3", y: "14", width: "7", height: "7", rx: "1.5" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("rect", { x: "14", y: "14", width: "7", height: "7", rx: "1.5" })
+  ] });
+}
+function IconDiscussion() {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Icon, { size: 13, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" }) });
+}
+function IconTarget() {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Icon, { size: 14, className: TeamBoardPane_default.accentIcon, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", { cx: "12", cy: "12", r: "9" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", { cx: "12", cy: "12", r: "5" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", { cx: "12", cy: "12", r: "1.5", fill: "currentColor", stroke: "none" })
+  ] });
+}
+function IconEdit() {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Icon, { size: 12, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M12 20h9" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z" })
+  ] });
+}
+function IconImage() {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Icon, { size: 14, className: TeamBoardPane_default.sectionIcon, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("rect", { x: "3", y: "3", width: "18", height: "18", rx: "2.5" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", { cx: "8.5", cy: "8.5", r: "1.5" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "m21 15-5-5L5 21" })
+  ] });
+}
+function IconExpand() {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Icon, { size: 13, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M15 3h6v6" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M9 21H3v-6" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "m21 3-7 7" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "m3 21 7-7" })
+  ] });
+}
+function IconClose() {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Icon, { size: 14, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M18 6 6 18" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "m6 6 12 12" })
+  ] });
+}
+function IconChevronLeft() {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Icon, { size: 14, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "m15 18-6-6 6-6" }) });
+}
+function IconChevronRight() {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Icon, { size: 14, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "m9 18 6-6-6-6" }) });
+}
+function IconChevronDown() {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Icon, { size: 12, className: TeamBoardPane_default.selectChevron, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "m6 9 6 6 6-6" }) });
+}
+function IconExternal() {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Icon, { size: 12, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M7 17 17 7" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M7 7h10v10" })
+  ] });
+}
+function IconAt() {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Icon, { size: 12, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", { cx: "12", cy: "12", r: "4" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8" })
+  ] });
+}
+function IconStop() {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Icon, { size: 12, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", { cx: "12", cy: "12", r: "9" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("rect", { x: "9", y: "9", width: "6", height: "6", rx: "1", fill: "currentColor", stroke: "none" })
+  ] });
+}
+function IconTool() {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Icon, { size: 11, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "m14.7 6.3 1 1-9.4 9.4a2 2 0 0 1-2.8-2.8l9.4-9.4 1 1" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M14.5 3.5a3.5 3.5 0 0 1 6 2.5 3.5 3.5 0 0 1-5 3.1" })
+  ] });
+}
+function IconSend() {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Icon, { size: 12, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M12 19V5" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "m5 12 7-7 7 7" })
+  ] });
+}
+function IconFilter() {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Icon, { size: 13, className: TeamBoardPane_default.sectionIcon, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M3 6h18" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M7 12h10" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M10 18h4" })
+  ] });
+}
+function IconAlert() {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Icon, { size: 13, className: TeamBoardPane_default.noticeIcon, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", { cx: "12", cy: "12", r: "9" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M12 8v4" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M12 16h.01" })
+  ] });
 }
 function TeamBoardTitle({ adapter, sessionId, t }) {
   const { snapshot, unreadCount } = useBoardState(adapter, sessionId);
   const badge = entryBadge(snapshot, unreadCount, t);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: TeamBoardPane_default.title, children: [
     t("board.title"),
-    badge && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.badge, title: badge.label, children: badge.count })
+    badge && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.tabBadge, "data-tone": badge.tone, title: badge.label, children: badge.count })
   ] });
 }
 function TeamBoardShortcut({ adapter, sessionId, t, onOpen }) {
@@ -522,39 +781,63 @@ function TeamBoardShortcut({ adapter, sessionId, t, onOpen }) {
       onClick: onOpen,
       "aria-label": badge ? `${title2} \xB7 ${badge.label}` : title2,
       children: [
-        title2,
-        badge && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.badge, "aria-hidden": "true", children: badge.count })
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(IconBoard, { size: 14 }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.shortcutLabel, children: title2 }),
+        badge && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.shortcutBadge, "data-tone": badge.tone, "aria-hidden": "true", children: badge.count })
       ]
     }
   );
 }
 function TeamBoardPane({ adapter, sessionId, visible = true, t, openTeammate }) {
   const { snapshot, status: status2, lastError, unreadCount } = useBoardState(adapter, sessionId);
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: TeamBoardPane_default.root, "aria-label": t("board.title"), hidden: !visible, children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: TeamBoardPane_default.header, children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: t("board.title") }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", disabled: status2 === "loading", onClick: () => {
+  const isTeam = Boolean(snapshot?.isTeam);
+  const refreshButton = /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+    "button",
+    {
+      type: "button",
+      className: TeamBoardPane_default.iconButton,
+      disabled: status2 === "loading",
+      "aria-label": t("board.refresh"),
+      title: t("board.refresh"),
+      onClick: () => {
         void adapter.refresh(sessionId);
-      }, children: t("board.refresh") })
+      },
+      children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(IconRefresh, { spinning: status2 === "loading" })
+    }
+  );
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: TeamBoardPane_default.root, "aria-label": t("board.title"), hidden: !visible, children: [
+    !isTeam && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: TeamBoardPane_default.topBar, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.topBarTitle, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(IconBoard, { size: 14 }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: t("board.title") })
+      ] }),
+      refreshButton
     ] }),
     status2 === "loading" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamBoardPane_default.notice, role: "status", children: t("board.loading") }),
-    status2 === "error" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamBoardPane_default.errorNotice, role: "alert", children: t("board.error", { message: lastError?.message ?? t("board.unavailable") }) }),
-    status2 === "unavailable" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamBoardPane_default.notice, role: "status", children: t("board.unavailable") }),
+    status2 === "error" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: TeamBoardPane_default.errorNotice, role: "alert", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(IconAlert, {}),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t("board.error", { message: lastError?.message ?? t("board.unavailable") }) })
+    ] }),
+    status2 === "unavailable" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: TeamBoardPane_default.notice, role: "status", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(IconAlert, {}),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t("board.unavailable") })
+    ] }),
     snapshot && (snapshot.isTeam ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
       TeamViews,
       {
-        ...{ adapter, sessionId, t, openTeammate, visible, snapshot, unreadCount },
+        ...{ adapter, sessionId, t, openTeammate, visible, snapshot, unreadCount, refreshButton },
         writable: status2 === "ready" && snapshot.writable
       },
       JSON.stringify([sessionId, snapshot.teamId])
-    ) : status2 === "ready" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.empty, children: [
+    ) : status2 === "ready" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: TeamBoardPane_default.emptyWrap, children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.empty, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.emptyIcon, "aria-hidden": "true", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(IconBoard, { size: 20 }) }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { children: t("board.nonTeam") }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: t("board.nonTeamGuide") })
-    ] }))
+    ] }) }))
   ] });
 }
 function TeamViews(props) {
-  const { t, snapshot, writable, visible, adapter, sessionId, unreadCount } = props;
+  const { t, snapshot, writable, visible, adapter, sessionId, unreadCount, refreshButton } = props;
   const [discussion, setDiscussion] = (0, import_react2.useState)(false);
   const [message, setMessage] = (0, import_react2.useState)("");
   const [mentionFocus, setMentionFocus] = (0, import_react2.useState)(0);
@@ -586,40 +869,57 @@ function TeamViews(props) {
     setDiscussion(true);
   }
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.toolbar, role: "group", "aria-label": t("board.title"), children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", "aria-pressed": !discussion, onClick: () => setDiscussion(false), children: [
-        t("board.overview"),
-        tasks.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: TeamBoardPane_default.badge, "aria-hidden": "true", title: t("board.tasksDone", { done, total: tasks.length }), children: [
-          done,
-          "/",
-          tasks.length
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: TeamBoardPane_default.topBar, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { className: TeamBoardPane_default.srOnly, children: t("board.title") }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.segmented, role: "group", "aria-label": t("board.title"), children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: TeamBoardPane_default.segment, "aria-pressed": !discussion, onClick: () => setDiscussion(false), children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(IconOverview, {}),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t("board.overview") }),
+          tasks.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: TeamBoardPane_default.segmentCount, "aria-hidden": "true", title: t("board.tasksDone", { done, total: tasks.length }), children: [
+            done,
+            "/",
+            tasks.length
+          ] })
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: TeamBoardPane_default.segment, "aria-pressed": discussion, onClick: () => setDiscussion(true), children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(IconDiscussion, {}),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t("board.discussion") }),
+          !discussion && unreadCount > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.segmentUnread, "aria-hidden": "true", title: t("board.unread", { count: unreadCount }), children: unreadCount })
         ] })
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", "aria-pressed": discussion, onClick: () => setDiscussion(true), children: [
-        t("board.discussion"),
-        !discussion && unreadCount > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.badge, "aria-hidden": "true", title: t("board.unread", { count: unreadCount }), children: unreadCount })
-      ] })
+      refreshButton
     ] }),
-    !snapshot.writable && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamBoardPane_default.notice, role: "status", children: t("board.readOnly") }),
+    !snapshot.writable && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: TeamBoardPane_default.notice, role: "status", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(IconAlert, {}),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t("board.readOnly") })
+    ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.overview, hidden: discussion, children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(OverviewEditor, { ...props }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(VisualProgress, { snapshot, t, cache, openGallery, active: Boolean(visible && !discussion) }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(TeamProgress, { ...{ snapshot, t } }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(NativeTasks, { ...{ snapshot, t } }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: TeamBoardPane_default.section, children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { children: t("roster") }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: TeamBoardPane_default.grid, children: snapshot.members.map((member) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(MemberCard, { ...props, ...{ member, mentionMember } }, member.id)) })
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.sectionHeader, children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { children: t("roster") }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.sectionCount, children: snapshot.members.length })
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: TeamBoardPane_default.memberGrid, children: snapshot.members.map((member) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(MemberCard, { ...props, ...{ member, mentionMember } }, member.id)) })
       ] }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: TeamBoardPane_default.section, children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { children: t("board.milestones") }),
-        snapshot.overview.milestones.length === 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamBoardPane_default.muted, children: t("board.noMilestones") }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ol", { className: TeamBoardPane_default.list, children: [...snapshot.overview.milestones].sort((a, b) => b.seq - a.seq).map((milestone2) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { className: TeamBoardPane_default.card, children: [
-          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.row, children: [
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { children: authorLabel(milestone2.author, t) }),
-            milestone2.groupId && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.badge, children: snapshot.overview.groups.find((group) => group.id === milestone2.groupId)?.title || milestone2.groupId }),
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Time, { value: milestone2.time })
-          ] }),
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamBoardPane_default.text, children: milestone2.text })
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.sectionHeader, children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { children: t("board.milestones") }),
+          snapshot.overview.milestones.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.sectionCount, children: snapshot.overview.milestones.length })
+        ] }),
+        snapshot.overview.milestones.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamBoardPane_default.emptyInline, children: t("board.noMilestones") }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ol", { className: TeamBoardPane_default.timeline, children: [...snapshot.overview.milestones].sort((a, b) => b.seq - a.seq).map((milestone2, idx) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { className: TeamBoardPane_default.timelineItem, children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.timelineDot, "data-latest": idx === 0 || void 0, "aria-hidden": "true" }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.timelineBody, children: [
+            /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.timelineMeta, children: [
+              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { className: TeamBoardPane_default.authorName, children: authorLabel(milestone2.author, t) }),
+              milestone2.groupId && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.badge, "data-tone": "neutral", children: snapshot.overview.groups.find((group) => group.id === milestone2.groupId)?.title || milestone2.groupId }),
+              /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Time, { value: milestone2.time })
+            ] }),
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamBoardPane_default.timelineText, children: milestone2.text })
+          ] })
         ] }, milestone2.seq)) })
       ] })
     ] }),
@@ -669,29 +969,36 @@ function OverviewEditor({ snapshot, adapter, sessionId, t, writable }) {
   }, [editing]);
   const headingId = (0, import_react2.useId)();
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: TeamBoardPane_default.hero, "aria-labelledby": headingId, children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.cardHeader, children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { id: headingId, children: t("board.goal") }),
-      !draft && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", ref: editButton, disabled: !writable, onClick: () => {
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.heroHeader, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.heroEyebrow, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(IconTarget, {}),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { id: headingId, children: t("board.goal") })
+      ] }),
+      !draft && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: TeamBoardPane_default.ghostButton, ref: editButton, disabled: !writable, onClick: () => {
         setError(null);
         setConflict(false);
         setDraft({ base: overview, title: overview.title, goal: overview.goal });
-      }, children: t("board.edit") })
+      }, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(IconEdit, {}),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t("board.edit") })
+      ] })
     ] }),
-    (!draft || conflict) && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.published, children: [
-      conflict && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h4", { children: t("board.published") }),
-      overview.title && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { children: overview.title }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamBoardPane_default.text, children: overview.goal || t("board.noGoal") }),
-      overview.updatedAt && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Time, { value: overview.updatedAt })
+    (!draft || conflict) && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: conflict ? TeamBoardPane_default.publishedConflict : TeamBoardPane_default.published, children: [
+      conflict && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h4", { className: TeamBoardPane_default.publishedHeading, children: t("board.published") }),
+      overview.title && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { className: TeamBoardPane_default.heroTitle, children: overview.title }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: overview.goal ? TeamBoardPane_default.heroGoal : TeamBoardPane_default.emptyInline, children: overview.goal || t("board.noGoal") }),
+      overview.updatedAt && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: TeamBoardPane_default.heroMeta, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Time, { value: overview.updatedAt }) })
     ] }),
-    draft && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", { className: TeamBoardPane_default.section, onSubmit: (event) => {
+    draft && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", { className: TeamBoardPane_default.editForm, onSubmit: (event) => {
       event.preventDefault();
       void save();
     }, children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: TeamBoardPane_default.field, children: [
-        t("board.teamTitle"),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.fieldLabel, children: t("board.teamTitle") }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
           "input",
           {
+            className: TeamBoardPane_default.input,
             ref: titleInput,
             value: draft.title,
             maxLength: 120,
@@ -701,10 +1008,11 @@ function OverviewEditor({ snapshot, adapter, sessionId, t, writable }) {
         )
       ] }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: TeamBoardPane_default.field, children: [
-        t("board.goal"),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.fieldLabel, children: t("board.goal") }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
           "textarea",
           {
+            className: TeamBoardPane_default.textarea,
             rows: 4,
             value: draft.goal,
             maxLength: 2e3,
@@ -713,12 +1021,18 @@ function OverviewEditor({ snapshot, adapter, sessionId, t, writable }) {
           }
         )
       ] }),
-      conflict && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamBoardPane_default.error, role: "alert", children: t("board.conflict") }),
-      error && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamBoardPane_default.error, role: "alert", children: t("board.saveError", { message: error }) }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.row, children: [
-        conflict && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", onClick: rebase, disabled: !writable || saving || overview.revision === draft.base.revision, children: t("board.useLatestRevision") }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "submit", className: TeamBoardPane_default.primary, disabled: !writable || saving || conflict || !titleChanged && !goalChanged, children: t(saving ? "board.saving" : "board.save") }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", disabled: saving, onClick: () => {
+      conflict && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: TeamBoardPane_default.conflictBanner, role: "alert", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(IconAlert, {}),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t("board.conflict") })
+      ] }),
+      error && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: TeamBoardPane_default.errorBanner, role: "alert", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(IconAlert, {}),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t("board.saveError", { message: error }) })
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.formActions, children: [
+        conflict && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: TeamBoardPane_default.accentOutlineButton, onClick: rebase, disabled: !writable || saving || overview.revision === draft.base.revision, children: t("board.useLatestRevision") }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "submit", className: TeamBoardPane_default.primaryButton, disabled: !writable || saving || conflict || !titleChanged && !goalChanged, children: t(saving ? "board.saving" : "board.save") }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: TeamBoardPane_default.ghostButton, disabled: saving, onClick: () => {
           setDraft(null);
           setConflict(false);
           requestAnimationFrame(() => editButton.current?.focus());
@@ -790,42 +1104,53 @@ function VisualProgress({ snapshot, active, cache, openGallery, t }) {
   const index = Math.max(0, images.findIndex((image2) => image2.id === selected));
   const image = images[index];
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: TeamBoardPane_default.section, "aria-labelledby": heading, children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { id: heading, children: t("board.visualProgress") }),
-    !image ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamBoardPane_default.muted, children: t("board.noVisualProgress") }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.card, children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.sectionHeader, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.sectionTitle, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(IconImage, {}),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { id: heading, children: t("board.visualProgress") })
+      ] }),
+      images.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.sectionCount, children: images.length })
+    ] }),
+    !image ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamBoardPane_default.emptyInline, children: t("board.noVisualProgress") }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.visualCard, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
         "button",
         {
           type: "button",
           className: TeamBoardPane_default.imageMain,
           "aria-label": t("board.openImage", { label: imageLabel(image) }),
           onClick: (event) => openGallery(images, index, event.currentTarget),
-          children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(BoardImage, { ...{ image, cache, t, active } }, image.id)
+          children: [
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)(BoardImage, { ...{ image, cache, t, active } }, image.id),
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.zoomBadge, "aria-hidden": "true", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(IconExpand, {}) })
+          ]
         }
       ),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ImageDetails, { ...{ image, index, t }, total: images.length }),
-      images.length > 1 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: TeamBoardPane_default.imageStrip, role: "group", "aria-label": t("board.chooseSnapshot"), children: images.map((item) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-        "button",
-        {
-          type: "button",
-          className: TeamBoardPane_default.imageThumb,
-          "aria-label": t("board.selectImage", { label: imageLabel(item) }),
-          "aria-pressed": item.id === image.id,
-          onClick: () => setSelected(item.id),
-          children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(BoardImage, { image: item, ...{ cache, t, active }, lazy: true })
-        },
-        item.id
-      )) })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.visualFooter, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ImageDetails, { ...{ image, index, t }, total: images.length }),
+        images.length > 1 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: TeamBoardPane_default.imageStrip, role: "group", "aria-label": t("board.chooseSnapshot"), children: images.map((item) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+          "button",
+          {
+            type: "button",
+            className: TeamBoardPane_default.imageThumb,
+            "aria-label": t("board.selectImage", { label: imageLabel(item) }),
+            "aria-pressed": item.id === image.id,
+            onClick: () => setSelected(item.id),
+            children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(BoardImage, { image: item, ...{ cache, t, active }, lazy: true })
+          },
+          item.id
+        )) })
+      ] })
     ] })
   ] });
 }
 function ImageDetails({ image, index, total, t }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.imageDetails, children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamBoardPane_default.text, children: imageLabel(image) }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.row, children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { children: authorLabel(image.author, t) }),
-      image.group && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.badge, children: image.group }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamBoardPane_default.imageCaption, children: imageLabel(image) }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.imageMetaRow, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { className: TeamBoardPane_default.authorName, children: authorLabel(image.author, t) }),
+      image.group && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.badge, "data-tone": "info", children: image.group }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Time, { value: image.time }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.muted, "aria-live": "polite", children: t("board.imagePosition", { index: index + 1, total }) })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.imageCounter, "aria-live": "polite", children: t("board.imagePosition", { index: index + 1, total }) })
     ] })
   ] });
 }
@@ -866,16 +1191,25 @@ function ImageLightbox({ images, initialIndex, trigger, cache, t, close }) {
         }
       },
       children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.lightboxInner, children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: TeamBoardPane_default.cardHeader, children: [
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { id: heading, children: t("board.imageViewer") }),
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", ref: closeButton, onClick: close, children: t("board.closeImage") })
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: TeamBoardPane_default.lightboxHeader, children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.sectionTitle, children: [
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)(IconImage, {}),
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { id: heading, children: t("board.imageViewer") })
+          ] }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: TeamBoardPane_default.lightboxClose, ref: closeButton, "aria-label": t("board.closeImage"), title: t("board.closeImage"), onClick: close, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(IconClose, {}) })
         ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(BoardImage, { ...{ image, cache, t }, active: true }, image.id),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("footer", { className: TeamBoardPane_default.cardHeader, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: TeamBoardPane_default.lightboxStage, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(BoardImage, { ...{ image, cache, t }, active: true }, image.id) }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("footer", { className: TeamBoardPane_default.lightboxFooter, children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ImageDetails, { ...{ image, index, t }, total: images.length }),
-          images.length > 1 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.row, children: [
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", disabled: index === 0, onClick: () => move(-1), children: t("board.previousImage") }),
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", disabled: index === images.length - 1, onClick: () => move(1), children: t("board.nextImage") })
+          images.length > 1 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.lightboxNav, children: [
+            /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: TeamBoardPane_default.outlineButton, disabled: index === 0, onClick: () => move(-1), children: [
+              /* @__PURE__ */ (0, import_jsx_runtime.jsx)(IconChevronLeft, {}),
+              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t("board.previousImage") })
+            ] }),
+            /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: TeamBoardPane_default.outlineButton, disabled: index === images.length - 1, onClick: () => move(1), children: [
+              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t("board.nextImage") }),
+              /* @__PURE__ */ (0, import_jsx_runtime.jsx)(IconChevronRight, {})
+            ] })
           ] })
         ] })
       ] })
@@ -883,10 +1217,38 @@ function ImageLightbox({ images, initialIndex, trigger, cache, t, close }) {
   );
 }
 function Progress({ label, done, total }) {
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.field, children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: label }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("progress", { "aria-label": label, max: Math.max(1, total), value: done })
+  const pct = total > 0 ? Math.round(done / total * 100) : 0;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.progressItem, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.progressHeader, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.progressLabel, children: label }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: TeamBoardPane_default.progressPct, "aria-hidden": "true", children: [
+        pct,
+        "%"
+      ] })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+      "progress",
+      {
+        className: TeamBoardPane_default.progressBar,
+        "data-complete": total > 0 && done >= total || void 0,
+        "aria-label": label,
+        max: Math.max(1, total),
+        value: done
+      }
+    )
   ] });
+}
+function groupStatusTone(status2) {
+  switch (status2) {
+    case "done":
+      return "success";
+    case "in_progress":
+      return "info";
+    case "blocked":
+      return "warn";
+    case "pending":
+      return "neutral";
+  }
 }
 function TeamProgress({ snapshot, t }) {
   const { overview: { groups } } = snapshot;
@@ -895,11 +1257,11 @@ function TeamProgress({ snapshot, t }) {
   const doneTasks = tasks.filter((task) => task.status === "completed").length;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: TeamBoardPane_default.section, children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { children: t("board.progress") }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.progress, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: TeamBoardPane_default.sectionHeader, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { children: t("board.progress") }) }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.progressCard, children: [
         groups.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Progress, { label: t("board.groupsDone", { done: doneGroups, total: groups.length }), done: doneGroups, total: groups.length }),
         tasks.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Progress, { label: t("board.tasksDone", { done: doneTasks, total: tasks.length }), done: doneTasks, total: tasks.length }),
-        groups.length === 0 && tasks.length === 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: TeamBoardPane_default.muted, children: [
+        groups.length === 0 && tasks.length === 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: TeamBoardPane_default.emptyInline, children: [
           t("board.groupsDone", { done: 0, total: 0 }),
           " \xB7 ",
           t("board.tasksDone", { done: 0, total: 0 })
@@ -907,60 +1269,91 @@ function TeamProgress({ snapshot, t }) {
       ] })
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: TeamBoardPane_default.section, children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { children: t("board.groups") }),
-      groups.length === 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamBoardPane_default.muted, children: t("board.noGroups") }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: TeamBoardPane_default.grid, children: groups.map((group) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("article", { className: TeamBoardPane_default.card, children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: TeamBoardPane_default.cardHeader, children: [
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h4", { children: group.title || group.id }),
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.badge, "data-tone": group.status === "blocked" ? "warn" : group.status === "done" ? "success" : void 0, children: t(`board.groupStatus.${group.status}`) })
-        ] }),
-        group.summary && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamBoardPane_default.text, children: group.summary }),
-        group.owners.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: TeamBoardPane_default.muted, children: [
-          t("owner"),
-          ": ",
-          handles(group.owners)
-        ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Time, { value: group.updatedAt })
-      ] }, group.id)) })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.sectionHeader, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { children: t("board.groups") }),
+        groups.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.sectionCount, children: groups.length })
+      ] }),
+      groups.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamBoardPane_default.emptyInline, children: t("board.noGroups") }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: TeamBoardPane_default.groupGrid, children: groups.map((group) => {
+        const tone = groupStatusTone(group.status);
+        return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("article", { className: TeamBoardPane_default.card, children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: TeamBoardPane_default.cardHeader, children: [
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h4", { className: TeamBoardPane_default.cardTitle, children: group.title || group.id }),
+            /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: TeamBoardPane_default.badge, "data-tone": tone, children: [
+              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.dot, "data-tone": tone, "data-pulse": group.status === "in_progress" || void 0, "aria-hidden": "true" }),
+              t(`board.groupStatus.${group.status}`)
+            ] })
+          ] }),
+          group.summary && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamBoardPane_default.cardBody, children: group.summary }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.cardMeta, children: [
+            group.owners.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: TeamBoardPane_default.metaChip, children: [
+              t("owner"),
+              ": ",
+              handles(group.owners)
+            ] }),
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Time, { value: group.updatedAt })
+          ] })
+        ] }, group.id);
+      }) })
     ] })
   ] });
 }
 function activeTasks(snapshot) {
   return snapshot.tasks.filter((task) => !task.archived && task.status !== "deleted");
 }
+function taskStatusTone(status2) {
+  switch (status2) {
+    case "completed":
+      return "success";
+    case "in_progress":
+      return "info";
+    default:
+      return "neutral";
+  }
+}
 function NativeTasks({ snapshot, t }) {
   const [status2, setStatus] = (0, import_react2.useState)("");
   const tasks = activeTasks(snapshot);
   const matching = tasks.filter((task) => !status2 || status2 === task.status);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: TeamBoardPane_default.section, children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: TeamBoardPane_default.cardHeader, children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { children: t("tasks") }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: TeamBoardPane_default.row, children: [
-        t("board.taskFilter"),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", { value: status2, onChange: (event) => setStatus(event.target.value), children: [
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: "", children: t("board.all") }),
-          taskStatuses.map((value) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value, children: t(`status.${value}`) }, value))
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: TeamBoardPane_default.sectionHeader, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.sectionTitle, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { children: t("tasks") }),
+        tasks.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: TeamBoardPane_default.sectionCount, children: [
+          matching.length,
+          "/",
+          tasks.length
+        ] })
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: TeamBoardPane_default.selectWrap, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.selectLabel, children: t("board.taskFilter") }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: TeamBoardPane_default.selectControl, children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", { className: TeamBoardPane_default.select, value: status2, onChange: (event) => setStatus(event.target.value), children: [
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: "", children: t("board.all") }),
+            taskStatuses.map((value) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value, children: t(`status.${value}`) }, value))
+          ] }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(IconChevronDown, {})
         ] })
       ] })
     ] }),
-    matching.length === 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamBoardPane_default.muted, children: t(tasks.length ? "board.noMatchingTasks" : "empty") }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: TeamBoardPane_default.list, children: matching.map((task) => task.status !== "deleted" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { className: TeamBoardPane_default.card, children: [
+    matching.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamBoardPane_default.emptyInline, children: t(tasks.length ? "board.noMatchingTasks" : "empty") }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: TeamBoardPane_default.list, children: matching.map((task) => task.status !== "deleted" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { className: TeamBoardPane_default.taskCard, children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.cardHeader, children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { children: task.subject }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.badge, "data-tone": task.status === "completed" ? "success" : void 0, children: t(`status.${task.status}`) })
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.taskSubjectRow, children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.dot, "data-tone": taskStatusTone(task.status), "data-pulse": task.status === "in_progress" || void 0, "aria-hidden": "true" }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { className: TeamBoardPane_default.taskSubject, children: task.subject })
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.badge, "data-tone": taskStatusTone(task.status), children: t(`status.${task.status}`) })
       ] }),
-      task.description && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamBoardPane_default.text, children: task.description }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.row, children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: TeamBoardPane_default.muted, children: [
-          task.id,
-          " \xB7 ",
+      task.description && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamBoardPane_default.cardBody, children: task.description }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.cardMeta, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.monoTag, children: task.id }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: TeamBoardPane_default.metaText, children: [
           t("owner"),
           ": ",
           task.ownerName ? `@${task.ownerName}` : t("unowned")
         ] }),
         task.status === "pending" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.badge, "data-tone": task.ready ? "success" : "warn", children: t(task.ready ? "ready" : "blocked") })
       ] }),
-      task.blockedBy.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: TeamBoardPane_default.muted, children: [
+      task.blockedBy.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: TeamBoardPane_default.blockedRow, children: [
         t("blockedBy"),
         ": ",
         task.blockedBy.join(", ")
@@ -977,6 +1370,7 @@ function MemberCard({ member, snapshot, adapter, sessionId, t, openTeammate, wri
   const running = isRunning(snapshot, member);
   const approval = activity?.waitingApproval === true;
   const status2 = approval ? "board.approval" : running ? "memberStatus.running" : `memberStatus.${member.status}`;
+  const statusTone = approval ? "warn" : running ? "success" : member.status === "failed" ? "danger" : member.status === "provisioning" ? "info" : "neutral";
   const leadId = snapshot.leadSessionId;
   const canOpen = Boolean(leadId && reachable);
   async function open() {
@@ -1002,47 +1396,64 @@ function MemberCard({ member, snapshot, adapter, sessionId, t, openTeammate, wri
       setInterrupting(false);
     }
   }
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("article", { className: TeamBoardPane_default.card, "aria-label": `@${member.name}`, children: [
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("article", { className: TeamBoardPane_default.memberCard, "data-state": statusTone, "aria-label": `@${member.name}`, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: TeamBoardPane_default.cardHeader, children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h4", { children: [
-        "@",
-        member.name
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.memberIdentity, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.memberDot, "data-tone": statusTone, "data-pulse": running && !approval || void 0, "aria-hidden": "true" }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h4", { className: TeamBoardPane_default.memberHandle, children: [
+          "@",
+          member.name
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.roleBadge, "data-role": member.role, children: t(`board.role.${member.role}`) })
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.badge, "data-tone": approval ? "warn" : running ? "success" : void 0, children: t(status2) })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.badge, "data-tone": statusTone, children: t(status2) })
     ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: TeamBoardPane_default.muted, children: [
-      t(`board.role.${member.role}`),
-      " \xB7 ",
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: TeamBoardPane_default.memberModel, children: [
       t("model"),
       ": ",
-      member.model ?? t("board.notSpecified")
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: member.model ?? t("board.notSpecified") })
     ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: TeamBoardPane_default.text, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: TeamBoardPane_default.memberDesc, children: [
       t("board.responsibility"),
       ": ",
       member.description || t("board.notSpecified")
     ] }),
-    activity?.pendingTool && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: TeamBoardPane_default.muted, children: [
-      t("board.pendingTool"),
-      ": ",
+    activity?.pendingTool && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.pendingTool, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(IconTool, {}),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+        t("board.pendingTool"),
+        ":"
+      ] }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { children: activity.pendingTool })
     ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: TeamBoardPane_default.muted, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: TeamBoardPane_default.memberActivity, children: [
       activity?.lastActivityText ? `${t("board.lastActivity")}: ${activity.lastActivityText}` : t("board.noActivity"),
       activity?.updatedAt && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
         " \xB7 ",
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Time, { value: activity.updatedAt })
       ] })
     ] }),
-    error && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamBoardPane_default.error, role: "alert", children: t(error.key, { message: error.message }) }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.row, children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", disabled: !canOpen, onClick: () => {
+    error && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: TeamBoardPane_default.errorBanner, role: "alert", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(IconAlert, {}),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t(error.key, { message: error.message }) })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.memberActions, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: TeamBoardPane_default.subtleButton, disabled: !canOpen, onClick: () => {
         void open();
-      }, children: t("open") }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", disabled: !writable || !reachable, onClick: () => mentionMember(member.name), children: t("board.mention") }),
-      member.role === "teammate" && (running || interrupting) && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: TeamBoardPane_default.danger, disabled: !writable || !running || interrupting, onClick: () => {
+      }, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(IconExternal, {}),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t("open") })
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: TeamBoardPane_default.ghostButton, disabled: !writable || !reachable, onClick: () => mentionMember(member.name), children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(IconAt, {}),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t("board.mention") })
+      ] }),
+      member.role === "teammate" && (running || interrupting) && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: TeamBoardPane_default.dangerButton, disabled: !writable || !running || interrupting, onClick: () => {
         void interrupt();
-      }, children: t(interrupting ? "board.interrupting" : "board.interrupt") })
+      }, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(IconStop, {}),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t(interrupting ? "board.interrupting" : "board.interrupt") })
+      ] })
     ] })
   ] });
 }
@@ -1059,33 +1470,54 @@ var PostText = (0, import_react2.memo)(function PostText2({ text: text2 }) {
     } else if (!fence[1].trim()) {
       const start = opening.index ?? 0;
       const end = fence.index ?? text2.length;
-      const preceding = text2.slice(cursor, start);
+      const rawPreceding = text2.slice(cursor, start);
+      const preceding = (cursor > 0 ? rawPreceding.replace(/^\r?\n+/, "") : rawPreceding).replace(/\r?\n+$/, "");
       if (preceding) blocks.push(/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: highlightMentions(preceding) }, cursor));
-      blocks.push(/* @__PURE__ */ (0, import_jsx_runtime.jsx)("pre", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { children: text2.slice(start + opening[0].length, end) }) }, "code-" + start));
+      const code = text2.slice(start + opening[0].length, end).replace(/^\r?\n/, "").replace(/\r?\n$/, "");
+      blocks.push(/* @__PURE__ */ (0, import_jsx_runtime.jsx)("pre", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { children: code }) }, "code-" + start));
       cursor = end + fence[0].length;
       opening = void 0;
     }
   }
-  if (cursor < text2.length) blocks.push(/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: highlightMentions(text2.slice(cursor)) }, cursor));
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: TeamBoardPane_default.text, children: blocks });
+  if (cursor < text2.length) {
+    const rawTail = text2.slice(cursor);
+    const tail = cursor > 0 ? rawTail.replace(/^\r?\n+/, "") : rawTail;
+    if (tail) blocks.push(/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: highlightMentions(tail) }, cursor));
+  }
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: TeamBoardPane_default.postBody, children: blocks });
 });
+function postKindTone(kind) {
+  switch (kind) {
+    case "brief":
+      return "info";
+    case "update":
+      return "success";
+    case "decision":
+      return "done";
+    case "user":
+      return "user";
+    case "discussion":
+      return "neutral";
+  }
+}
 function PostCard({ post, t, cache, openGallery, active }) {
   const images = post.images?.map((image) => ({ ...image, author: post.author, time: post.time })) ?? [];
   const targets = /* @__PURE__ */ new Set([...post.mentions, ...post.deliveries.map((delivery) => delivery.target)]);
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("article", { className: TeamBoardPane_default.card, children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: TeamBoardPane_default.cardHeader, children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.row, children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: TeamBoardPane_default.muted, children: [
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("article", { className: TeamBoardPane_default.postCard, "data-kind": post.kind, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: TeamBoardPane_default.postHeader, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.postAuthorRow, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.avatar, "data-tone": authorTone(post.author), "aria-hidden": "true", children: authorInitial(post.author, t) }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { className: TeamBoardPane_default.authorName, children: authorLabel(post.author, t) }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: TeamBoardPane_default.postSeq, children: [
           "#",
           post.seq
         ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { children: authorLabel(post.author, t) }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.badge, children: t(`board.kind.${post.kind}`) })
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.badge, "data-tone": postKindTone(post.kind), children: t(`board.kind.${post.kind}`) })
       ] }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Time, { value: post.time })
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PostText, { text: post.text }),
-    images.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: TeamBoardPane_default.imageStrip, role: "group", "aria-label": t("board.postImages"), children: images.map((image, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+    images.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: TeamBoardPane_default.postImageStrip, role: "group", "aria-label": t("board.postImages"), children: images.map((image, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
       "button",
       {
         type: "button",
@@ -1096,15 +1528,17 @@ function PostCard({ post, t, cache, openGallery, active }) {
       },
       image.id
     )) }),
-    targets.size ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: TeamBoardPane_default.row, "aria-label": t("board.recipients"), children: [...targets].map((target2) => {
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("footer", { className: TeamBoardPane_default.postFooter, children: targets.size ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: TeamBoardPane_default.deliveryList, "aria-label": t("board.recipients"), children: [...targets].map((target2) => {
       const delivery = post.deliveries.find((row) => row.target === target2);
-      return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: TeamBoardPane_default.badge, "data-tone": delivery?.status === "failed" ? "warn" : void 0, title: delivery?.error, children: [
+      const deliveryStatus = delivery?.status ?? "unconfirmed";
+      const tone = deliveryStatus === "failed" ? "warn" : deliveryStatus === "delivered" ? "delivered" : "neutral";
+      return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: TeamBoardPane_default.deliveryChip, "data-tone": tone, title: delivery?.error, children: [
         "@",
         target2,
         " \xB7 ",
-        t(`board.delivery.${delivery?.status ?? "unconfirmed"}`)
+        t(`board.delivery.${deliveryStatus}`)
       ] }, target2);
-    }) }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamBoardPane_default.muted, children: t("board.delivery.none") })
+    }) }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamBoardPane_default.deliveryQuiet, children: t("board.delivery.none") }) })
   ] });
 }
 function Discussion({ shown, active, snapshot, t, sessionId, adapter, writable, message, setMessage, mentionFocus, cache, openGallery }) {
@@ -1167,23 +1601,31 @@ function Discussion({ shown, active, snapshot, t, sessionId, adapter, writable, 
   }
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.discussion, hidden: !shown, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.filters, children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: TeamBoardPane_default.row, children: [
-        t("board.postType"),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", { value: kind, onChange: (event) => setKind(event.target.value), children: [
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: "", children: t("board.all") }),
-          postKinds.map((value) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value, children: t(`board.kind.${value}`) }, value))
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(IconFilter, {}),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: TeamBoardPane_default.selectWrap, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.selectLabel, children: t("board.postType") }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: TeamBoardPane_default.selectControl, children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", { className: TeamBoardPane_default.select, value: kind, onChange: (event) => setKind(event.target.value), children: [
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: "", children: t("board.all") }),
+            postKinds.map((value) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value, children: t(`board.kind.${value}`) }, value))
+          ] }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(IconChevronDown, {})
         ] })
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: TeamBoardPane_default.row, children: [
-        t("board.author"),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", { value: author, onChange: (event) => setAuthor(event.target.value), children: [
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: "", children: t("board.all") }),
-          author && !authors.includes(author) && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: author, children: authorLabel(author, t) }),
-          authors.map((name) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: name, children: authorLabel(name, t) }, name))
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: TeamBoardPane_default.selectWrap, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.selectLabel, children: t("board.author") }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: TeamBoardPane_default.selectControl, children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", { className: TeamBoardPane_default.select, value: author, onChange: (event) => setAuthor(event.target.value), children: [
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: "", children: t("board.all") }),
+            author && !authors.includes(author) && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: author, children: authorLabel(author, t) }),
+            authors.map((name) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: name, children: authorLabel(name, t) }, name))
+          ] }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(IconChevronDown, {})
         ] })
-      ] })
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.filterCount, children: matching.length })
     ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
       "div",
       {
         className: TeamBoardPane_default.posts,
@@ -1196,25 +1638,24 @@ function Discussion({ shown, active, snapshot, t, sessionId, adapter, writable, 
           const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
           nearBottom.current = scrollHeight - clientHeight - scrollTop <= bottomDistance;
         },
-        children: [
-          matching.length === 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamBoardPane_default.muted, children: t(posts.length ? "board.noMatchingPosts" : "board.noPosts") }),
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ol", { className: TeamBoardPane_default.list, children: matching.map((post) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PostCard, { ...{ post, t, cache, openGallery, active } }) }, post.id)) })
-        ]
+        children: matching.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamBoardPane_default.emptyInline, children: t(posts.length ? "board.noMatchingPosts" : "board.noPosts") }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ol", { className: TeamBoardPane_default.postList, children: matching.map((post) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PostCard, { ...{ post, t, cache, openGallery, active } }) }, post.id)) })
       }
     ),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", { className: TeamBoardPane_default.composer, onSubmit: (event) => {
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("form", { className: TeamBoardPane_default.composerDock, onSubmit: (event) => {
       event.preventDefault();
       void send();
-    }, children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: TeamBoardPane_default.field, children: [
-        t("board.message"),
+    }, children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.composerBox, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: TeamBoardPane_default.composerField, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.srOnly, children: t("board.message") }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
           "textarea",
           {
+            className: TeamBoardPane_default.composerInput,
             ref: textarea,
             rows: 2,
             maxLength: messageLimit,
             value: message,
+            placeholder: t("board.message"),
             disabled: !writable || sending,
             "aria-describedby": `${wakeId} ${hintId}`,
             onChange: (event) => setMessage(event.target.value),
@@ -1227,23 +1668,29 @@ function Discussion({ shown, active, snapshot, t, sessionId, adapter, writable, 
           }
         )
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: TeamBoardPane_default.row, role: "group", "aria-label": t("board.mentions"), children: chips.map((name) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: TeamBoardPane_default.chip, disabled: !writable || sending, onClick: () => insertMention(name), children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: TeamBoardPane_default.chipBar, role: "group", "aria-label": t("board.mentions"), children: chips.map((name) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: TeamBoardPane_default.chip, disabled: !writable || sending, onClick: () => insertMention(name), children: [
         "@",
         name
       ] }, name)) }),
-      error && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { role: "alert", className: TeamBoardPane_default.error, children: t("board.sendError", { message: error }) }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { id: wakeId, className: TeamBoardPane_default.muted, children: recipients.length ? t("board.expectedWake", { members: handles(recipients) }) : t("board.noWake") }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.cardHeader, children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: TeamBoardPane_default.row, children: [
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { type: "checkbox", checked: announceOnly, disabled: !writable || sending, onChange: (event) => setAnnounceOnly(event.target.checked) }),
-          t("board.announceOnly")
+      error && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { role: "alert", className: TeamBoardPane_default.errorBanner, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(IconAlert, {}),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t("board.sendError", { message: error }) })
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { id: wakeId, className: TeamBoardPane_default.wakeHint, children: recipients.length ? t("board.expectedWake", { members: handles(recipients) }) : t("board.noWake") }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.composerFooter, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: TeamBoardPane_default.checkLabel, children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { className: TeamBoardPane_default.checkbox, type: "checkbox", checked: announceOnly, disabled: !writable || sending, onChange: (event) => setAnnounceOnly(event.target.checked) }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t("board.announceOnly") })
         ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.row, children: [
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { id: hintId, className: TeamBoardPane_default.muted, children: t("board.shortcutHint") }),
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { className: TeamBoardPane_default.primary, type: "submit", disabled: !canSend, "aria-keyshortcuts": "Meta+Enter Control+Enter", children: t(sending ? "board.sending" : "board.send") })
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.composerSubmitRow, children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { id: hintId, className: TeamBoardPane_default.shortcutHint, children: t("board.shortcutHint") }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { className: TeamBoardPane_default.primaryButton, type: "submit", disabled: !canSend, "aria-keyshortcuts": "Meta+Enter Control+Enter", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)(IconSend, {}),
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t(sending ? "board.sending" : "board.send") })
+          ] })
         ] })
       ] })
-    ] })
+    ] }) })
   ] });
 }
 
@@ -2808,7 +3255,7 @@ function apply(ctx) {
 }
 
     const plugin = module.exports;
-    const forkStylesheet = "/* packages/experimental/client-ui-agent-team/src/client/TeamBoardPane.module.css */\n.TeamBoardPane_root {\n  display: flex;\n  flex-direction: column;\n  width: 100%;\n  height: 100%;\n  min-width: 0;\n  min-height: 0;\n  overflow: hidden;\n  background: var(--dsw-alias-bg-base);\n  color: var(--dsw-alias-label-primary);\n  font-size: 0.875rem;\n  line-height: 1.5;\n  overflow-wrap: anywhere;\n}\n.TeamBoardPane_root [hidden],\n.TeamBoardPane_root[hidden] {\n  display: none;\n}\n.TeamBoardPane_root :is(h2, h3, h4, p, pre) {\n  margin: 0;\n}\n.TeamBoardPane_root h2 {\n  font-size: 1.125rem;\n}\n.TeamBoardPane_root h3 {\n  font-size: 1rem;\n}\n.TeamBoardPane_root h4 {\n  font-size: inherit;\n}\n.TeamBoardPane_header,\n.TeamBoardPane_cardHeader,\n.TeamBoardPane_row,\n.TeamBoardPane_filters,\n.TeamBoardPane_toolbar {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 8px;\n  min-width: 0;\n}\n.TeamBoardPane_header,\n.TeamBoardPane_cardHeader {\n  justify-content: space-between;\n}\n.TeamBoardPane_header,\n.TeamBoardPane_toolbar,\n.TeamBoardPane_filters,\n.TeamBoardPane_composer {\n  padding: 8px 16px;\n}\n.TeamBoardPane_header,\n.TeamBoardPane_toolbar,\n.TeamBoardPane_filters {\n  flex: none;\n  border-bottom: 1px solid var(--dsw-alias-border-l1);\n}\n.TeamBoardPane_title,\n.TeamBoardPane_shortcut {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n}\n.TeamBoardPane_root button,\n.TeamBoardPane_root input:not([type=checkbox]),\n.TeamBoardPane_root select,\n.TeamBoardPane_root textarea,\n.TeamBoardPane_shortcut {\n  box-sizing: border-box;\n  max-width: 100%;\n  min-height: 28px;\n  padding: 4px 8px;\n  border: 1px solid var(--dsw-alias-border-l2);\n  border-radius: 6px;\n  background: var(--dsw-alias-bg-layer-1);\n  color: inherit;\n  font: inherit;\n}\n.TeamBoardPane_root button,\n.TeamBoardPane_shortcut {\n  cursor: pointer;\n}\n.TeamBoardPane_shortcut {\n  min-width: 0;\n  color: var(--dsw-alias-label-secondary);\n}\n.TeamBoardPane_root :is(button, input, select, textarea):disabled {\n  cursor: not-allowed;\n  opacity: 0.55;\n}\n.TeamBoardPane_root :is(button, input, select, textarea, .TeamBoardPane_posts):focus-visible,\n.TeamBoardPane_shortcut:focus-visible {\n  outline: 2px solid var(--dsw-alias-brand-primary);\n  outline-offset: 1px;\n}\n.TeamBoardPane_root .TeamBoardPane_posts:focus-visible {\n  outline-offset: -2px;\n}\n@media (hover: hover) {\n  .TeamBoardPane_root button:not(:disabled):hover,\n  .TeamBoardPane_shortcut:hover {\n    background: var(--dsw-alias-bg-layer-2);\n    color: var(--dsw-alias-label-primary);\n  }\n}\n.TeamBoardPane_root .TeamBoardPane_primary,\n.TeamBoardPane_root button[aria-pressed=true] {\n  border-color: var(--dsw-alias-brand-primary);\n  background: var(--dsw-alias-bg-layer-2);\n  font-weight: 600;\n}\n.TeamBoardPane_root .TeamBoardPane_danger,\n.TeamBoardPane_error,\n.TeamBoardPane_errorNotice {\n  color: var(--dsw-alias-state-error-primary);\n}\n.TeamBoardPane_overview,\n.TeamBoardPane_discussion {\n  flex: 1 1 0;\n  min-width: 0;\n  min-height: 0;\n}\n.TeamBoardPane_overview {\n  display: flex;\n  flex-direction: column;\n  gap: 24px;\n  padding: 16px;\n  overflow: auto;\n}\n.TeamBoardPane_discussion {\n  display: grid;\n  grid-template-rows: auto minmax(0, 1fr) auto;\n}\n.TeamBoardPane_posts {\n  padding: 12px 16px;\n  overflow: auto;\n}\n.TeamBoardPane_composer {\n  display: grid;\n  gap: 8px;\n  border-top: 1px solid var(--dsw-alias-border-l1);\n  background: var(--dsw-alias-bg-layer-1);\n  max-height: max(10rem, 55%);\n  overflow: auto;\n}\n.TeamBoardPane_composer textarea {\n  max-height: 9rem;\n}\n.TeamBoardPane_filters {\n  column-gap: 16px;\n}\n.TeamBoardPane_field,\n.TeamBoardPane_section,\n.TeamBoardPane_progress,\n.TeamBoardPane_list {\n  display: grid;\n  gap: 8px;\n  min-width: 0;\n}\n.TeamBoardPane_progress {\n  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));\n  gap: 12px;\n}\n.TeamBoardPane_field :is(input, textarea),\n.TeamBoardPane_progress progress {\n  width: 100%;\n  min-width: 0;\n}\n.TeamBoardPane_root textarea {\n  resize: vertical;\n}\n.TeamBoardPane_root :is(progress, input[type=checkbox]) {\n  accent-color: var(--dsw-alias-brand-primary);\n}\n.TeamBoardPane_grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));\n  gap: 8px;\n}\n.TeamBoardPane_list {\n  margin: 0;\n  padding: 0;\n  list-style: none;\n}\n.TeamBoardPane_posts > .TeamBoardPane_muted {\n  margin-block-end: 8px;\n}\n.TeamBoardPane_card,\n.TeamBoardPane_hero,\n.TeamBoardPane_empty {\n  display: grid;\n  gap: 8px;\n  min-width: 0;\n  align-content: start;\n  padding: 12px;\n  border: 1px solid var(--dsw-alias-border-l1);\n  border-radius: 8px;\n  background: var(--dsw-alias-bg-layer-1);\n}\n.TeamBoardPane_hero {\n  padding: 16px;\n}\n.TeamBoardPane_published strong {\n  font-size: 1rem;\n}\n.TeamBoardPane_empty {\n  margin: 16px;\n}\n.TeamBoardPane_root :is(.TeamBoardPane_notice, .TeamBoardPane_errorNotice) {\n  padding: 8px 16px;\n  border-bottom: 1px solid var(--dsw-alias-border-l1);\n  background: var(--dsw-alias-bg-layer-1);\n}\n.TeamBoardPane_muted,\n.TeamBoardPane_notice,\n.TeamBoardPane_empty p {\n  color: var(--dsw-alias-label-secondary);\n}\n.TeamBoardPane_badge,\n.TeamBoardPane_root .TeamBoardPane_chip {\n  display: inline-block;\n  max-width: 100%;\n  padding: 2px 8px;\n  border-radius: 999px;\n  background: var(--dsw-alias-bg-layer-2);\n  color: var(--dsw-alias-label-primary);\n  font-size: 0.8125rem;\n  font-variant-numeric: tabular-nums;\n}\nbutton .TeamBoardPane_badge {\n  margin-inline-start: 4px;\n}\n.TeamBoardPane_badge[data-tone=warn] {\n  border: 1px solid var(--dsw-alias-state-warn-primary);\n}\n.TeamBoardPane_badge[data-tone=success] {\n  border: 1px solid var(--dsw-alias-state-success-primary);\n}\n.TeamBoardPane_text,\n.TeamBoardPane_text pre {\n  white-space: pre-wrap;\n}\n.TeamBoardPane_text pre {\n  padding: 8px;\n  border-radius: 6px;\n  background: var(--dsw-alias-bg-layer-2);\n}\n.TeamBoardPane_mention {\n  border-radius: 3px;\n  background: var(--dsw-alias-bg-layer-2);\n  color: var(--dsw-alias-label-primary);\n  font-weight: 600;\n  text-decoration: underline var(--dsw-alias-brand-primary);\n}\n.TeamBoardPane_imageStrip {\n  display: flex;\n  gap: 8px;\n  overflow-x: auto;\n  padding: 4px;\n}\n.TeamBoardPane_imageSurface {\n  display: grid;\n  place-items: center;\n  min-width: 0;\n  min-height: 0;\n  width: 100%;\n  height: 100%;\n  overflow: hidden;\n}\n.TeamBoardPane_imageSurface img {\n  display: block;\n  width: 100%;\n  height: 100%;\n  min-height: 0;\n  object-fit: contain;\n}\n.TeamBoardPane_imageStatus {\n  padding: 4px;\n  color: var(--dsw-alias-label-secondary);\n  text-align: center;\n  font-size: 0.8125rem;\n}\n.TeamBoardPane_root .TeamBoardPane_imageMain,\n.TeamBoardPane_root .TeamBoardPane_imageThumb {\n  padding: 0;\n  overflow: hidden;\n  background: var(--dsw-alias-bg-layer-2);\n}\n.TeamBoardPane_root .TeamBoardPane_imageMain {\n  width: 100%;\n  height: min(45vh, 22rem);\n  min-height: 6rem;\n  cursor: zoom-in;\n}\n.TeamBoardPane_root .TeamBoardPane_imageThumb {\n  flex: 0 0 6rem;\n  height: 4.5rem;\n}\n.TeamBoardPane_imageDetails {\n  display: grid;\n  gap: 4px;\n  min-width: 0;\n}\n.TeamBoardPane_lightbox {\n  box-sizing: border-box;\n  width: min(100vw, 100%);\n  height: min(100dvh, 100%);\n  max-width: none;\n  max-height: none;\n  padding: min(4vw, 24px);\n  border: 0;\n  background: color-mix(in srgb, var(--dsw-alias-bg-base) 82%, transparent);\n  color: var(--dsw-alias-label-primary);\n}\n.TeamBoardPane_lightbox::backdrop {\n  background: var(--dsw-alias-bg-overlay);\n}\n.TeamBoardPane_lightboxInner {\n  box-sizing: border-box;\n  display: grid;\n  grid-template-rows: auto minmax(0, 1fr) auto;\n  gap: 12px;\n  height: 100%;\n  width: min(100%, 80rem);\n  margin-inline: auto;\n  padding: 12px;\n  overflow: auto;\n  border: 1px solid var(--dsw-alias-border-l1);\n  border-radius: 8px;\n  background: var(--dsw-alias-bg-base);\n}\n@media (any-pointer: coarse) {\n  .TeamBoardPane_root button,\n  .TeamBoardPane_root select,\n  .TeamBoardPane_shortcut {\n    min-height: 44px;\n  }\n}\n\n/* packages/experimental/client-ui-agent-team/src/client/TeamAction.module.css */\n.TeamAction_root {\n  position: relative;\n}\n.TeamAction_trigger {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  min-height: 28px;\n  padding: 3px 7px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 12px;\n  cursor: pointer;\n}\n.TeamAction_trigger:focus-visible {\n  color: var(--dsw-alias-label-primary);\n}\n@media (hover: hover) {\n  .TeamAction_trigger:hover {\n    color: var(--dsw-alias-label-primary);\n  }\n}\n@container (max-width: 480px) {\n  .TeamAction_triggerLabel {\n    display: none;\n  }\n}\n.TeamAction_count {\n  color: var(--dsw-alias-label-caption);\n  font-size: 12px;\n  font-weight: 400;\n  font-variant-numeric: tabular-nums;\n  line-height: 16px;\n}\n.TeamAction_panel {\n  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);\n  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);\n  display: flex;\n  flex-direction: column;\n  position: fixed;\n  z-index: 100;\n  box-sizing: border-box;\n  width: min(500px, 100vw - 32px);\n  max-height: min(680px, calc(100vh - 32px));\n  padding: 8px 2px 0;\n  overflow: hidden;\n  border: 0;\n  border-radius: 12px;\n  --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);\n  box-shadow: var(--dsw-elevation-prominent);\n}\n.TeamAction_panel::before {\n  content: \"\";\n  position: absolute;\n  z-index: -1;\n  inset: 0;\n  border-radius: 12px;\n  background: var(--dsw-specific-menu);\n  backdrop-filter: var(--dsw-menu-backdrop-filter);\n}\n.TeamAction_panelCompact {\n  width: min(320px, 100vw - 32px);\n}\n.TeamAction_panelCompact .TeamAction_roster {\n  grid-template-columns: minmax(0, 1fr);\n}\n.TeamAction_body {\n  --dsh-scrollbar-track-margin: 8px;\n  flex: 1 1 auto;\n  min-height: 0;\n  padding: 0 9px 16px 14px;\n  overflow-y: auto;\n  scrollbar-gutter: stable;\n}\n.TeamAction_taskTitle {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n}\n.TeamAction_taskTitle strong {\n  font-size: 13px;\n  font-weight: 500;\n}\n.TeamAction_panel h3 {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  margin: 16px 0 8px 4px;\n  color: var(--dsw-alias-label-primary);\n  font-size: 13px;\n  font-weight: 500;\n}\n.TeamAction_body section:first-of-type h3 {\n  margin-top: 8px;\n}\n.TeamAction_roster {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  gap: 8px;\n}\n.TeamAction_member {\n  display: flex;\n  align-items: flex-start;\n  gap: 8px;\n  min-width: 0;\n  padding: 10px 12px;\n  border: 0;\n  --dsw-elevation-stroke-color: var(--dsw-alias-border-l2);\n  box-shadow: var(--dsw-elevation-stroke);\n  border-radius: 8px;\n  background: var(--dsw-alias-bg-layer-2);\n  color: var(--dsw-alias-label-primary);\n  text-align: left;\n  cursor: pointer;\n}\n.TeamAction_member:disabled {\n  cursor: default;\n}\n.TeamAction_memberCurrent {\n  --dsw-elevation-stroke-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 40%, transparent);\n  box-shadow: var(--dsw-elevation-stroke), inset 0 0 0 1px color-mix(in srgb, var(--dsw-alias-state-business-primary) 40%, transparent);\n}\n.TeamAction_member:not(:disabled):focus-visible {\n  --dsw-elevation-stroke-color: var(--dsw-alias-border-l3);\n  box-shadow: var(--dsw-elevation-panel);\n}\n@media (hover: hover) {\n  .TeamAction_member:not(:disabled):hover {\n    --dsw-elevation-stroke-color: var(--dsw-alias-border-l3);\n    box-shadow: var(--dsw-elevation-panel);\n  }\n}\n.TeamAction_memberDot {\n  display: inline-flex;\n  align-items: center;\n  flex: none;\n  height: 1lh;\n}\n.TeamAction_inactiveIcon {\n  color: var(--dsw-alias-label-tertiary);\n}\n.TeamAction_memberText {\n  display: flex;\n  flex-direction: column;\n  min-width: 0;\n}\n.TeamAction_memberName {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  min-width: 0;\n}\n.TeamAction_memberNameText,\n.TeamAction_memberText small {\n  overflow: hidden;\n  white-space: nowrap;\n  text-overflow: ellipsis;\n}\n.TeamAction_memberModel {\n  display: none;\n}\n.TeamAction_member:focus-visible .TeamAction_memberModel {\n  display: inline;\n}\n@media (hover: hover) {\n  .TeamAction_member:hover .TeamAction_memberModel {\n    display: inline;\n  }\n}\n.TeamAction_currentTag {\n  display: inline-block;\n  flex: 0 999 auto;\n  min-width: 0;\n  padding: 0 4px;\n  overflow: hidden;\n  font-size: 10px;\n  line-height: 15px;\n  text-overflow: ellipsis;\n}\n.TeamAction_memberText small,\n.TeamAction_meta {\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 11px;\n}\n.TeamAction_diagnostic,\n.TeamAction_error,\n.TeamAction_warning {\n  color: var(--dsw-alias-state-error-primary);\n}\n.TeamAction_tasks {\n  display: flex;\n  flex-direction: column;\n  gap: 7px;\n}\n.TeamAction_emptyNotice {\n  margin: 16px 0 0 4px;\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 12px;\n}\n.TeamAction_task {\n  padding: 11px 13px;\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: 9px;\n  background: var(--dsw-alias-bg-layer-2);\n}\n.TeamAction_taskState {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  margin-left: auto;\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 11px;\n}\n.TeamAction_task p {\n  margin: 5px 0;\n  color: var(--dsw-alias-label-secondary);\n  font-size: 12px;\n  line-height: 18px;\n  white-space: pre-wrap;\n}\n.TeamAction_clampedDescription {\n  display: -webkit-box;\n  overflow: hidden;\n  -webkit-box-orient: vertical;\n  -webkit-line-clamp: 2;\n}\n.TeamAction_expandToggle {\n  display: inline-flex;\n  align-items: center;\n  gap: 2px;\n  float: right;\n  margin-left: 10px;\n  padding: 0;\n  border: 0;\n  background: transparent;\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 11px;\n  line-height: 20px;\n  cursor: pointer;\n}\n.TeamAction_expandToggle:focus-visible {\n  color: var(--dsw-alias-label-primary);\n}\n@media (hover: hover) {\n  .TeamAction_expandToggle:hover {\n    color: var(--dsw-alias-label-primary);\n  }\n}\n.TeamAction_expandToggle svg {\n  transition: transform 120ms ease;\n}\n.TeamAction_expandToggleOpen {\n  transform: rotate(180deg);\n}\n.TeamAction_meta {\n  line-height: 20px;\n}\n.TeamAction_meta > span {\n  margin-right: 10px;\n}\n.TeamAction_notice,\n.TeamAction_error {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  padding: 9px;\n  font-size: 12px;\n}\n@media (hover: none) {\n  .TeamAction_memberModel {\n    display: inline;\n  }\n}\n";
+    const forkStylesheet = "/* packages/experimental/client-ui-agent-team/src/client/TeamBoardPane.module.css */\n.TeamBoardPane_title {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  min-width: 0;\n  font-size: 12px;\n  font-weight: 500;\n  line-height: 18px;\n}\n.TeamBoardPane_shortcut {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  min-width: 0;\n  min-height: 28px;\n  padding: 3px 7px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--dsw-alias-label-tertiary);\n  font-family: var(--dsw-font-family);\n  font-size: 12px;\n  font-weight: 400;\n  line-height: 18px;\n  cursor: pointer;\n  transition: color 120ms ease, background-color 120ms ease;\n}\n.TeamBoardPane_shortcut svg {\n  flex: none;\n}\n.TeamBoardPane_shortcut:focus-visible {\n  color: var(--dsw-alias-label-primary);\n  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));\n  outline-offset: 1px;\n}\n@media (hover: hover) {\n  .TeamBoardPane_shortcut:hover {\n    color: var(--dsw-alias-label-primary);\n    background: var(--dsw-alias-interactive-bg-hover);\n  }\n}\n@container (max-width: 480px) {\n  .TeamBoardPane_shortcutLabel {\n    display: none;\n  }\n}\n.TeamBoardPane_shortcutBadge,\n.TeamBoardPane_tabBadge {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  flex: none;\n  min-width: 16px;\n  height: 16px;\n  padding: 0 5px;\n  border-radius: 999px;\n  corner-shape: round;\n  font-size: 10px;\n  font-weight: 600;\n  line-height: 1;\n  font-variant-numeric: tabular-nums;\n  background: var(--dsw-alias-bg-module-platform);\n  color: var(--dsw-alias-label-secondary);\n}\n.TeamBoardPane_shortcutBadge[data-tone=info],\n.TeamBoardPane_tabBadge[data-tone=info] {\n  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 14%, transparent);\n  color: var(--dsw-alias-state-business-primary);\n}\n.TeamBoardPane_shortcutBadge[data-tone=success],\n.TeamBoardPane_tabBadge[data-tone=success] {\n  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 14%, transparent);\n  color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 72%, #000);\n}\nbody[data-ds-dark-theme] .TeamBoardPane_shortcutBadge[data-tone=success],\nbody[data-ds-dark-theme] .TeamBoardPane_tabBadge[data-tone=success] {\n  color: var(--dsw-alias-state-success-secondary);\n}\n.TeamBoardPane_root {\n  --tb-canvas: var(--dsw-specific-sidebar-fill, #f9fafb);\n  --tb-surface: var(--dsw-alias-bg-layer-1);\n  --tb-surface-elevated: var(--dsw-alias-bg-layer-1);\n  --tb-surface-subtle: var(--dsw-alias-bg-module-platform);\n  --tb-stage-bg: var(--dsw-static-neutral-bluish-75, #f1f3f5);\n  --tb-stage-grid: rgba(15, 17, 21, 0.045);\n  --tb-card-shadow: 0 0 0 0.5px var(--dsw-alias-border-l2), 0 1px 2px rgba(15, 17, 21, 0.035);\n  --tb-card-hover-shadow: 0 0 0 0.5px var(--dsw-alias-border-l3), 0 2px 6px rgba(15, 17, 21, 0.06);\n  --tb-segment-active-bg: var(--dsw-alias-bg-layer-1);\n  --tb-segment-active-shadow: 0 0 0 0.5px var(--dsw-alias-border-l2), 0 1px 3px rgba(15, 17, 21, 0.08);\n  --tb-accent: var(--dsw-alias-state-business-primary);\n  --tb-accent-soft: color-mix(in srgb, var(--dsw-alias-state-business-primary) 11%, transparent);\n  --tb-accent-border: color-mix(in srgb, var(--dsw-alias-state-business-primary) 32%, transparent);\n  --tb-success-ink: color-mix(in srgb, var(--dsw-alias-state-success-primary) 72%, #000);\n  --tb-success-soft: color-mix(in srgb, var(--dsw-alias-state-success-primary) 11%, transparent);\n  --tb-warn-ink: var(--dsw-alias-state-warn-label);\n  --tb-warn-soft: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 13%, transparent);\n  --tb-danger-soft: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent);\n  --tb-done-soft: color-mix(in srgb, var(--dsw-alias-state-done-primary) 11%, transparent);\n  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l1);\n  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l1);\n  display: flex;\n  flex-direction: column;\n  width: 100%;\n  height: 100%;\n  min-width: 0;\n  min-height: 0;\n  overflow: hidden;\n  background: var(--dsw-alias-bg-base);\n  color: var(--dsw-alias-label-primary);\n  color-scheme: light;\n  font-family: var(--dsw-font-family);\n  font-size: 12px;\n  line-height: 1.5;\n  overflow-wrap: break-word;\n  -webkit-font-smoothing: antialiased;\n}\nbody[data-ds-dark-theme] .TeamBoardPane_root {\n  color-scheme: dark;\n  --tb-canvas: var(--dsw-alias-bg-base);\n  --tb-surface: var(--dsw-alias-bg-layer-1);\n  --tb-surface-elevated: var(--dsw-alias-bg-layer-2);\n  --tb-surface-subtle: var(--dsw-alias-bg-layer-2);\n  --tb-stage-bg: var(--dsw-static-neutral-bluish-900, #1b1b1c);\n  --tb-stage-grid: rgba(255, 255, 255, 0.035);\n  --tb-card-shadow: 0 0 0 0.5px var(--dsw-alias-border-l2);\n  --tb-card-hover-shadow: 0 0 0 0.5px var(--dsw-alias-border-l3), 0 3px 10px rgba(0, 0, 0, 0.22);\n  --tb-segment-active-bg: var(--dsw-alias-bg-layer-2);\n  --tb-segment-active-shadow: 0 0 0 0.5px var(--dsw-alias-border-l3), 0 1px 3px rgba(0, 0, 0, 0.28);\n  --tb-success-ink: var(--dsw-alias-state-success-secondary);\n  --tb-warn-ink: var(--dsw-alias-state-warn-secondary);\n}\n.TeamBoardPane_root [hidden],\n.TeamBoardPane_root[hidden] {\n  display: none !important;\n}\n.TeamBoardPane_root :is(h2, h3, h4, p, pre, ol, ul) {\n  margin: 0;\n}\n.TeamBoardPane_srOnly {\n  position: absolute;\n  width: 1px;\n  height: 1px;\n  padding: 0;\n  margin: -1px;\n  overflow: hidden;\n  clip: rect(0, 0, 0, 0);\n  white-space: nowrap;\n  border: 0;\n}\n.TeamBoardPane_root :is(button, input, select, textarea, .TeamBoardPane_posts):focus-visible {\n  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));\n  outline-offset: 1px;\n}\n.TeamBoardPane_root .TeamBoardPane_posts:focus-visible {\n  outline-offset: -2px;\n}\n.TeamBoardPane_spin {\n  animation: TeamBoardPane_tb-spin 0.9s linear infinite;\n}\n@keyframes TeamBoardPane_tb-spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n@keyframes TeamBoardPane_tb-pulse {\n  0%, 100% {\n    box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 42%, transparent);\n  }\n  50% {\n    box-shadow: 0 0 0 4px color-mix(in srgb, currentColor 0%, transparent);\n  }\n}\n@media (prefers-reduced-motion: reduce) {\n  .TeamBoardPane_spin,\n  .TeamBoardPane_dot[data-pulse],\n  .TeamBoardPane_memberDot[data-pulse] {\n    animation: none !important;\n  }\n}\n.TeamBoardPane_topBar {\n  flex: none;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  min-height: 42px;\n  padding: 6px 12px;\n  background: var(--dsw-alias-bg-base);\n  border-bottom: 0.5px solid var(--dsw-alias-border-l2);\n}\n.TeamBoardPane_topBarTitle {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  min-width: 0;\n  color: var(--dsw-alias-label-primary);\n}\n.TeamBoardPane_topBarTitle h2 {\n  font-size: 13px;\n  font-weight: 600;\n  line-height: 20px;\n}\n.TeamBoardPane_topBarTitle svg {\n  color: var(--dsw-alias-label-tertiary);\n}\n.TeamBoardPane_segmented {\n  display: inline-flex;\n  align-items: center;\n  gap: 2px;\n  min-width: 0;\n  padding: 3px;\n  border-radius: 9px;\n  background: var(--dsw-alias-interactive-bg-hover);\n}\n.TeamBoardPane_segment {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 5px;\n  height: 26px;\n  padding: 0 10px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--dsw-alias-label-secondary);\n  font: inherit;\n  font-size: 12px;\n  font-weight: 500;\n  line-height: 18px;\n  white-space: nowrap;\n  cursor: pointer;\n  transition:\n    color 120ms ease,\n    background-color 140ms ease,\n    box-shadow 140ms ease;\n}\n.TeamBoardPane_segment svg {\n  flex: none;\n  opacity: 0.78;\n}\n.TeamBoardPane_segment[aria-pressed=true] {\n  background: var(--tb-segment-active-bg);\n  color: var(--dsw-alias-label-primary);\n  box-shadow: var(--tb-segment-active-shadow);\n}\n.TeamBoardPane_segment[aria-pressed=true] svg {\n  opacity: 1;\n}\n@media (hover: hover) {\n  .TeamBoardPane_segment:hover:not([aria-pressed=true]) {\n    color: var(--dsw-alias-label-primary);\n  }\n}\n.TeamBoardPane_segmentCount,\n.TeamBoardPane_segmentUnread {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  min-width: 16px;\n  height: 16px;\n  padding: 0 5px;\n  border-radius: 999px;\n  corner-shape: round;\n  font-size: 10px;\n  font-weight: 600;\n  line-height: 1;\n  font-variant-numeric: tabular-nums;\n}\n.TeamBoardPane_segmentCount {\n  background: var(--dsw-alias-interactive-bg-hover);\n  color: var(--dsw-alias-label-tertiary);\n}\n.TeamBoardPane_segment[aria-pressed=true] .TeamBoardPane_segmentCount {\n  color: var(--dsw-alias-label-secondary);\n}\n.TeamBoardPane_segmentUnread {\n  background: var(--tb-accent);\n  color: #ffffff;\n}\nbody[data-ds-dark-theme] .TeamBoardPane_segmentUnread {\n  color: #0f1115;\n}\n.TeamBoardPane_iconButton {\n  display: inline-flex;\n  flex: none;\n  align-items: center;\n  justify-content: center;\n  width: 28px;\n  height: 28px;\n  padding: 0;\n  border: 0;\n  border-radius: 7px;\n  background: transparent;\n  color: var(--dsw-alias-label-tertiary);\n  cursor: pointer;\n  transition: color 120ms ease, background-color 120ms ease;\n}\n@media (hover: hover) {\n  .TeamBoardPane_iconButton:hover:not(:disabled) {\n    color: var(--dsw-alias-label-primary);\n    background: var(--dsw-alias-interactive-bg-hover);\n  }\n}\n.TeamBoardPane_primaryButton,\n.TeamBoardPane_outlineButton,\n.TeamBoardPane_accentOutlineButton,\n.TeamBoardPane_subtleButton,\n.TeamBoardPane_ghostButton,\n.TeamBoardPane_dangerButton {\n  box-sizing: border-box;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 5px;\n  min-height: 26px;\n  padding: 3px 10px;\n  border: 0;\n  border-radius: 7px;\n  font: inherit;\n  font-size: 11.5px;\n  font-weight: 500;\n  line-height: 16px;\n  white-space: nowrap;\n  cursor: pointer;\n  transition:\n    background-color 120ms ease,\n    color 120ms ease,\n    box-shadow 120ms ease,\n    opacity 120ms ease;\n}\n.TeamBoardPane_primaryButton {\n  min-height: 28px;\n  padding: 4px 12px;\n  border-radius: 8px;\n  background: var(--dsw-alias-button-primary-fill);\n  color: var(--dsw-alias-label-primary-foreground);\n  font-size: 12px;\n}\n@media (hover: hover) {\n  .TeamBoardPane_primaryButton:hover:not(:disabled) {\n    background: var(--dsw-alias-button-primary-hover);\n  }\n}\n.TeamBoardPane_outlineButton {\n  background: var(--tb-surface);\n  color: var(--dsw-alias-label-primary);\n  box-shadow: inset 0 0 0 0.5px var(--dsw-alias-border-l3);\n}\n@media (hover: hover) {\n  .TeamBoardPane_outlineButton:hover:not(:disabled) {\n    background: var(--dsw-alias-interactive-bg-hover);\n  }\n}\n.TeamBoardPane_accentOutlineButton {\n  min-height: 28px;\n  padding: 4px 11px;\n  border-radius: 8px;\n  background: var(--tb-accent-soft);\n  color: var(--tb-accent);\n  box-shadow: inset 0 0 0 0.5px var(--tb-accent-border);\n  font-size: 12px;\n}\n@media (hover: hover) {\n  .TeamBoardPane_accentOutlineButton:hover:not(:disabled) {\n    background: color-mix(in srgb, var(--tb-accent) 18%, transparent);\n  }\n}\n.TeamBoardPane_subtleButton {\n  background: var(--tb-surface-subtle);\n  color: var(--dsw-alias-label-primary);\n}\n@media (hover: hover) {\n  .TeamBoardPane_subtleButton:hover:not(:disabled) {\n    background: var(--dsw-alias-interactive-bg-active);\n  }\n}\n.TeamBoardPane_ghostButton {\n  background: transparent;\n  color: var(--dsw-alias-label-secondary);\n}\n@media (hover: hover) {\n  .TeamBoardPane_ghostButton:hover:not(:disabled) {\n    background: var(--dsw-alias-interactive-bg-hover);\n    color: var(--dsw-alias-label-primary);\n  }\n}\n.TeamBoardPane_dangerButton {\n  margin-inline-start: auto;\n  background: transparent;\n  color: var(--dsw-alias-state-error-primary);\n}\n@media (hover: hover) {\n  .TeamBoardPane_dangerButton:hover:not(:disabled) {\n    background: var(--dsw-alias-interactive-bg-hover-danger);\n  }\n}\n.TeamBoardPane_root :is(button, input, select, textarea):disabled {\n  cursor: not-allowed;\n  opacity: 0.45;\n}\n.TeamBoardPane_notice,\n.TeamBoardPane_errorNotice {\n  flex: none;\n  display: flex;\n  align-items: center;\n  gap: 7px;\n  padding: 7px 14px;\n  border-bottom: 0.5px solid var(--dsw-alias-border-l2);\n  background: var(--dsw-alias-bg-module-platform);\n  color: var(--dsw-alias-label-secondary);\n  font-size: 11.5px;\n  line-height: 17px;\n}\n.TeamBoardPane_errorNotice {\n  background: var(--tb-danger-soft);\n  color: var(--dsw-alias-state-error-primary);\n}\n.TeamBoardPane_noticeIcon {\n  flex: none;\n}\n.TeamBoardPane_emptyWrap {\n  flex: 1 1 0;\n  display: grid;\n  place-items: center;\n  padding: 24px 16px;\n  background: var(--tb-canvas);\n}\n.TeamBoardPane_empty {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 8px;\n  max-width: 300px;\n  padding: 28px 22px;\n  border-radius: 12px;\n  background: var(--tb-surface);\n  box-shadow: var(--tb-card-shadow);\n  text-align: center;\n}\n.TeamBoardPane_emptyIcon {\n  display: grid;\n  place-items: center;\n  width: 40px;\n  height: 40px;\n  margin-bottom: 2px;\n  border-radius: 10px;\n  background: var(--tb-surface-subtle);\n  color: var(--dsw-alias-label-tertiary);\n}\n.TeamBoardPane_empty strong {\n  font-size: 13px;\n  font-weight: 600;\n  color: var(--dsw-alias-label-primary);\n}\n.TeamBoardPane_empty p {\n  font-size: 12px;\n  line-height: 1.55;\n  color: var(--dsw-alias-label-secondary);\n}\n.TeamBoardPane_emptyInline {\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 12px;\n  line-height: 1.5;\n}\n.TeamBoardPane_overview,\n.TeamBoardPane_discussion {\n  flex: 1 1 0;\n  min-width: 0;\n  min-height: 0;\n}\n.TeamBoardPane_overview {\n  container-type: inline-size;\n  display: flex;\n  flex-direction: column;\n  gap: 18px;\n  padding: 14px;\n  overflow-x: hidden;\n  overflow-y: auto;\n  background: var(--tb-canvas);\n}\n.TeamBoardPane_discussion {\n  display: grid;\n  grid-template-rows: auto minmax(0, 1fr) auto;\n  background: var(--tb-canvas);\n}\n.TeamBoardPane_section {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  min-width: 0;\n}\n.TeamBoardPane_sectionHeader {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  min-width: 0;\n  padding: 0 2px;\n}\n.TeamBoardPane_sectionTitle {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  min-width: 0;\n}\n.TeamBoardPane_sectionHeader h3,\n.TeamBoardPane_heroEyebrow h3,\n.TeamBoardPane_lightboxHeader h3 {\n  font-size: 12.5px;\n  font-weight: 600;\n  line-height: 18px;\n  color: var(--dsw-alias-label-primary);\n  letter-spacing: -0.005em;\n}\n.TeamBoardPane_sectionIcon {\n  flex: none;\n  color: var(--dsw-alias-label-tertiary);\n}\n.TeamBoardPane_accentIcon {\n  flex: none;\n  color: var(--tb-accent);\n}\n.TeamBoardPane_sectionCount,\n.TeamBoardPane_filterCount {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  min-width: 18px;\n  height: 18px;\n  padding: 0 5px;\n  border-radius: 999px;\n  corner-shape: round;\n  background: var(--dsw-alias-interactive-bg-hover);\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 10.5px;\n  font-weight: 500;\n  font-variant-numeric: tabular-nums;\n}\n.TeamBoardPane_filterCount {\n  margin-inline-start: auto;\n}\n.TeamBoardPane_hero {\n  position: relative;\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n  min-width: 0;\n  padding: 14px 15px;\n  border-radius: 12px;\n  background:\n    linear-gradient(\n      180deg,\n      color-mix(in srgb, var(--tb-accent) 4%, var(--tb-surface)) 0%,\n      var(--tb-surface) 52%);\n  box-shadow: var(--tb-card-shadow);\n}\n.TeamBoardPane_heroHeader {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  min-width: 0;\n}\n.TeamBoardPane_heroEyebrow {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  min-width: 0;\n}\n.TeamBoardPane_published {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  min-width: 0;\n}\n.TeamBoardPane_publishedConflict {\n  display: flex;\n  flex-direction: column;\n  gap: 5px;\n  padding: 10px 12px;\n  border-radius: 8px;\n  border-inline-start: 2.5px solid var(--dsw-alias-state-warn-primary);\n  background: var(--tb-warn-soft);\n}\n.TeamBoardPane_publishedHeading {\n  font-size: 11px;\n  font-weight: 600;\n  color: var(--tb-warn-ink);\n  letter-spacing: 0.01em;\n}\n.TeamBoardPane_heroTitle {\n  font-size: 14.5px;\n  font-weight: 600;\n  line-height: 1.38;\n  color: var(--dsw-alias-label-primary);\n  letter-spacing: -0.01em;\n}\n.TeamBoardPane_heroGoal {\n  font-size: 12px;\n  line-height: 1.62;\n  color: var(--dsw-alias-label-secondary);\n  white-space: pre-wrap;\n}\n.TeamBoardPane_heroMeta {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  padding-top: 2px;\n}\n.TeamBoardPane_editForm {\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n  min-width: 0;\n}\n.TeamBoardPane_field {\n  display: flex;\n  flex-direction: column;\n  gap: 5px;\n  min-width: 0;\n}\n.TeamBoardPane_fieldLabel {\n  font-size: 11px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-secondary);\n}\n.TeamBoardPane_input,\n.TeamBoardPane_textarea {\n  box-sizing: border-box;\n  width: 100%;\n  min-width: 0;\n  padding: 7px 10px;\n  border: 0.5px solid var(--dsw-alias-border-l3);\n  border-radius: 8px;\n  background: var(--dsw-specific-input-major);\n  color: var(--dsw-alias-label-primary);\n  font: inherit;\n  font-size: 12px;\n  line-height: 1.5;\n  transition: border-color 120ms ease, box-shadow 120ms ease;\n}\n.TeamBoardPane_textarea {\n  resize: vertical;\n  min-height: 76px;\n}\n.TeamBoardPane_input:focus,\n.TeamBoardPane_textarea:focus {\n  outline: none;\n  border-color: var(--tb-accent);\n  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--tb-accent) 18%, transparent);\n}\n.TeamBoardPane_conflictBanner,\n.TeamBoardPane_errorBanner {\n  display: flex;\n  align-items: flex-start;\n  gap: 6px;\n  padding: 8px 10px;\n  border-radius: 8px;\n  font-size: 11.5px;\n  line-height: 1.48;\n}\n.TeamBoardPane_conflictBanner {\n  background: var(--tb-warn-soft);\n  color: var(--tb-warn-ink);\n}\n.TeamBoardPane_errorBanner {\n  background: var(--tb-danger-soft);\n  color: var(--dsw-alias-state-error-primary);\n}\n.TeamBoardPane_formActions {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 6px;\n  padding-top: 2px;\n}\n.TeamBoardPane_visualCard {\n  display: flex;\n  flex-direction: column;\n  min-width: 0;\n  overflow: hidden;\n  border-radius: 12px;\n  background: var(--tb-surface);\n  box-shadow: var(--tb-card-shadow);\n}\n.TeamBoardPane_imageMain {\n  position: relative;\n  display: block;\n  width: 100%;\n  aspect-ratio: 16 / 10;\n  max-height: clamp(180px, 56cqi, 310px);\n  min-height: 150px;\n  padding: 8px;\n  border: 0;\n  background-color: var(--tb-stage-bg);\n  background-image: radial-gradient(var(--tb-stage-grid) 1px, transparent 1px);\n  background-size: 14px 14px;\n  cursor: zoom-in;\n  overflow: hidden;\n}\n.TeamBoardPane_imageMain .TeamBoardPane_imageSurface {\n  border-radius: 6px;\n}\n.TeamBoardPane_imageMain .TeamBoardPane_imageSurface img {\n  width: auto;\n  height: auto;\n  max-width: 100%;\n  max-height: 100%;\n  border-radius: 6px;\n  box-shadow: 0 0 0 0.5px var(--dsw-alias-border-l2);\n}\n.TeamBoardPane_zoomBadge {\n  position: absolute;\n  right: 10px;\n  bottom: 10px;\n  display: grid;\n  place-items: center;\n  width: 26px;\n  height: 26px;\n  border-radius: 7px;\n  background: rgba(15, 17, 21, 0.68);\n  color: #ffffff;\n  opacity: 0;\n  transform: translateY(2px);\n  transition: opacity 150ms ease, transform 150ms ease;\n  pointer-events: none;\n  backdrop-filter: blur(6px);\n}\n@media (hover: hover) {\n  .TeamBoardPane_imageMain:hover .TeamBoardPane_zoomBadge {\n    opacity: 1;\n    transform: translateY(0);\n  }\n}\n.TeamBoardPane_visualFooter {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  padding: 10px 12px 11px;\n  border-top: 0.5px solid var(--dsw-alias-border-l1);\n}\n.TeamBoardPane_imageDetails {\n  display: flex;\n  flex-direction: column;\n  gap: 5px;\n  min-width: 0;\n}\n.TeamBoardPane_imageCaption {\n  font-size: 12px;\n  font-weight: 500;\n  line-height: 1.45;\n  color: var(--dsw-alias-label-primary);\n  white-space: pre-wrap;\n}\n.TeamBoardPane_imageMetaRow {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 6px;\n  min-width: 0;\n}\n.TeamBoardPane_imageCounter {\n  margin-inline-start: auto;\n  padding: 1px 7px;\n  border-radius: 999px;\n  corner-shape: round;\n  background: var(--dsw-alias-interactive-bg-hover);\n  color: var(--dsw-alias-label-secondary);\n  font-size: 10.5px;\n  font-weight: 500;\n  font-variant-numeric: tabular-nums;\n}\n.TeamBoardPane_imageStrip,\n.TeamBoardPane_postImageStrip {\n  display: flex;\n  gap: 8px;\n  overflow-x: auto;\n  padding: 3px 3px 4px;\n}\n.TeamBoardPane_imageStrip {\n  padding-top: 9px;\n  border-top: 0.5px solid var(--dsw-alias-border-l1);\n}\n.TeamBoardPane_imageThumb {\n  flex: 0 0 82px;\n  height: 52px;\n  padding: 0;\n  border: 0;\n  border-radius: 7px;\n  overflow: hidden;\n  background: var(--tb-stage-bg);\n  box-shadow: 0 0 0 0.5px var(--dsw-alias-border-l2);\n  opacity: 0.72;\n  cursor: pointer;\n  transition:\n    opacity 120ms ease,\n    box-shadow 140ms ease,\n    transform 120ms ease;\n}\n.TeamBoardPane_postImageStrip .TeamBoardPane_imageThumb {\n  opacity: 0.94;\n}\n.TeamBoardPane_imageThumb[aria-pressed=true] {\n  opacity: 1;\n  box-shadow: 0 0 0 2px var(--tb-accent);\n}\n@media (hover: hover) {\n  .TeamBoardPane_imageThumb:hover {\n    opacity: 1;\n  }\n  .TeamBoardPane_imageThumb:hover:not([aria-pressed=true]) {\n    box-shadow: 0 0 0 1px var(--dsw-alias-border-l4);\n  }\n}\n.TeamBoardPane_imageSurface {\n  display: grid;\n  place-items: center;\n  width: 100%;\n  height: 100%;\n  min-width: 0;\n  min-height: 0;\n  overflow: hidden;\n}\n.TeamBoardPane_imageSurface img {\n  display: block;\n  width: 100%;\n  height: 100%;\n  min-height: 0;\n  object-fit: contain;\n}\n.TeamBoardPane_imageThumb .TeamBoardPane_imageSurface img {\n  object-fit: cover;\n}\n.TeamBoardPane_imageStatus {\n  padding: 6px;\n  color: var(--dsw-alias-label-tertiary);\n  text-align: center;\n  font-size: 11px;\n}\n.TeamBoardPane_lightbox {\n  box-sizing: border-box;\n  width: min(100vw, 100%);\n  height: min(100dvh, 100%);\n  max-width: none;\n  max-height: none;\n  margin: 0;\n  padding: clamp(12px, 3vw, 28px);\n  border: 0;\n  background: var(--dsw-alias-bg-mask-photo, rgba(0, 0, 0, 0.86));\n  backdrop-filter: blur(10px);\n  color: var(--dsw-alias-label-primary);\n}\n.TeamBoardPane_lightbox[open] {\n  display: grid;\n  place-items: center;\n}\n.TeamBoardPane_lightbox::backdrop {\n  background: rgba(0, 0, 0, 0.72);\n}\n.TeamBoardPane_lightboxInner {\n  box-sizing: border-box;\n  display: grid;\n  grid-template-rows: auto minmax(0, 1fr) auto;\n  height: auto;\n  max-height: 100%;\n  width: min(100%, 72rem);\n  margin-inline: auto;\n  overflow: hidden;\n  border-radius: 14px;\n  background: var(--dsw-alias-bg-base);\n  box-shadow: var(--dsw-elevation-prominent);\n}\n.TeamBoardPane_lightboxHeader {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  padding: 10px 14px;\n  border-bottom: 0.5px solid var(--dsw-alias-border-l2);\n  background: var(--dsw-alias-bg-base);\n}\n.TeamBoardPane_lightboxClose {\n  display: grid;\n  place-items: center;\n  width: 28px;\n  height: 28px;\n  padding: 0;\n  border: 0;\n  border-radius: 999px;\n  corner-shape: round;\n  background: var(--dsw-alias-interactive-bg-hover);\n  color: var(--dsw-alias-label-secondary);\n  cursor: pointer;\n  transition: background-color 120ms ease, color 120ms ease;\n}\n@media (hover: hover) {\n  .TeamBoardPane_lightboxClose:hover {\n    background: var(--dsw-alias-interactive-bg-active);\n    color: var(--dsw-alias-label-primary);\n  }\n}\n.TeamBoardPane_lightboxStage {\n  display: grid;\n  place-items: center;\n  min-width: 0;\n  min-height: 0;\n  padding: 18px;\n  overflow: hidden;\n  background-color: var(--tb-stage-bg);\n  background-image: radial-gradient(var(--tb-stage-grid) 1px, transparent 1px);\n  background-size: 16px 16px;\n}\n.TeamBoardPane_lightboxStage .TeamBoardPane_imageSurface {\n  overflow: visible;\n}\n.TeamBoardPane_lightboxStage .TeamBoardPane_imageSurface img {\n  width: auto;\n  height: auto;\n  max-width: 100%;\n  max-height: min(68dvh, calc(100dvh - 180px));\n  border-radius: 8px;\n  filter: none;\n  box-shadow: 0 0 0 0.5px var(--dsw-alias-border-l2), 0 12px 30px rgba(0, 0, 0, 0.22);\n}\n.TeamBoardPane_lightboxFooter {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px 16px;\n  padding: 11px 14px;\n  border-top: 0.5px solid var(--dsw-alias-border-l2);\n  background: var(--dsw-alias-bg-base);\n}\n.TeamBoardPane_lightboxFooter .TeamBoardPane_imageDetails {\n  flex: 1 1 220px;\n}\n.TeamBoardPane_lightboxNav {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  flex: none;\n}\n.TeamBoardPane_progressCard {\n  display: grid;\n  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));\n  gap: 12px 16px;\n  padding: 12px 14px;\n  border-radius: 10px;\n  background: var(--tb-surface);\n  box-shadow: var(--tb-card-shadow);\n}\n.TeamBoardPane_progressItem {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  min-width: 0;\n}\n.TeamBoardPane_progressHeader {\n  display: flex;\n  align-items: baseline;\n  justify-content: space-between;\n  gap: 8px;\n}\n.TeamBoardPane_progressLabel {\n  font-size: 11.5px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-secondary);\n}\n.TeamBoardPane_progressPct {\n  font-size: 11px;\n  font-weight: 600;\n  font-variant-numeric: tabular-nums;\n  color: var(--dsw-alias-label-primary);\n}\n.TeamBoardPane_progressBar {\n  -webkit-appearance: none;\n  appearance: none;\n  display: block;\n  width: 100%;\n  height: 6px;\n  border: 0;\n  border-radius: 999px;\n  corner-shape: round;\n  overflow: hidden;\n  background: var(--dsw-alias-interactive-bg-hover);\n}\n.TeamBoardPane_progressBar::-webkit-progress-bar {\n  background: var(--dsw-alias-interactive-bg-hover);\n  border-radius: 999px;\n}\n.TeamBoardPane_progressBar::-webkit-progress-value {\n  background: var(--tb-accent);\n  border-radius: 999px;\n  transition: width 220ms ease;\n}\n.TeamBoardPane_progressBar[data-complete]::-webkit-progress-value {\n  background: var(--dsw-alias-state-success-primary);\n}\n.TeamBoardPane_progressBar::-moz-progress-bar {\n  background: var(--tb-accent);\n  border-radius: 999px;\n}\n.TeamBoardPane_progressBar[data-complete]::-moz-progress-bar {\n  background: var(--dsw-alias-state-success-primary);\n}\n.TeamBoardPane_groupGrid {\n  display: grid;\n  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));\n  gap: 8px;\n}\n.TeamBoardPane_memberGrid {\n  display: grid;\n  grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr));\n  gap: 8px;\n}\n.TeamBoardPane_list {\n  display: flex;\n  flex-direction: column;\n  gap: 7px;\n  padding: 0;\n  list-style: none;\n  min-width: 0;\n}\n.TeamBoardPane_card,\n.TeamBoardPane_taskCard,\n.TeamBoardPane_memberCard {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  min-width: 0;\n  padding: 11px 12px;\n  border-radius: 10px;\n  background: var(--tb-surface);\n  box-shadow: var(--tb-card-shadow);\n  transition: box-shadow 140ms ease;\n}\n.TeamBoardPane_cardHeader {\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: 8px;\n  min-width: 0;\n}\n.TeamBoardPane_cardTitle,\n.TeamBoardPane_taskSubject,\n.TeamBoardPane_memberHandle {\n  font-size: 12.5px;\n  font-weight: 600;\n  line-height: 18px;\n  color: var(--dsw-alias-label-primary);\n  min-width: 0;\n}\n.TeamBoardPane_cardBody {\n  font-size: 12px;\n  line-height: 1.52;\n  color: var(--dsw-alias-label-secondary);\n  white-space: pre-wrap;\n}\n.TeamBoardPane_cardMeta {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 6px 8px;\n  padding-top: 2px;\n  min-width: 0;\n}\n.TeamBoardPane_card > .TeamBoardPane_cardMeta {\n  margin-top: auto;\n  padding-top: 4px;\n}\n.TeamBoardPane_metaChip,\n.TeamBoardPane_metaText {\n  font-size: 11px;\n  line-height: 16px;\n  color: var(--dsw-alias-label-tertiary);\n}\n.TeamBoardPane_monoTag {\n  padding: 1px 6px;\n  border-radius: 5px;\n  background: var(--tb-surface-subtle);\n  color: var(--dsw-alias-label-secondary);\n  font-family: var(--ds-font-family-code);\n  font-size: 10.5px;\n  line-height: 15px;\n}\n.TeamBoardPane_time {\n  font-size: 11px;\n  line-height: 16px;\n  color: var(--dsw-alias-label-caption);\n  font-variant-numeric: tabular-nums;\n  white-space: nowrap;\n}\n.TeamBoardPane_cardMeta .TeamBoardPane_time {\n  margin-inline-start: auto;\n}\n.TeamBoardPane_dot,\n.TeamBoardPane_memberDot {\n  display: inline-block;\n  flex: none;\n  border-radius: 50%;\n  corner-shape: round;\n  background: currentColor;\n  color: var(--dsw-alias-state-idle-primary);\n}\n.TeamBoardPane_dot {\n  width: 6px;\n  height: 6px;\n}\n.TeamBoardPane_memberDot {\n  width: 7px;\n  height: 7px;\n}\n.TeamBoardPane_dot[data-tone=success],\n.TeamBoardPane_memberDot[data-tone=success] {\n  color: var(--dsw-alias-state-success-primary);\n}\n.TeamBoardPane_dot[data-tone=info],\n.TeamBoardPane_memberDot[data-tone=info] {\n  color: var(--tb-accent);\n}\n.TeamBoardPane_dot[data-tone=warn],\n.TeamBoardPane_memberDot[data-tone=warn] {\n  color: var(--dsw-alias-state-warn-primary);\n}\n.TeamBoardPane_dot[data-tone=danger],\n.TeamBoardPane_memberDot[data-tone=danger] {\n  color: var(--dsw-alias-state-error-primary);\n}\n.TeamBoardPane_dot[data-pulse],\n.TeamBoardPane_memberDot[data-pulse] {\n  animation: TeamBoardPane_tb-pulse 1.8s ease-in-out infinite;\n}\n.TeamBoardPane_badge {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  flex: none;\n  max-width: 100%;\n  padding: 1.5px 7px;\n  border-radius: 999px;\n  corner-shape: round;\n  background: var(--tb-surface-subtle);\n  color: var(--dsw-alias-label-secondary);\n  font-size: 10.5px;\n  font-weight: 500;\n  line-height: 16px;\n  font-variant-numeric: tabular-nums;\n  white-space: nowrap;\n}\n.TeamBoardPane_badge[data-tone=success] {\n  background: var(--tb-success-soft);\n  color: var(--tb-success-ink);\n}\n.TeamBoardPane_badge[data-tone=info],\n.TeamBoardPane_badge[data-tone=user] {\n  background: var(--tb-accent-soft);\n  color: var(--tb-accent);\n}\n.TeamBoardPane_badge[data-tone=warn] {\n  background: var(--tb-warn-soft);\n  color: var(--tb-warn-ink);\n}\n.TeamBoardPane_badge[data-tone=danger] {\n  background: var(--tb-danger-soft);\n  color: var(--dsw-alias-state-error-primary);\n}\n.TeamBoardPane_badge[data-tone=done] {\n  background: var(--tb-done-soft);\n  color: var(--dsw-alias-state-done-primary);\n}\n.TeamBoardPane_taskSubjectRow {\n  display: flex;\n  align-items: center;\n  gap: 7px;\n  min-width: 0;\n}\n.TeamBoardPane_blockedRow {\n  font-size: 11px;\n  line-height: 16px;\n  color: var(--tb-warn-ink);\n}\n.TeamBoardPane_selectWrap {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  min-width: 0;\n}\n.TeamBoardPane_selectLabel {\n  font-size: 11px;\n  color: var(--dsw-alias-label-tertiary);\n  white-space: nowrap;\n}\n.TeamBoardPane_selectControl {\n  position: relative;\n  display: inline-flex;\n  align-items: center;\n  min-width: 0;\n}\n.TeamBoardPane_selectChevron {\n  position: absolute;\n  right: 7px;\n  pointer-events: none;\n  color: var(--dsw-alias-label-tertiary);\n}\n.TeamBoardPane_select {\n  -webkit-appearance: none;\n  appearance: none;\n  box-sizing: border-box;\n  height: 26px;\n  max-width: 100%;\n  padding: 0 24px 0 9px;\n  border: 0.5px solid var(--dsw-alias-border-l3);\n  border-radius: 7px;\n  background: var(--dsw-specific-input-major);\n  color: var(--dsw-alias-label-primary);\n  font: inherit;\n  font-size: 11.5px;\n  line-height: 24px;\n  cursor: pointer;\n}\n@media (hover: hover) {\n  .TeamBoardPane_select:hover:not(:disabled) {\n    border-color: var(--dsw-alias-border-l4);\n  }\n}\n.TeamBoardPane_memberIdentity {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  min-width: 0;\n  flex-wrap: wrap;\n}\n.TeamBoardPane_roleBadge {\n  padding: 1px 6px;\n  border-radius: 5px;\n  background: var(--tb-surface-subtle);\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 10px;\n  font-weight: 500;\n  line-height: 15px;\n}\n.TeamBoardPane_roleBadge[data-role=lead] {\n  background: var(--tb-done-soft);\n  color: var(--dsw-alias-state-done-primary);\n}\n.TeamBoardPane_memberModel {\n  font-size: 11px;\n  line-height: 16px;\n  color: var(--dsw-alias-label-tertiary);\n}\n.TeamBoardPane_memberModel span {\n  font-family: var(--ds-font-family-code);\n  color: var(--dsw-alias-label-secondary);\n}\n.TeamBoardPane_memberDesc {\n  font-size: 11.5px;\n  line-height: 1.5;\n  color: var(--dsw-alias-label-secondary);\n}\n.TeamBoardPane_pendingTool {\n  display: inline-flex;\n  align-items: center;\n  flex-wrap: wrap;\n  gap: 5px;\n  align-self: flex-start;\n  padding: 3px 8px;\n  border-radius: 6px;\n  background: var(--tb-warn-soft);\n  color: var(--tb-warn-ink);\n  font-size: 11px;\n  line-height: 16px;\n}\n.TeamBoardPane_pendingTool code {\n  font-family: var(--ds-font-family-code);\n  font-size: 10.5px;\n  font-weight: 600;\n}\n.TeamBoardPane_memberActivity {\n  font-size: 11px;\n  line-height: 1.48;\n  color: var(--dsw-alias-label-tertiary);\n}\n.TeamBoardPane_memberActions {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 5px;\n  margin-top: auto;\n  padding-top: 8px;\n  border-top: 0.5px solid var(--dsw-alias-border-l1);\n}\n.TeamBoardPane_timeline {\n  display: flex;\n  flex-direction: column;\n  padding: 4px 2px 2px;\n  list-style: none;\n  min-width: 0;\n}\n.TeamBoardPane_timelineItem {\n  position: relative;\n  display: grid;\n  grid-template-columns: 14px minmax(0, 1fr);\n  gap: 10px;\n  padding-bottom: 14px;\n}\n.TeamBoardPane_timelineItem:last-child {\n  padding-bottom: 0;\n}\n.TeamBoardPane_timelineItem:not(:last-child)::before {\n  content: \"\";\n  position: absolute;\n  left: 6px;\n  top: 14px;\n  bottom: 0;\n  width: 1px;\n  background: var(--dsw-alias-border-l2);\n}\n.TeamBoardPane_timelineDot {\n  position: relative;\n  top: 5px;\n  left: 2.5px;\n  width: 8px;\n  height: 8px;\n  border-radius: 50%;\n  corner-shape: round;\n  background: var(--tb-surface);\n  box-shadow: 0 0 0 1.5px var(--dsw-alias-border-l4);\n}\n.TeamBoardPane_timelineDot[data-latest] {\n  background: var(--tb-accent);\n  box-shadow: 0 0 0 3px var(--tb-accent-soft);\n}\n.TeamBoardPane_timelineBody {\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n  min-width: 0;\n}\n.TeamBoardPane_timelineMeta {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 6px;\n  min-width: 0;\n}\n.TeamBoardPane_timelineMeta .TeamBoardPane_time {\n  margin-inline-start: auto;\n}\n.TeamBoardPane_timelineText {\n  font-size: 12px;\n  line-height: 1.52;\n  color: var(--dsw-alias-label-secondary);\n  white-space: pre-wrap;\n}\n.TeamBoardPane_filters {\n  flex: none;\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 8px 12px;\n  padding: 7px 14px;\n  border-bottom: 0.5px solid var(--dsw-alias-border-l2);\n  background: var(--dsw-alias-bg-base);\n}\n.TeamBoardPane_posts {\n  padding: 12px 14px;\n  overflow-x: hidden;\n  overflow-y: auto;\n  min-height: 0;\n}\n.TeamBoardPane_postList {\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n  padding: 0;\n  list-style: none;\n  min-width: 0;\n}\n.TeamBoardPane_postCard {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  min-width: 0;\n  padding: 11px 13px;\n  border-radius: 11px;\n  background: var(--tb-surface);\n  box-shadow: var(--tb-card-shadow);\n}\n.TeamBoardPane_postCard[data-kind=user] {\n  background: color-mix(in srgb, var(--tb-accent) 4%, var(--tb-surface));\n  box-shadow: 0 0 0 0.5px var(--tb-accent-border), 0 1px 2px rgba(15, 17, 21, 0.03);\n}\n.TeamBoardPane_postHeader {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px;\n  min-width: 0;\n}\n.TeamBoardPane_postAuthorRow {\n  display: inline-flex;\n  align-items: center;\n  flex-wrap: wrap;\n  gap: 6px;\n  min-width: 0;\n}\n.TeamBoardPane_avatar {\n  display: inline-grid;\n  place-items: center;\n  flex: none;\n  width: 21px;\n  height: 21px;\n  border-radius: 50%;\n  corner-shape: round;\n  font-size: 10.5px;\n  font-weight: 600;\n  line-height: 1;\n  background: var(--tb-surface-subtle);\n  color: var(--dsw-alias-label-secondary);\n}\n.TeamBoardPane_avatar[data-tone=user] {\n  background: var(--tb-accent);\n  color: #ffffff;\n}\nbody[data-ds-dark-theme] .TeamBoardPane_avatar[data-tone=user] {\n  color: #0f1115;\n}\n.TeamBoardPane_avatar[data-tone=lead] {\n  background: var(--tb-done-soft);\n  color: var(--dsw-alias-state-done-primary);\n}\n.TeamBoardPane_avatar[data-tone=a] {\n  background: var(--tb-accent-soft);\n  color: var(--tb-accent);\n}\n.TeamBoardPane_avatar[data-tone=b] {\n  background: var(--tb-success-soft);\n  color: var(--tb-success-ink);\n}\n.TeamBoardPane_avatar[data-tone=c] {\n  background: var(--tb-warn-soft);\n  color: var(--tb-warn-ink);\n}\n.TeamBoardPane_avatar[data-tone=d] {\n  background: var(--tb-danger-soft);\n  color: var(--dsw-alias-state-error-primary);\n}\n.TeamBoardPane_authorName {\n  font-size: 12px;\n  font-weight: 600;\n  line-height: 17px;\n  color: var(--dsw-alias-label-primary);\n}\n.TeamBoardPane_postSeq {\n  font-family: var(--ds-font-family-code);\n  font-size: 10.5px;\n  color: var(--dsw-alias-label-caption);\n  font-variant-numeric: tabular-nums;\n}\n.TeamBoardPane_postBody {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  font-size: 12.5px;\n  line-height: 1.58;\n  color: var(--dsw-alias-label-primary);\n  white-space: pre-wrap;\n  min-width: 0;\n}\n.TeamBoardPane_postBody pre {\n  padding: 9px 11px;\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: 8px;\n  background: var(--dsw-alias-markdown-code-block);\n  color: var(--dsw-alias-label-primary);\n  font-family: var(--ds-font-family-code);\n  font-size: 11px;\n  line-height: 1.55;\n  white-space: pre-wrap;\n  overflow-x: auto;\n}\n.TeamBoardPane_mention {\n  padding: 0.5px 4.5px;\n  border-radius: 4px;\n  background: var(--tb-accent-soft);\n  color: var(--tb-accent);\n  font-weight: 500;\n  text-decoration: none;\n}\n.TeamBoardPane_postFooter {\n  padding-top: 6px;\n  border-top: 0.5px solid var(--dsw-alias-border-l1);\n}\n.TeamBoardPane_deliveryList {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 5px;\n}\n.TeamBoardPane_deliveryChip {\n  display: inline-flex;\n  align-items: center;\n  padding: 1px 7px;\n  border-radius: 999px;\n  corner-shape: round;\n  background: var(--tb-surface-subtle);\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 10.5px;\n  line-height: 16px;\n}\n.TeamBoardPane_deliveryChip[data-tone=delivered] {\n  background: var(--tb-success-soft);\n  color: var(--tb-success-ink);\n}\n.TeamBoardPane_deliveryChip[data-tone=warn] {\n  background: var(--tb-warn-soft);\n  color: var(--tb-warn-ink);\n}\n.TeamBoardPane_deliveryQuiet {\n  font-size: 10.5px;\n  line-height: 16px;\n  color: var(--dsw-alias-label-caption);\n}\n.TeamBoardPane_composerDock {\n  flex: none;\n  padding: 10px 12px 12px;\n  border-top: 0.5px solid var(--dsw-alias-border-l2);\n  background: var(--dsw-alias-bg-base);\n}\n.TeamBoardPane_composerBox {\n  display: flex;\n  flex-direction: column;\n  gap: 7px;\n  padding: 9px 10px 8px;\n  border-radius: 12px;\n  background: var(--dsw-specific-input-major);\n  --dsw-elevation-stroke-color: var(--dsw-alias-border-l3);\n  box-shadow: var(--dsw-elevation-soft);\n  transition: box-shadow 140ms ease;\n}\n.TeamBoardPane_composerBox:focus-within {\n  --dsw-elevation-stroke-color: var(--tb-accent);\n  box-shadow: 0 0 0 1px var(--tb-accent), 0 0 0 3px color-mix(in srgb, var(--tb-accent) 16%, transparent);\n}\n.TeamBoardPane_composerField {\n  display: block;\n  min-width: 0;\n}\n.TeamBoardPane_composerInput {\n  box-sizing: border-box;\n  display: block;\n  width: 100%;\n  min-height: 44px;\n  max-height: 128px;\n  padding: 2px;\n  border: 0;\n  background: transparent;\n  color: var(--dsw-alias-label-primary);\n  font: inherit;\n  font-size: 12.5px;\n  line-height: 1.5;\n  resize: none;\n  overflow-y: auto;\n}\n.TeamBoardPane_composerInput::placeholder {\n  color: var(--dsw-alias-label-caption);\n}\n.TeamBoardPane_composerInput:focus {\n  outline: none;\n}\n.TeamBoardPane_chipBar {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 5px;\n}\n.TeamBoardPane_chip {\n  display: inline-flex;\n  align-items: center;\n  height: 22px;\n  padding: 0 8px;\n  border: 0;\n  border-radius: 999px;\n  corner-shape: round;\n  background: var(--dsw-alias-interactive-bg-hover);\n  box-shadow: inset 0 0 0 0.5px var(--dsw-alias-border-l2);\n  color: var(--dsw-alias-label-secondary);\n  font: inherit;\n  font-size: 11px;\n  font-weight: 500;\n  line-height: 1;\n  cursor: pointer;\n  transition:\n    background-color 120ms ease,\n    color 120ms ease,\n    box-shadow 120ms ease;\n}\n@media (hover: hover) {\n  .TeamBoardPane_chip:hover:not(:disabled) {\n    background: var(--tb-accent-soft);\n    box-shadow: inset 0 0 0 0.5px var(--tb-accent-border);\n    color: var(--tb-accent);\n  }\n}\n.TeamBoardPane_wakeHint {\n  font-size: 11px;\n  line-height: 15px;\n  color: var(--dsw-alias-label-tertiary);\n}\n.TeamBoardPane_composerFooter {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  padding-top: 6px;\n  border-top: 0.5px solid var(--dsw-alias-border-l1);\n}\n.TeamBoardPane_checkLabel {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  font-size: 11.5px;\n  color: var(--dsw-alias-label-secondary);\n  cursor: pointer;\n  user-select: none;\n}\n.TeamBoardPane_checkbox {\n  -webkit-appearance: none;\n  appearance: none;\n  position: relative;\n  display: inline-grid;\n  place-items: center;\n  flex: none;\n  width: 14px;\n  height: 14px;\n  margin: 0;\n  border: 1px solid var(--dsw-alias-border-l4);\n  border-radius: 4px;\n  background: var(--dsw-alias-bg-base);\n  cursor: pointer;\n  transition: background-color 120ms ease, border-color 120ms ease;\n}\n.TeamBoardPane_checkbox:checked {\n  border-color: var(--tb-accent);\n  background: var(--tb-accent);\n}\n.TeamBoardPane_checkbox:checked::after {\n  content: \"\";\n  width: 7px;\n  height: 4px;\n  border-left: 1.7px solid #ffffff;\n  border-bottom: 1.7px solid #ffffff;\n  transform: rotate(-45deg) translate(0.5px, -1px);\n}\nbody[data-ds-dark-theme] .TeamBoardPane_checkbox:checked::after {\n  border-color: #0f1115;\n}\n.TeamBoardPane_composerSubmitRow {\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n  margin-inline-start: auto;\n}\n.TeamBoardPane_shortcutHint {\n  font-size: 10.5px;\n  color: var(--dsw-alias-label-caption);\n  white-space: nowrap;\n}\n@media (any-pointer: coarse) {\n  .TeamBoardPane_root :is(button, select),\n  .TeamBoardPane_shortcut {\n    min-height: 40px;\n  }\n}\n\n/* packages/experimental/client-ui-agent-team/src/client/TeamAction.module.css */\n.TeamAction_root {\n  position: relative;\n}\n.TeamAction_trigger {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  min-height: 28px;\n  padding: 3px 7px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 12px;\n  cursor: pointer;\n}\n.TeamAction_trigger:focus-visible {\n  color: var(--dsw-alias-label-primary);\n}\n@media (hover: hover) {\n  .TeamAction_trigger:hover {\n    color: var(--dsw-alias-label-primary);\n  }\n}\n@container (max-width: 480px) {\n  .TeamAction_triggerLabel {\n    display: none;\n  }\n}\n.TeamAction_count {\n  color: var(--dsw-alias-label-caption);\n  font-size: 12px;\n  font-weight: 400;\n  font-variant-numeric: tabular-nums;\n  line-height: 16px;\n}\n.TeamAction_panel {\n  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);\n  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);\n  display: flex;\n  flex-direction: column;\n  position: fixed;\n  z-index: 100;\n  box-sizing: border-box;\n  width: min(500px, 100vw - 32px);\n  max-height: min(680px, calc(100vh - 32px));\n  padding: 8px 2px 0;\n  overflow: hidden;\n  border: 0;\n  border-radius: 12px;\n  --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);\n  box-shadow: var(--dsw-elevation-prominent);\n}\n.TeamAction_panel::before {\n  content: \"\";\n  position: absolute;\n  z-index: -1;\n  inset: 0;\n  border-radius: 12px;\n  background: var(--dsw-specific-menu);\n  backdrop-filter: var(--dsw-menu-backdrop-filter);\n}\n.TeamAction_panelCompact {\n  width: min(320px, 100vw - 32px);\n}\n.TeamAction_panelCompact .TeamAction_roster {\n  grid-template-columns: minmax(0, 1fr);\n}\n.TeamAction_body {\n  --dsh-scrollbar-track-margin: 8px;\n  flex: 1 1 auto;\n  min-height: 0;\n  padding: 0 9px 16px 14px;\n  overflow-y: auto;\n  scrollbar-gutter: stable;\n}\n.TeamAction_taskTitle {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n}\n.TeamAction_taskTitle strong {\n  font-size: 13px;\n  font-weight: 500;\n}\n.TeamAction_panel h3 {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  margin: 16px 0 8px 4px;\n  color: var(--dsw-alias-label-primary);\n  font-size: 13px;\n  font-weight: 500;\n}\n.TeamAction_body section:first-of-type h3 {\n  margin-top: 8px;\n}\n.TeamAction_roster {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  gap: 8px;\n}\n.TeamAction_member {\n  display: flex;\n  align-items: flex-start;\n  gap: 8px;\n  min-width: 0;\n  padding: 10px 12px;\n  border: 0;\n  --dsw-elevation-stroke-color: var(--dsw-alias-border-l2);\n  box-shadow: var(--dsw-elevation-stroke);\n  border-radius: 8px;\n  background: var(--dsw-alias-bg-layer-2);\n  color: var(--dsw-alias-label-primary);\n  text-align: left;\n  cursor: pointer;\n}\n.TeamAction_member:disabled {\n  cursor: default;\n}\n.TeamAction_memberCurrent {\n  --dsw-elevation-stroke-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 40%, transparent);\n  box-shadow: var(--dsw-elevation-stroke), inset 0 0 0 1px color-mix(in srgb, var(--dsw-alias-state-business-primary) 40%, transparent);\n}\n.TeamAction_member:not(:disabled):focus-visible {\n  --dsw-elevation-stroke-color: var(--dsw-alias-border-l3);\n  box-shadow: var(--dsw-elevation-panel);\n}\n@media (hover: hover) {\n  .TeamAction_member:not(:disabled):hover {\n    --dsw-elevation-stroke-color: var(--dsw-alias-border-l3);\n    box-shadow: var(--dsw-elevation-panel);\n  }\n}\n.TeamAction_memberDot {\n  display: inline-flex;\n  align-items: center;\n  flex: none;\n  height: 1lh;\n}\n.TeamAction_inactiveIcon {\n  color: var(--dsw-alias-label-tertiary);\n}\n.TeamAction_memberText {\n  display: flex;\n  flex-direction: column;\n  min-width: 0;\n}\n.TeamAction_memberName {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  min-width: 0;\n}\n.TeamAction_memberNameText,\n.TeamAction_memberText small {\n  overflow: hidden;\n  white-space: nowrap;\n  text-overflow: ellipsis;\n}\n.TeamAction_memberModel {\n  display: none;\n}\n.TeamAction_member:focus-visible .TeamAction_memberModel {\n  display: inline;\n}\n@media (hover: hover) {\n  .TeamAction_member:hover .TeamAction_memberModel {\n    display: inline;\n  }\n}\n.TeamAction_currentTag {\n  display: inline-block;\n  flex: 0 999 auto;\n  min-width: 0;\n  padding: 0 4px;\n  overflow: hidden;\n  font-size: 10px;\n  line-height: 15px;\n  text-overflow: ellipsis;\n}\n.TeamAction_memberText small,\n.TeamAction_meta {\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 11px;\n}\n.TeamAction_diagnostic,\n.TeamAction_error,\n.TeamAction_warning {\n  color: var(--dsw-alias-state-error-primary);\n}\n.TeamAction_tasks {\n  display: flex;\n  flex-direction: column;\n  gap: 7px;\n}\n.TeamAction_emptyNotice {\n  margin: 16px 0 0 4px;\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 12px;\n}\n.TeamAction_task {\n  padding: 11px 13px;\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: 9px;\n  background: var(--dsw-alias-bg-layer-2);\n}\n.TeamAction_taskState {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  margin-left: auto;\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 11px;\n}\n.TeamAction_task p {\n  margin: 5px 0;\n  color: var(--dsw-alias-label-secondary);\n  font-size: 12px;\n  line-height: 18px;\n  white-space: pre-wrap;\n}\n.TeamAction_clampedDescription {\n  display: -webkit-box;\n  overflow: hidden;\n  -webkit-box-orient: vertical;\n  -webkit-line-clamp: 2;\n}\n.TeamAction_expandToggle {\n  display: inline-flex;\n  align-items: center;\n  gap: 2px;\n  float: right;\n  margin-left: 10px;\n  padding: 0;\n  border: 0;\n  background: transparent;\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 11px;\n  line-height: 20px;\n  cursor: pointer;\n}\n.TeamAction_expandToggle:focus-visible {\n  color: var(--dsw-alias-label-primary);\n}\n@media (hover: hover) {\n  .TeamAction_expandToggle:hover {\n    color: var(--dsw-alias-label-primary);\n  }\n}\n.TeamAction_expandToggle svg {\n  transition: transform 120ms ease;\n}\n.TeamAction_expandToggleOpen {\n  transform: rotate(180deg);\n}\n.TeamAction_meta {\n  line-height: 20px;\n}\n.TeamAction_meta > span {\n  margin-right: 10px;\n}\n.TeamAction_notice,\n.TeamAction_error {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  padding: 9px;\n  font-size: 12px;\n}\n@media (hover: none) {\n  .TeamAction_memberModel {\n    display: inline;\n  }\n}\n";
     return { ...plugin, apply(ctx, ...args) {
       if (forkStylesheet) ctx.effect(() => {
         const style = document.createElement('style');
