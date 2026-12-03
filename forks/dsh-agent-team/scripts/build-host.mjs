@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Build the fork's four Host artifacts from the official-source snapshot plus
+// Build the fork's Host artifacts from the official-source snapshot plus
 // local management sources. The toolchain is read from DSH_TEAM_TEST_RUNTIME so
 // the produced files never contain a machine-specific checkout path.
 import { createRequire } from 'node:module'
@@ -34,6 +34,7 @@ if (typeof build !== 'function') throw new Error('esbuild build API is unavailab
 const entries = {
   runtime: `export { apply, name, inject, Config } from ${JSON.stringify(join(root, 'packages/experimental/agent-team/src/fork-runtime.ts'))}`,
   tools: `export * from ${JSON.stringify(join(root, 'packages/experimental/tool-agent-team/src/index.ts'))}`,
+  board: `export { default } from ${JSON.stringify(join(root, 'board/index.js'))}`,
   management: `export * from ${JSON.stringify(join(root, 'management/index.js'))}`,
   capacity: `export * from ${JSON.stringify(join(root, 'management/capacity.js'))}`,
 }
@@ -46,11 +47,6 @@ const virtual = {
       contents: entries[args.path],
       loader: 'js',
       resolveDir: root,
-    }))
-    // The tool package imports the official runtime by package name. Point it at
-    // this snapshot so tools and runtime share one compiled service module.
-    buildApi.onResolve({ filter: /^@deepseek-ai\/dsh-experimental-agent-team$/ }, () => ({
-      path: join(root, 'packages/experimental/agent-team/src/index.ts'),
     }))
   },
 }
@@ -67,6 +63,8 @@ await build({
   format: 'esm',
   platform: 'node',
   target: 'es2024',
+  // Vendored TypeScript configs reference the upstream monorepo.
+  tsconfigRaw: {},
   external: [
     '@deepseek-ai/cordis',
     '@deepseek-ai/dsh-agent',
@@ -78,6 +76,7 @@ await build({
     '@deepseek-ai/dsh-subagent/internal',
     '@deepseek-ai/dsh-system-prompt',
     '@deepseek-ai/dsh-tools',
+    '@deepseek-ai/dsh-typert-protocol',
     '@deepseek-ai/dsh-brand',
     '@deepseek-ai/schemastery',
     'zod',

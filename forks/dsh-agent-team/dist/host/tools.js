@@ -1,7 +1,7 @@
 import {
   FORK_TEAM_CAPABILITY,
   TeamTaskId
-} from "./chunks/chunk-TQE3MWEU.js";
+} from "./chunks/chunk-4FOQPE3J.js";
 
 // packages/experimental/tool-agent-team/src/index.ts
 import z from "@deepseek-ai/schemastery";
@@ -10,20 +10,22 @@ var name = "tool-agent-team";
 var inject = ["agents", "agentTeams", "tools", "systemPrompt"];
 var Config = z.object({
   interrupt: z.boolean().default(true),
+  legacySendMessage: z.boolean().default(true),
   freshProvider: z.string().default("spawn"),
   forkProvider: z.string().default("fork")
 });
-function teamPolicy(interrupt) {
+function teamPolicy({ interrupt, legacySendMessage }) {
+  const targets = [legacySendMessage && "send_message", interrupt && "interrupt_agent"].filter(Boolean).join(" and ");
   return `Agent Teams is available in this session
 
 The Team Lead and all teammates share the same working directory and filesystem. Edits are immediately visible to every member. Split write work into disjoint scopes, record expected write scopes on shared tasks, and use task dependencies when work must be ordered. Write-scope overlap is advisory, not a lock.
 
 Prefer read/edit/write for file changes. If a file operation returns FS_STALE_VERSION, read the current file, rebase your intended change onto the new content, and retry. Bash, formatters, code generators, and scripts are not fully protected by the filesystem version guard; coordinate them explicitly and have the Lead review the final diff and run tests.
 
-Use the target returned by spawn_teammate or list_agents for send_message${interrupt ? " and interrupt_agent" : ""}, or as owner when assigning or filtering shared tasks. send_message steers a running target at its nearest step boundary and starts or resumes an inactive target. inactive means no turn is executing; it does not describe task completion, success, failure, or waiting for other agents. provisioning means member creation is in progress; failed means member creation failed. A peer message starts with its sender name. A successful send does not mean the recipient has processed it. Shared-task workflow is list, get, claim with the current revision, perform the work, then complete. Task readiness never starts an owner. Before wait_agent, use list_agents and make sure another required member is running or provisioning; use send_message first when the required member is inactive. wait_agent observes only changes after that call starts, never wakes a member, and returns noProgress immediately when no other member can produce a change. Re-list after wakeup or timeout. The Lead must wait for required teammates before giving the final answer.`;
+Use the target returned by spawn_teammate or list_agents as owner when assigning or filtering shared tasks${targets ? ` and as target for ${targets}` : ""}. ${legacySendMessage ? "send_message steers a running target at its nearest step boundary and starts or resumes an inactive target. A peer message starts with its sender name. A successful send does not mean the recipient has processed it. " : ""}inactive means no turn is executing; it does not describe task completion, success, failure, or waiting for other agents. provisioning means member creation is in progress; failed means member creation failed. Shared-task workflow is list, get, claim with the current revision, perform the work, then complete. Task readiness never starts an owner. Before wait_agent, use list_agents and make sure another required member is running or provisioning${legacySendMessage ? "; use send_message first when the required member is inactive" : ""}. wait_agent observes only changes after that call starts, never wakes a member, and returns noProgress immediately when no other member can produce a change. Re-list after wakeup or timeout. The Lead must wait for required teammates before giving the final answer.`;
 }
 var ACTIVE_WAIT_STATUSES = /* @__PURE__ */ new Set(["running", "provisioning"]);
-var NO_ACTIVE_PEER_MESSAGE = "No other Team member is running or provisioning. wait_agent cannot make progress or wake inactive teammates. Re-list with list_agents and team_task_list, then use send_message to wake each required inactive teammate before waiting again.";
+var NO_ACTIVE_PEER_MESSAGE = "No other Team member is running or provisioning. wait_agent cannot make progress or wake inactive teammates. Re-list with list_agents and team_task_list.";
 var MEMBER_VIEW_SCHEMA = {
   type: "object",
   additionalProperties: false,
@@ -125,7 +127,7 @@ function install(agent, ctx, config) {
     register(scoped.systemPrompt.section({
       name: "team:policy",
       order: scoped.systemPrompt.getSectionOrder("TEAM_POLICY"),
-      text: teamPolicy(config.interrupt)
+      text: teamPolicy(config)
     }));
     register(scoped.systemPrompt.context({
       name: "team:identity",
@@ -133,11 +135,14 @@ function install(agent, ctx, config) {
       required: true,
       text: () => {
         const { role, name: name2 } = ctx.agentTeams.membership(agent);
-        return `${role === "lead" ? 'You are the Team Lead named "lead".' : `You are teammate "${name2}".
-Your Team Lead is named "lead".
-To message your Team Lead, use send_message({ target: "lead", message: "..." }).`}
-Use list_agents({}) to find your teammates and their names.
-To message another teammate, use send_message({ target: "<teammate name>", message: "..." }).`;
+        const identity = role === "lead" ? 'You are the Team Lead named "lead".' : `You are teammate "${name2}".
+Your Team Lead is named "lead".`;
+        return [
+          identity,
+          config.legacySendMessage && role !== "lead" && 'To message your Team Lead, use send_message({ target: "lead", message: "..." }).',
+          "Use list_agents({}) to find your teammates and their names.",
+          config.legacySendMessage && 'To message another teammate, use send_message({ target: "<teammate name>", message: "..." }).'
+        ].filter(Boolean).join("\n");
       }
     }));
     register(scoped.tools.register(defineTool({
@@ -168,23 +173,25 @@ To message another teammate, use send_message({ target: "<teammate name>", messa
         return { member: modelMember(result.member) };
       }
     })));
-    register(scoped.tools.register(defineTool({
-      name: "send_message",
-      description: "Send one message to another Team member. A running target receives it at the nearest step boundary; an inactive target starts or resumes a turn.",
-      parameters: {
-        target: { type: "string", required: true, description: "Member target returned by spawn_teammate or list_agents, including lead." },
-        message: { type: "string", required: true, description: "Self-contained message for the target." }
-      },
-      output: jsonOutput(SEND_VALUE_SCHEMA),
-      async execute(args, exec) {
-        await ctx.agentTeams.sendMessage(callingAgent(exec.agent, "send_message"), {
-          target: args.target,
-          content: [{ type: "text", text: args.message }],
-          signal: exec.signal
-        });
-        return { sent: true };
-      }
-    })));
+    if (config.legacySendMessage) {
+      register(scoped.tools.register(defineTool({
+        name: "send_message",
+        description: "Send one message to another Team member. A running target receives it at the nearest step boundary; an inactive target starts or resumes a turn.",
+        parameters: {
+          target: { type: "string", required: true, description: "Member target returned by spawn_teammate or list_agents, including lead." },
+          message: { type: "string", required: true, description: "Self-contained message for the target." }
+        },
+        output: jsonOutput(SEND_VALUE_SCHEMA),
+        async execute(args, exec) {
+          await ctx.agentTeams.sendMessage(callingAgent(exec.agent, "send_message"), {
+            target: args.target,
+            content: [{ type: "text", text: args.message }],
+            signal: exec.signal
+          });
+          return { sent: true };
+        }
+      })));
+    }
     register(scoped.tools.register(defineTool({
       name: "list_agents",
       description: "List the Lead and every durable teammate with an addressable target and current availability. inactive means no turn is executing, not a task result. provisioning and failed describe member creation.",
@@ -216,7 +223,7 @@ To message another teammate, use send_message({ target: "<teammate name>", messa
             timedOut: false,
             noProgress: {
               reason: "no-active-peer",
-              message: NO_ACTIVE_PEER_MESSAGE
+              message: config.legacySendMessage ? NO_ACTIVE_PEER_MESSAGE + " Use send_message to wake each required inactive teammate before waiting again." : NO_ACTIVE_PEER_MESSAGE
             }
           };
         }
@@ -352,6 +359,7 @@ function apply(ctx, config = {}) {
   }
   const resolved = {
     interrupt: config.interrupt ?? true,
+    legacySendMessage: config.legacySendMessage ?? true,
     freshProvider: config.freshProvider ?? "spawn",
     forkProvider: config.forkProvider ?? "fork"
   };

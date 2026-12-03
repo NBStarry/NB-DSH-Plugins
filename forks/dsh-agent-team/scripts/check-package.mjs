@@ -157,15 +157,17 @@ function checkManifest() {
   const clientInject = manifest.dsh?.client?.inject
   if (!Array.isArray(clientInject) || !clientInject.includes('@deepseek-ai/dsh-client-ui-primitives')
     || !clientInject.includes('@deepseek-ai/dsh-api-remotes')
+    || !clientInject.includes('@deepseek-ai/dsh-client-ui-sidebar-right')
     || !clientInject.includes('@deepseek-ai/dsh-client-ui-plugin-manager')
     || clientInject.includes('@deepseek-ai/dsh-client-ui-settings-plugins')) {
-    fail('dsh.client.inject must include primitives, api-remotes, and client-ui-plugin-manager (not ui-settings-plugins)')
+    fail('dsh.client.inject must include primitives, api-remotes, sidebar-right, and client-ui-plugin-manager (not ui-settings-plugins)')
   }
   const expectedExports = {
     '.': './dist/host/runtime.js',
     './tools': './dist/host/tools.js',
     './management': './dist/host/management.js',
     './capacity': './dist/host/capacity.js',
+    './board': './dist/host/board.js',
     './client': './dist/client.js',
     './cordis.patch.yml': './cordis.patch.yml',
     './package.json': './package.json',
@@ -173,13 +175,11 @@ function checkManifest() {
   for (const [key, value] of Object.entries(expectedExports)) {
     if (manifest.exports?.[key] !== value) fail(`exports[${key}] must be ${value}`)
   }
-  if (!manifest.files?.includes('dist/**') || !manifest.files?.includes('management/**')
+  if (!manifest.files?.includes('dist/**') || !manifest.files?.includes('management/**') || !manifest.files?.includes('board/**')
     || !manifest.files?.includes('LICENSE') || !manifest.files?.includes('NOTICE.md')) {
-    fail('files must ship dist, management, LICENSE, and NOTICE')
+    fail('files must ship dist, board, management, LICENSE, and NOTICE')
   }
   if (JSON.stringify(manifest.files).includes('node_modules')) fail('files must not ship node_modules')
-  // The host build inlines zod/schemastery/dsh-brand; only these installation
-  // packages stay external, so they are the exact peer set.
   // The host artifacts externalize installation-provided packages plus zod.
   // Keep this list equal to the actual build: a stale manifest is a packaging bug.
   // Exact versions from the unmodified App manifest; a `*` range is not a
@@ -191,6 +191,7 @@ function checkManifest() {
     '@deepseek-ai/dsh-session': '0.2.2-alpha.2',
     '@deepseek-ai/dsh-subagent': '0.2.2-alpha.2',
     '@deepseek-ai/dsh-tools': '0.2.2-alpha.2',
+    '@deepseek-ai/dsh-typert-protocol': '0.2.2-alpha.2',
     '@deepseek-ai/schemastery': '3.18.6-alpha.1',
     zod: '4.4.3',
   }
@@ -222,11 +223,15 @@ function checkPatch(manifest) {
     ['fork-tools', `${manifest.name}/tools`],
     ['fork-management', `${manifest.name}/management`],
     ['fork-capacity', `${manifest.name}/capacity`],
+    ['fork-board', `${manifest.name}/board`],
   ]
   for (const [id, name] of expected) {
     const row = inserts.find(candidate => candidate.id === id)
     if (!row) fail(`patch missing ${id}`)
     else if (row.name !== name) fail(`patch ${id} name must be ${name} (got ${row.name})`)
+  }
+  if (inserts.find(row => row.id === 'fork-tools')?.config?.legacySendMessage !== false) {
+    fail('fork-tools must disable legacySendMessage')
   }
   const bare = inserts.filter(row => exactPackageSpecifier(row.name) === row.name)
   if (bare.length !== 1 || bare[0].id !== 'fork-runtime') {
@@ -244,6 +249,8 @@ function checkSources() {
     ['packages/experimental/client-ui-agent-team/src/client/management.js', 'management panel source'],
     ['management/index.js', 'management host source'],
     ['management/capacity.js', 'capacity host source'],
+    ['board/index.js', 'Board host source'],
+    ['board/contract.js', 'Board wire contract'],
   ]
   for (const [path, label] of markers) {
     if (!existsSync(join(root, path))) fail(`missing ${label}: ${path}`)
@@ -300,7 +307,7 @@ function checkDist(manifest, strict) {
   if (!hostSources.some(({ source }) => source.includes('teamForkCapability') || source.includes('local-dsh-agent-team-fork/1'))) {
     fail('host artifacts lack the fork capability marker check')
   }
-  for (const name of ['tools', 'management', 'capacity']) {
+  for (const name of ['tools', 'management', 'capacity', 'board']) {
     const source = readFileSync(join(root, 'dist', 'host', `${name}.js`), 'utf8')
     if (!source.includes('isForkTeamService') && !source.includes('teamForkCapability')) {
       fail(`dist/host/${name}.js does not consult the fork capability check`)

@@ -1,7 +1,9 @@
 import {
-  forkRuntimeConfigEntry,
+  forkRuntimeConfigEntry
+} from "./chunks/chunk-YMDOHOVD.js";
+import {
   isForkTeamService
-} from "./chunks/chunk-2LWEGNUA.js";
+} from "./chunks/chunk-56RCTXDR.js";
 
 // management/capacity.js
 var inject = ["agents", "commands", "configEditor"];

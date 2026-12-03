@@ -37,13 +37,14 @@ test('pre-dist and strict topology checks pass', () => {
 test('one exact root row owns the client; sub-path rows stay host-only', () => {
   const result = JSON.parse(run(join(root, 'tests', 'fixtures', 'compose.mjs')))
   const forkOnly = result.forkOnly
-  assert.deepEqual(forkOnly.forkRows.map(row => row.id).sort(), ['fork-capacity', 'fork-management', 'fork-runtime', 'fork-tools'])
+  assert.deepEqual(forkOnly.forkRows.map(row => row.id).sort(), ['fork-board', 'fork-capacity', 'fork-management', 'fork-runtime', 'fork-tools'])
+  assert.equal(forkOnly.forkRows.find(row => row.id === 'fork-tools').config.legacySendMessage, false)
   const forkClientRows = forkOnly.clientRows.filter(row => row.name === result.manifest.name)
   assert.equal(forkClientRows.length, 1)
   assert.equal(forkClientRows[0].clientCandidate, true)
   // Sub-path rows appear in the Loader but never as package-root client rows.
   const subpathIds = new Set(forkOnly.clientRows.map(row => row.id))
-  for (const id of ['fork-tools', 'fork-management', 'fork-capacity']) assert.equal(subpathIds.has(id), false)
+  for (const id of ['fork-tools', 'fork-management', 'fork-capacity', 'fork-board']) assert.equal(subpathIds.has(id), false)
   assert.deepEqual(forkOnly.teamServiceOwners, [result.manifest.name])
   assert.deepEqual(forkOnly.clientOwners, [result.manifest.name])
   assert.equal(result.forkPatchHasToolRestriction, false)

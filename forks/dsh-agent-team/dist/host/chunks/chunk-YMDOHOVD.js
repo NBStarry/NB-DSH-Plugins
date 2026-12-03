@@ -29,15 +29,8 @@ function forkManagementConfigEntry(ctx) {
   return activeEntry(ctx, FORK_MANAGEMENT_ROW_ID, FORK_MANAGEMENT_SPECIFIER, "Fork Team management");
 }
 
-// management/fork-capability.js
-var FORK_TEAM_CAPABILITY = "local-dsh-agent-team-fork/1";
-function isForkTeamService(ctx) {
-  return ctx?.get?.("agentTeams")?.teamForkCapability === FORK_TEAM_CAPABILITY;
-}
-
 export {
   POLICY_PACKAGE,
   forkRuntimeConfigEntry,
-  forkManagementConfigEntry,
-  isForkTeamService
+  forkManagementConfigEntry
 };

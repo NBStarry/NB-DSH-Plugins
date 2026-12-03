@@ -42,7 +42,7 @@ const javascript = result.outputFiles.find(file => file.path.endsWith('.js'))?.t
 const css = result.outputFiles.filter(file => file.path.endsWith('.css')).map(file => file.text).join('\n')
 assert(javascript, 'Build did not produce JavaScript')
 assert(result.outputFiles.every(file => /\.(js|css)$/.test(file.path)), 'Unexpected sidecar assets: single-file output required')
-assert(Object.keys(result.metafile.inputs).every(path => path.startsWith('packages/experimental/client-ui-agent-team/src/')), 'Unexpected bundled dependency outside the Client source')
+assert(Object.keys(result.metafile.inputs).every(path => path === 'board/contract.js' || path.startsWith('packages/experimental/client-ui-agent-team/src/')), 'Unexpected bundled dependency outside the Client source and Board wire contract')
 
 // Keep module evaluation lazy and stylesheet ownership tied to each Cordis scope.
 const output = `window.__ModuleLoader__.load({
@@ -70,8 +70,10 @@ new Script(output, { filename: 'client.js' })
 assert.equal(output.split('window.__ModuleLoader__.load(').length - 1, 1, 'Expected exactly one module factory')
 assert(!output.includes(resolve(runtime)) && !output.includes(root), 'Build paths leaked into browser output')
 assert(!/\brequire\(["'](?:node:|\/)/.test(output), 'Host or absolute-path require leaked into browser output')
+const externals = [...new Set(Object.values(result.metafile.outputs).flatMap(file => file.imports.filter(item => item.external).map(item => item.path)))].sort()
+const legal = new Set(['react', 'react-dom', 'react/jsx-runtime', 'zod', '@deepseek-ai/dsh-client-ui-primitives'])
+assert(externals.every(specifier => legal.has(specifier)), `Unexpected browser externals: ${externals.filter(specifier => !legal.has(specifier)).join(', ')}`)
 await mkdir(resolve(root, 'dist'), { recursive: true })
 await writeFile(resolve(root, 'dist/client.js'), output)
-const externals = [...new Set(Object.values(result.metafile.outputs).flatMap(file => file.imports.filter(item => item.external).map(item => item.path)))].sort()
 console.log(`Built dist/client.js (${Buffer.byteLength(output)} bytes; ${Buffer.byteLength(css)} embedded CSS bytes)`)
 console.log(`Runtime externals: ${externals.join(', ')}`)

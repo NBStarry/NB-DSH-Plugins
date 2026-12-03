@@ -185,6 +185,28 @@ describe('dsh-tool-team', () => {
     expect(interrupt).toHaveBeenCalledWith(lead, 'reviewer')
   })
 
+  it('omits legacy send_message and its hints for the Lead and teammates when disabled', async () => {
+    const { ctx, lead, fiber } = await setup(['hang'])
+    await fiber.dispose()
+    await ctx.plugin(toolTeam, { legacySendMessage: false })
+    const spawned = await execute(ctx, lead, 'spawn_teammate', {
+      name: 'worker', description: 'stay active', prompt: 'wait',
+    })
+    const childId = spawnedChildId(ctx, lead, spawned)
+    const child = await waitRunning(ctx, childId)
+    for (const agent of [lead, child]) {
+      const assembled = await assembly(ctx, agent)
+      expect(assembled.tools.map(schema => schema.name).filter(name => TOOL_NAMES.includes(name)).sort())
+        .toEqual(TOOL_NAMES.filter(name => name !== 'send_message'))
+      expect(renderPrompt(assembled)).not.toContain('send_message')
+      expect(renderContextSnapshot(assembled)).not.toContain('send_message')
+    }
+    ctx.agentTeams.interrupt(lead, 'worker')
+    await waitNoAgent(ctx, childId)
+    const result = await execute(ctx, lead, 'wait_agent', {})
+    expect(JSON.parse(text(result)).noProgress.message).toMatch(/^No other Team member.*team_task_list\.$/)
+  })
+
   it('omits interrupt tools and guidance for Leads and new teammates when disabled', async () => {
     const { ctx, lead, fiber } = await setup(['hang'])
     await fiber.dispose()
@@ -491,7 +513,7 @@ describe('dsh-tool-team', () => {
       timedOut: false,
       noProgress: {
         reason: 'no-active-peer',
-        message: 'No other Team member is running or provisioning. wait_agent cannot make progress or wake inactive teammates. Re-list with list_agents and team_task_list, then use send_message to wake each required inactive teammate before waiting again.',
+        message: 'No other Team member is running or provisioning. wait_agent cannot make progress or wake inactive teammates. Re-list with list_agents and team_task_list. Use send_message to wake each required inactive teammate before waiting again.',
       },
     })
     for (const timeout_ms of [9_999, 3_600_001, Number.MAX_SAFE_INTEGER + 1]) {

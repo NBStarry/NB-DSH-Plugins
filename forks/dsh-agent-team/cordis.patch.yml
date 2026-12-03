@@ -34,6 +34,7 @@
     - id: fork-tools
       name: '@local/dsh-agent-team-fork/tools'
       config:
+        legacySendMessage: false
         freshProvider: spawn
         forkProvider: fork
 
@@ -42,3 +43,6 @@
 
     - id: fork-capacity
       name: '@local/dsh-agent-team-fork/capacity'
+
+    - id: fork-board
+      name: '@local/dsh-agent-team-fork/board'

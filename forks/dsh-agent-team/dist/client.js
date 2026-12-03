@@ -9,9 +9,9 @@ var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
 var __getProtoOf = Object.getPrototypeOf;
 var __hasOwnProp = Object.prototype.hasOwnProperty;
-var __export = (target, all) => {
+var __export = (target2, all) => {
   for (var name in all)
-    __defProp(target, name, { get: all[name], enumerable: true });
+    __defProp(target2, name, { get: all[name], enumerable: true });
 };
 var __copyProps = (to, from, except, desc) => {
   if (from && typeof from === "object" || typeof from === "function") {
@@ -21,12 +21,12 @@ var __copyProps = (to, from, except, desc) => {
   }
   return to;
 };
-var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__getProtoOf(mod)) : {}, __copyProps(
+var __toESM = (mod, isNodeMode, target2) => (target2 = mod != null ? __create(__getProtoOf(mod)) : {}, __copyProps(
   // If the importer is in node compatibility mode or this is not an ESM
   // file that has been converted to a CommonJS file using a Babel-
   // compatible transform (i.e. "__esModule" has not been set), then set
   // "default" to the CommonJS "module.exports" for node compatibility.
-  isNodeMode || !mod || !mod.__esModule ? __defProp(target, "default", { value: mod, enumerable: true }) : target,
+  isNodeMode || !mod || !mod.__esModule ? __defProp(target2, "default", { value: mod, enumerable: true }) : target2,
   mod
 ));
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
@@ -38,6 +38,963 @@ __export(index_exports, {
   inject: () => inject
 });
 module.exports = __toCommonJS(index_exports);
+
+// packages/experimental/client-ui-agent-team/src/client/mount.ts
+var import_react4 = require("react");
+
+// packages/experimental/client-ui-agent-team/src/client/board-adapter.ts
+var import_react = require("react");
+
+// board/contract.js
+var import_zod = require("zod");
+var PACKAGE = "@local/dsh-agent-team-fork";
+var obj = import_zod.z.strictObject;
+var id = import_zod.z.string().min(1);
+var seq = import_zod.z.number().int().nonnegative();
+var time = import_zod.z.iso.datetime();
+var targetPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+var target = import_zod.z.string().max(64).regex(targetPattern);
+var text = import_zod.z.string().min(1).max(16e3).refine((s) => !!s.trim(), "message is blank");
+var status = import_zod.z.enum(["pending", "in_progress", "blocked", "done"]);
+var title = import_zod.z.string().max(120);
+var goal = import_zod.z.string().max(2e3);
+var groupFields = { id, title, status, owners: import_zod.z.array(target), summary: goal };
+var groupInput = obj({ ...groupFields, updatedAt: time.optional() });
+var bulk = { title: title.optional(), goal: goal.optional(), groups: import_zod.z.array(groupInput).max(32).optional() };
+var milestone = obj({ text, groupId: id.optional() });
+var progressPatchSchema = obj({
+  ...bulk,
+  expectedRevision: seq.optional(),
+  groupUpdate: obj({ id, status: status.optional(), summary: goal.optional() }).optional(),
+  milestone: milestone.optional()
+});
+var overviewSchema = obj({
+  title,
+  goal,
+  groups: import_zod.z.array(obj({ ...groupFields, updatedAt: time })).max(32),
+  milestones: import_zod.z.array(milestone.extend({ seq: seq.positive(), time, author: target })).max(100),
+  revision: seq,
+  updatedAt: time.nullable()
+});
+var postSchema = obj({
+  seq: seq.positive(),
+  id,
+  time,
+  author: target,
+  kind: import_zod.z.enum(["brief", "update", "discussion", "decision", "user"]),
+  text,
+  mentions: import_zod.z.array(target),
+  deliveries: import_zod.z.array(obj({ target, status: import_zod.z.enum(["delivered", "failed"]), error: import_zod.z.string().optional() }))
+});
+var memberSchema = obj({
+  id,
+  name: target,
+  role: import_zod.z.enum(["lead", "teammate"]),
+  status: import_zod.z.enum(["running", "inactive", "provisioning", "failed"]),
+  description: import_zod.z.string().optional(),
+  provider: import_zod.z.string().optional(),
+  context: import_zod.z.enum(["fresh", "fork"]).optional(),
+  model: import_zod.z.string().optional(),
+  diagnostics: import_zod.z.array(import_zod.z.string()).optional()
+});
+var taskSchema = obj({
+  id,
+  revision: seq,
+  subject: id,
+  description: import_zod.z.string(),
+  status: import_zod.z.enum(["pending", "in_progress", "completed", "deleted"]),
+  blockedBy: import_zod.z.array(id),
+  writeScopes: import_zod.z.array(id),
+  ownerName: id.optional(),
+  ready: import_zod.z.boolean(),
+  writeScopeWarnings: import_zod.z.array(import_zod.z.string()),
+  archived: import_zod.z.boolean(),
+  archivedAt: import_zod.z.string().optional()
+});
+var activitySchema = obj({ running: import_zod.z.boolean(), waitingApproval: import_zod.z.boolean(), pendingTool: import_zod.z.string().nullable(), lastActivityText: import_zod.z.string(), updatedAt: time.nullable() });
+var snapshotSchema = obj({
+  teamId: id.nullable(),
+  leadSessionId: id.nullable(),
+  writable: import_zod.z.boolean(),
+  isTeam: import_zod.z.boolean(),
+  overview: overviewSchema,
+  posts: import_zod.z.array(postSchema).max(500),
+  members: import_zod.z.array(memberSchema),
+  tasks: import_zod.z.array(taskSchema),
+  activity: import_zod.z.record(id, activitySchema),
+  latestBoardSeq: seq
+});
+var session = obj({ sessionId: id });
+var requests = {
+  snapshot: session,
+  watch: session,
+  postUserMessage: session.extend({ message: text, mentions: import_zod.z.array(target).optional(), notify: import_zod.z.boolean().optional() }),
+  updateOverview: session.extend({ ...bulk, expectedRevision: seq }),
+  interruptMember: session.extend({ target })
+};
+var codec = (name, schema) => ({ mode: "strict", typeSymbol: `${PACKAGE}#teamBoard/${name}`, create: () => schema });
+var descriptors = Object.entries(requests).map(([method, schema]) => ({
+  id: `${PACKAGE}#teamBoard/${method}`,
+  service: "teamBoard",
+  namespace: "teamBoard",
+  method,
+  invocation: { kind: "direct" },
+  parameters: [{ name: "request", wire: "request", source: "json", codec: codec(`${method}:request`, schema) }],
+  ...method === "watch" ? { mode: "stream", cancellation: { parameter: "signal" } } : {},
+  result: codec("Snapshot", snapshotSchema)
+}));
+var remoteContribution = { package: PACKAGE, descriptors };
+
+// packages/experimental/client-ui-agent-team/src/client/board-adapter.ts
+var INITIAL = { status: "loading", snapshot: null, lastError: null, unreadCount: 0 };
+var CONFLICT = "team-board/revision-conflict";
+function asError(cause) {
+  if (cause instanceof Error) return cause;
+  const error = cause;
+  return Object.assign(new Error(error?.message ?? String(cause)), { code: error?.code });
+}
+function unavailable() {
+  return Object.assign(new Error("Team Board is unavailable on this Host."), { code: "team-board/unavailable" });
+}
+function newer(next, current) {
+  return current?.isTeam && next.isTeam && next.teamId === current.teamId && next.latestBoardSeq >= current.latestBoardSeq && next.overview.revision >= current.overview.revision && (next.latestBoardSeq > current.latestBoardSeq || next.overview.revision > current.overview.revision);
+}
+function isUnavailable(error) {
+  return ["team-board/unavailable", "gateway/method-unavailable", "gateway/service-unavailable", "gateway/invocation-unavailable", "gateway/endpoint-not-found"].includes(error.code ?? "");
+}
+function decode(reply) {
+  if (!reply.ok) throw asError(reply.error);
+  return snapshotSchema.parse(reply.value);
+}
+function createBoardAdapter(remote) {
+  const entries = /* @__PURE__ */ new Map();
+  const readCursors = /* @__PURE__ */ new Map();
+  let closed = false, mounting, unmount;
+  const get = (id2) => {
+    let entry = entries.get(id2);
+    if (!entry) {
+      const cursor = readCursors.get(id2);
+      entry = {
+        state: INITIAL,
+        listeners: /* @__PURE__ */ new Set(),
+        viewing: 0,
+        lastRead: cursor?.seq ?? 0,
+        teamId: cursor?.teamId,
+        generation: 0,
+        watching: false
+      };
+      entries.set(id2, entry);
+    }
+    return entry;
+  };
+  function set(entry, state) {
+    entry.state = state;
+    for (const listener of entry.listeners) listener();
+  }
+  function emit(entry, snapshot) {
+    const current = entry.state.snapshot;
+    if (snapshot.isTeam && current?.isTeam && snapshot.teamId === current.teamId && (snapshot.latestBoardSeq < current.latestBoardSeq || snapshot.overview.revision < current.overview.revision)) return;
+    if (snapshot.teamId && snapshot.teamId !== entry.teamId) {
+      entry.teamId = snapshot.teamId;
+      entry.lastRead = 0;
+    }
+    if (snapshot.isTeam && entry.viewing) entry.lastRead = snapshot.latestBoardSeq;
+    set(entry, {
+      status: "ready",
+      snapshot,
+      lastError: null,
+      unreadCount: snapshot.isTeam ? Math.max(0, snapshot.latestBoardSeq - entry.lastRead) : 0
+    });
+  }
+  function fail(entry, cause) {
+    const lastError = asError(cause);
+    set(entry, { ...entry.state, status: isUnavailable(lastError) ? "unavailable" : "error", lastError });
+  }
+  async function service() {
+    if (closed || !remote?.$mount) throw unavailable();
+    mounting ??= Promise.resolve().then(() => remote.$mount(remoteContribution)).then((dispose) => {
+      if (closed) return dispose();
+      unmount = dispose;
+    }).catch((error) => {
+      mounting = void 0;
+      throw error;
+    });
+    await mounting;
+    if (closed || !remote.teamBoard) throw unavailable();
+    return remote.teamBoard;
+  }
+  function stop(entry) {
+    ++entry.generation;
+    entry.watching = false;
+    const watch = entry.watch;
+    entry.watch = void 0;
+    watch?.dispose();
+  }
+  function start(id2, entry) {
+    if (closed || entry.watching || !entry.listeners.size) return;
+    const generation = ++entry.generation;
+    const live = () => generation === entry.generation && !closed;
+    entry.watching = true;
+    set(entry, { ...entry.state, status: "loading", lastError: null });
+    void (async () => {
+      let watch, first = true;
+      try {
+        const api = await service();
+        if (!live()) return;
+        watch = entry.watch = api.watch({ sessionId: id2 });
+        for await (const frame of watch) {
+          if (!live()) return;
+          const snapshot = snapshotSchema.parse(frame);
+          if (first && snapshot.isTeam && entry.state.status === "loading") {
+            entry.state = { ...entry.state, snapshot: null };
+            entry.lastRead = Math.min(entry.lastRead, snapshot.latestBoardSeq);
+          }
+          first = false;
+          emit(entry, snapshot);
+          if (!snapshot.isTeam) return;
+        }
+        if (live()) throw new Error("Team Board live stream ended. Refresh to reconnect.");
+      } catch (error) {
+        if (live()) fail(entry, error);
+      } finally {
+        if (live()) {
+          entry.watching = false;
+          entry.watch = void 0;
+          watch?.dispose();
+        }
+      }
+    })();
+  }
+  async function refresh(id2) {
+    const entry = entries.get(id2);
+    const generation = entry?.generation;
+    const previous = entry?.state.snapshot;
+    try {
+      const snapshot = decode(await (await service()).snapshot({ sessionId: id2 }));
+      if (entry && !closed && entry.generation === generation) {
+        if (entry.state.snapshot === previous || newer(snapshot, entry.state.snapshot)) emit(entry, snapshot);
+        if (snapshot.isTeam && !entry.watching) start(id2, entry);
+      }
+    } catch (error) {
+      if (entry && !closed && entry.generation === generation && !entry.watching) fail(entry, error);
+    }
+  }
+  function markRead(id2) {
+    const entry = entries.get(id2);
+    if (!entry?.state.snapshot?.isTeam) return;
+    entry.lastRead = entry.state.snapshot.latestBoardSeq;
+    if (entry.state.unreadCount) set(entry, { ...entry.state, unreadCount: 0 });
+  }
+  async function mutate(id2, request) {
+    const entry = entries.get(id2), generation = entry?.generation, previous = entry?.state.snapshot;
+    try {
+      const snapshot = decode(await request(await service()));
+      if (entry && !closed && entry.generation === generation && (entry.state.snapshot === previous || newer(snapshot, entry.state.snapshot))) emit(entry, snapshot);
+      return snapshot;
+    } catch (cause) {
+      const error = asError(cause);
+      if (!closed && error.code === CONFLICT) await refresh(id2);
+      throw error;
+    }
+  }
+  return {
+    getSnapshot: (id2) => entries.get(id2)?.state ?? INITIAL,
+    subscribe(id2, listener) {
+      if (closed) return () => {
+      };
+      const entry = get(id2);
+      entry.listeners.add(listener);
+      if (entry.listeners.size === 1) start(id2, entry);
+      return () => {
+        entry.listeners.delete(listener);
+        if (entry.listeners.size || entries.get(id2) !== entry) return;
+        stop(entry);
+        entries.delete(id2);
+        if (!entry.teamId) return;
+        readCursors.delete(id2);
+        readCursors.set(id2, { teamId: entry.teamId, seq: entry.lastRead });
+        if (readCursors.size > 128) readCursors.delete(readCursors.keys().next().value);
+      };
+    },
+    setDiscussionVisible(id2) {
+      const entry = get(id2);
+      ++entry.viewing;
+      markRead(id2);
+      return () => {
+        --entry.viewing;
+      };
+    },
+    markRead,
+    refresh,
+    postUserMessage: (id2, req) => mutate(id2, (api) => api.postUserMessage({ ...req, sessionId: id2 })),
+    updateOverview: (id2, req) => mutate(id2, (api) => api.updateOverview({ ...req, sessionId: id2 })),
+    interruptMember: (id2, target2) => mutate(id2, (api) => api.interruptMember({ sessionId: id2, target: target2 })),
+    sessionChanged(id2) {
+      const entry = entries.get(id2);
+      if (entry?.state.snapshot?.isTeam === false && !entry.watching) start(id2, entry);
+    },
+    reset() {
+      for (const [id2, entry] of entries) {
+        stop(entry);
+        start(id2, entry);
+      }
+    },
+    async dispose() {
+      closed = true;
+      for (const entry of entries.values()) stop(entry);
+      entries.clear();
+      readCursors.clear();
+      await mounting?.catch(() => {
+      });
+      await unmount?.();
+    }
+  };
+}
+function useBoardState(adapter, sessionId) {
+  const subscribe = (0, import_react.useCallback)((listener) => adapter.subscribe(sessionId, listener), [adapter, sessionId]);
+  const snapshot = (0, import_react.useCallback)(() => adapter.getSnapshot(sessionId), [adapter, sessionId]);
+  return (0, import_react.useSyncExternalStore)(subscribe, snapshot);
+}
+
+// packages/experimental/client-ui-agent-team/src/client/TeamBoardPane.tsx
+var import_react2 = require("react");
+
+// packages/experimental/client-ui-agent-team/src/client/TeamBoardPane.module.css
+var TeamBoardPane_default = {
+  root: "TeamBoardPane_root",
+  header: "TeamBoardPane_header",
+  cardHeader: "TeamBoardPane_cardHeader",
+  row: "TeamBoardPane_row",
+  filters: "TeamBoardPane_filters",
+  toolbar: "TeamBoardPane_toolbar",
+  composer: "TeamBoardPane_composer",
+  title: "TeamBoardPane_title",
+  shortcut: "TeamBoardPane_shortcut",
+  posts: "TeamBoardPane_posts",
+  primary: "TeamBoardPane_primary",
+  danger: "TeamBoardPane_danger",
+  error: "TeamBoardPane_error",
+  errorNotice: "TeamBoardPane_errorNotice",
+  overview: "TeamBoardPane_overview",
+  discussion: "TeamBoardPane_discussion",
+  field: "TeamBoardPane_field",
+  section: "TeamBoardPane_section",
+  progress: "TeamBoardPane_progress",
+  list: "TeamBoardPane_list",
+  grid: "TeamBoardPane_grid",
+  muted: "TeamBoardPane_muted",
+  card: "TeamBoardPane_card",
+  hero: "TeamBoardPane_hero",
+  empty: "TeamBoardPane_empty",
+  published: "TeamBoardPane_published",
+  notice: "TeamBoardPane_notice",
+  badge: "TeamBoardPane_badge",
+  chip: "TeamBoardPane_chip",
+  text: "TeamBoardPane_text",
+  mention: "TeamBoardPane_mention"
+};
+
+// packages/experimental/client-ui-agent-team/src/client/TeamBoardPane.tsx
+var import_jsx_runtime = require("react/jsx-runtime");
+var taskStatuses = ["in_progress", "pending", "completed"];
+var postKinds = ["brief", "update", "discussion", "decision", "user"];
+var messageLimit = 16e3;
+var bottomDistance = 64;
+var mentionPattern = /(?<![\w@.+-])@([a-z0-9]+(?:-[a-z0-9]+)*)(?![\w@-])/gu;
+var isReachable = (member) => member.status === "running" || member.status === "inactive";
+var memberActivity = (snapshot, member) => Object.hasOwn(snapshot.activity, member.id) ? snapshot.activity[member.id] : void 0;
+var isRunning = (snapshot, member) => isReachable(member) && (member.status === "running" || memberActivity(snapshot, member)?.running === true);
+var isRevisionConflict = (error) => error?.code === "team-board/revision-conflict";
+var errorMessage = (error) => error instanceof Error ? error.message : String(error);
+var handles = (names) => names.map((name) => `@${name}`).join(", ");
+function expectedRecipients(text2, members, announceOnly) {
+  if (announceOnly || !text2.trim()) return [];
+  const reachable = members.filter(isReachable).map((member) => member.name);
+  const mentions = new Set(Array.from(text2.matchAll(mentionPattern), (match) => match[1]).filter((name) => name.length <= 64));
+  if (!mentions.size) mentions.add("lead");
+  return reachable.filter((name) => mentions.has("all") || mentions.has(name));
+}
+function Time({ value }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("time", { className: TeamBoardPane_default.muted, dateTime: value, title: value, children: new Date(value).toLocaleString() });
+}
+function authorLabel(name, t) {
+  return name === "user" ? t("board.user") : `@${name}`;
+}
+function entryBadge(snapshot, unreadCount, t) {
+  if (!snapshot?.isTeam) return null;
+  if (unreadCount > 0) return { count: unreadCount, label: t("board.unread", { count: unreadCount }) };
+  const count = snapshot.members.filter((member) => isRunning(snapshot, member)).length;
+  return count ? { count, label: t("board.runningCount", { count }) } : null;
+}
+function TeamBoardTitle({ adapter, sessionId, t }) {
+  const { snapshot, unreadCount } = useBoardState(adapter, sessionId);
+  const badge = entryBadge(snapshot, unreadCount, t);
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: TeamBoardPane_default.title, children: [
+    t("board.title"),
+    badge && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.badge, title: badge.label, children: badge.count })
+  ] });
+}
+function TeamBoardShortcut({ adapter, sessionId, t, onOpen }) {
+  const { snapshot, unreadCount } = useBoardState(adapter, sessionId);
+  const title2 = t("board.title");
+  const badge = entryBadge(snapshot, unreadCount, t);
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
+    "button",
+    {
+      type: "button",
+      className: TeamBoardPane_default.shortcut,
+      title: t("board.guideDesc"),
+      onClick: onOpen,
+      "aria-label": badge ? `${title2} \xB7 ${badge.label}` : title2,
+      children: [
+        title2,
+        badge && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.badge, "aria-hidden": "true", children: badge.count })
+      ]
+    }
+  );
+}
+function TeamBoardPane({ adapter, sessionId, visible = true, t, openTeammate }) {
+  const { snapshot, status: status2, lastError, unreadCount } = useBoardState(adapter, sessionId);
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: TeamBoardPane_default.root, "aria-label": t("board.title"), hidden: !visible, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: TeamBoardPane_default.header, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: t("board.title") }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", disabled: status2 === "loading", onClick: () => {
+        void adapter.refresh(sessionId);
+      }, children: t("board.refresh") })
+    ] }),
+    status2 === "loading" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamBoardPane_default.notice, role: "status", children: t("board.loading") }),
+    status2 === "error" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamBoardPane_default.errorNotice, role: "alert", children: t("board.error", { message: lastError?.message ?? t("board.unavailable") }) }),
+    status2 === "unavailable" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamBoardPane_default.notice, role: "status", children: t("board.unavailable") }),
+    snapshot && (snapshot.isTeam ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+      TeamViews,
+      {
+        ...{ adapter, sessionId, t, openTeammate, visible, snapshot, unreadCount },
+        writable: status2 === "ready" && snapshot.writable
+      },
+      JSON.stringify([sessionId, snapshot.teamId])
+    ) : status2 === "ready" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.empty, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { children: t("board.nonTeam") }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: t("board.nonTeamGuide") })
+    ] }))
+  ] });
+}
+function TeamViews(props) {
+  const { t, snapshot, writable, visible, adapter, sessionId, unreadCount } = props;
+  const [discussion, setDiscussion] = (0, import_react2.useState)(false);
+  const [message, setMessage] = (0, import_react2.useState)("");
+  const [mentionFocus, setMentionFocus] = (0, import_react2.useState)(0);
+  const visibleDiscussion = visible && discussion;
+  const tasks = activeTasks(snapshot);
+  const done = tasks.filter((task) => task.status === "completed").length;
+  (0, import_react2.useEffect)(() => {
+    if (!visibleDiscussion) return;
+    const cleanup = adapter.setDiscussionVisible(sessionId);
+    void adapter.markRead(sessionId);
+    return cleanup;
+  }, [adapter, sessionId, visibleDiscussion]);
+  function mentionMember(name) {
+    if (!writable) return;
+    const suffix = `@${name} `;
+    setMessage((current) => {
+      const separator = current && !/\s$/u.test(current) ? "\n" : "";
+      const next = current + separator + suffix;
+      return next.length <= messageLimit ? next : current;
+    });
+    setMentionFocus((count) => count + 1);
+    setDiscussion(true);
+  }
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.toolbar, role: "group", "aria-label": t("board.title"), children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", "aria-pressed": !discussion, onClick: () => setDiscussion(false), children: [
+        t("board.overview"),
+        tasks.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: TeamBoardPane_default.badge, "aria-hidden": "true", title: t("board.tasksDone", { done, total: tasks.length }), children: [
+          done,
+          "/",
+          tasks.length
+        ] })
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", "aria-pressed": discussion, onClick: () => setDiscussion(true), children: [
+        t("board.discussion"),
+        !discussion && unreadCount > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.badge, "aria-hidden": "true", title: t("board.unread", { count: unreadCount }), children: unreadCount })
+      ] })
+    ] }),
+    !snapshot.writable && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamBoardPane_default.notice, role: "status", children: t("board.readOnly") }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.overview, hidden: discussion, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(OverviewEditor, { ...props }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(TeamProgress, { ...{ snapshot, t } }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(NativeTasks, { ...{ snapshot, t } }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: TeamBoardPane_default.section, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { children: t("roster") }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: TeamBoardPane_default.grid, children: snapshot.members.map((member) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(MemberCard, { ...props, ...{ member, mentionMember } }, member.id)) })
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: TeamBoardPane_default.section, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { children: t("board.milestones") }),
+        snapshot.overview.milestones.length === 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamBoardPane_default.muted, children: t("board.noMilestones") }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ol", { className: TeamBoardPane_default.list, children: [...snapshot.overview.milestones].sort((a, b) => b.seq - a.seq).map((milestone2) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { className: TeamBoardPane_default.card, children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.row, children: [
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { children: authorLabel(milestone2.author, t) }),
+            milestone2.groupId && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.badge, children: snapshot.overview.groups.find((group) => group.id === milestone2.groupId)?.title || milestone2.groupId }),
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Time, { value: milestone2.time })
+          ] }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamBoardPane_default.text, children: milestone2.text })
+        ] }, milestone2.seq)) })
+      ] })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Discussion, { ...props, shown: discussion, active: Boolean(visibleDiscussion), ...{ message, setMessage, mentionFocus } })
+  ] });
+}
+function OverviewEditor({ snapshot, adapter, sessionId, t, writable }) {
+  const { overview } = snapshot;
+  const [draft, setDraft] = (0, import_react2.useState)(null);
+  const [saving, setSaving] = (0, import_react2.useState)(false);
+  const [conflict, setConflict] = (0, import_react2.useState)(false);
+  const [error, setError] = (0, import_react2.useState)(null);
+  const saveLock = (0, import_react2.useRef)(false);
+  const titleInput = (0, import_react2.useRef)(null);
+  const editButton = (0, import_react2.useRef)(null);
+  const titleChanged = draft !== null && draft.title !== draft.base.title;
+  const goalChanged = draft !== null && draft.goal !== draft.base.goal;
+  async function save() {
+    if (!draft || saveLock.current || !writable || conflict || !titleChanged && !goalChanged) return;
+    saveLock.current = true;
+    setSaving(true);
+    setError(null);
+    try {
+      await adapter.updateOverview(sessionId, {
+        expectedRevision: draft.base.revision,
+        ...titleChanged ? { title: draft.title } : {},
+        ...goalChanged ? { goal: draft.goal } : {}
+      });
+      setDraft(null);
+    } catch (cause) {
+      if (isRevisionConflict(cause)) setConflict(true);
+      else setError(errorMessage(cause));
+    } finally {
+      saveLock.current = false;
+      setSaving(false);
+    }
+  }
+  function rebase() {
+    if (!draft || !conflict || !writable || saving || overview.revision === draft.base.revision) return;
+    setDraft({ base: overview, title: titleChanged ? draft.title : overview.title, goal: goalChanged ? draft.goal : overview.goal });
+    setConflict(false);
+  }
+  const editing = draft !== null;
+  (0, import_react2.useLayoutEffect)(() => {
+    if (editing) titleInput.current?.focus();
+  }, [editing]);
+  const headingId = (0, import_react2.useId)();
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: TeamBoardPane_default.hero, "aria-labelledby": headingId, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.cardHeader, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { id: headingId, children: t("board.goal") }),
+      !draft && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", ref: editButton, disabled: !writable, onClick: () => {
+        setError(null);
+        setConflict(false);
+        setDraft({ base: overview, title: overview.title, goal: overview.goal });
+      }, children: t("board.edit") })
+    ] }),
+    (!draft || conflict) && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.published, children: [
+      conflict && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h4", { children: t("board.published") }),
+      overview.title && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { children: overview.title }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamBoardPane_default.text, children: overview.goal || t("board.noGoal") }),
+      overview.updatedAt && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Time, { value: overview.updatedAt })
+    ] }),
+    draft && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", { className: TeamBoardPane_default.section, onSubmit: (event) => {
+      event.preventDefault();
+      void save();
+    }, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: TeamBoardPane_default.field, children: [
+        t("board.teamTitle"),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+          "input",
+          {
+            ref: titleInput,
+            value: draft.title,
+            maxLength: 120,
+            disabled: !writable || saving,
+            onChange: (event) => setDraft({ ...draft, title: event.target.value })
+          }
+        )
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: TeamBoardPane_default.field, children: [
+        t("board.goal"),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+          "textarea",
+          {
+            rows: 4,
+            value: draft.goal,
+            maxLength: 2e3,
+            disabled: !writable || saving,
+            onChange: (event) => setDraft({ ...draft, goal: event.target.value })
+          }
+        )
+      ] }),
+      conflict && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamBoardPane_default.error, role: "alert", children: t("board.conflict") }),
+      error && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamBoardPane_default.error, role: "alert", children: t("board.saveError", { message: error }) }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.row, children: [
+        conflict && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", onClick: rebase, disabled: !writable || saving || overview.revision === draft.base.revision, children: t("board.useLatestRevision") }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "submit", className: TeamBoardPane_default.primary, disabled: !writable || saving || conflict || !titleChanged && !goalChanged, children: t(saving ? "board.saving" : "board.save") }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", disabled: saving, onClick: () => {
+          setDraft(null);
+          setConflict(false);
+          requestAnimationFrame(() => editButton.current?.focus());
+        }, children: t("board.cancel") })
+      ] })
+    ] })
+  ] });
+}
+function Progress({ label, done, total }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.field, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: label }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("progress", { "aria-label": label, max: Math.max(1, total), value: done })
+  ] });
+}
+function TeamProgress({ snapshot, t }) {
+  const { overview: { groups } } = snapshot;
+  const tasks = activeTasks(snapshot);
+  const doneGroups = groups.filter((group) => group.status === "done").length;
+  const doneTasks = tasks.filter((task) => task.status === "completed").length;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: TeamBoardPane_default.section, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { children: t("board.progress") }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.progress, children: [
+        groups.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Progress, { label: t("board.groupsDone", { done: doneGroups, total: groups.length }), done: doneGroups, total: groups.length }),
+        tasks.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Progress, { label: t("board.tasksDone", { done: doneTasks, total: tasks.length }), done: doneTasks, total: tasks.length }),
+        groups.length === 0 && tasks.length === 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: TeamBoardPane_default.muted, children: [
+          t("board.groupsDone", { done: 0, total: 0 }),
+          " \xB7 ",
+          t("board.tasksDone", { done: 0, total: 0 })
+        ] })
+      ] })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: TeamBoardPane_default.section, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { children: t("board.groups") }),
+      groups.length === 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamBoardPane_default.muted, children: t("board.noGroups") }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: TeamBoardPane_default.grid, children: groups.map((group) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("article", { className: TeamBoardPane_default.card, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: TeamBoardPane_default.cardHeader, children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h4", { children: group.title || group.id }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.badge, "data-tone": group.status === "blocked" ? "warn" : group.status === "done" ? "success" : void 0, children: t(`board.groupStatus.${group.status}`) })
+        ] }),
+        group.summary && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamBoardPane_default.text, children: group.summary }),
+        group.owners.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: TeamBoardPane_default.muted, children: [
+          t("owner"),
+          ": ",
+          handles(group.owners)
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Time, { value: group.updatedAt })
+      ] }, group.id)) })
+    ] })
+  ] });
+}
+function activeTasks(snapshot) {
+  return snapshot.tasks.filter((task) => !task.archived && task.status !== "deleted");
+}
+function NativeTasks({ snapshot, t }) {
+  const [status2, setStatus] = (0, import_react2.useState)("");
+  const tasks = activeTasks(snapshot);
+  const matching = tasks.filter((task) => !status2 || status2 === task.status);
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: TeamBoardPane_default.section, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: TeamBoardPane_default.cardHeader, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { children: t("tasks") }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: TeamBoardPane_default.row, children: [
+        t("board.taskFilter"),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", { value: status2, onChange: (event) => setStatus(event.target.value), children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: "", children: t("board.all") }),
+          taskStatuses.map((value) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value, children: t(`status.${value}`) }, value))
+        ] })
+      ] })
+    ] }),
+    matching.length === 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamBoardPane_default.muted, children: t(tasks.length ? "board.noMatchingTasks" : "empty") }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: TeamBoardPane_default.list, children: matching.map((task) => task.status !== "deleted" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { className: TeamBoardPane_default.card, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.cardHeader, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { children: task.subject }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.badge, "data-tone": task.status === "completed" ? "success" : void 0, children: t(`status.${task.status}`) })
+      ] }),
+      task.description && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamBoardPane_default.text, children: task.description }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.row, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: TeamBoardPane_default.muted, children: [
+          task.id,
+          " \xB7 ",
+          t("owner"),
+          ": ",
+          task.ownerName ? `@${task.ownerName}` : t("unowned")
+        ] }),
+        task.status === "pending" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.badge, "data-tone": task.ready ? "success" : "warn", children: t(task.ready ? "ready" : "blocked") })
+      ] }),
+      task.blockedBy.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: TeamBoardPane_default.muted, children: [
+        t("blockedBy"),
+        ": ",
+        task.blockedBy.join(", ")
+      ] })
+    ] }, task.id)) })
+  ] });
+}
+function MemberCard({ member, snapshot, adapter, sessionId, t, openTeammate, writable, mentionMember }) {
+  const [interrupting, setInterrupting] = (0, import_react2.useState)(false);
+  const [error, setError] = (0, import_react2.useState)(null);
+  const interruptLock = (0, import_react2.useRef)(false);
+  const activity = memberActivity(snapshot, member);
+  const reachable = isReachable(member);
+  const running = isRunning(snapshot, member);
+  const approval = activity?.waitingApproval === true;
+  const status2 = approval ? "board.approval" : running ? "memberStatus.running" : `memberStatus.${member.status}`;
+  const leadId = snapshot.leadSessionId;
+  const canOpen = Boolean(leadId && reachable);
+  async function open() {
+    if (!leadId || !canOpen) return;
+    setError(null);
+    try {
+      await openTeammate(leadId, member.id);
+    } catch (cause) {
+      setError({ key: "board.openError", message: errorMessage(cause) });
+    }
+  }
+  async function interrupt() {
+    if (!writable || !running || member.role !== "teammate" || interruptLock.current) return;
+    interruptLock.current = true;
+    setInterrupting(true);
+    setError(null);
+    try {
+      await adapter.interruptMember(sessionId, member.name);
+    } catch (cause) {
+      setError({ key: "board.interruptError", message: errorMessage(cause) });
+    } finally {
+      interruptLock.current = false;
+      setInterrupting(false);
+    }
+  }
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("article", { className: TeamBoardPane_default.card, "aria-label": `@${member.name}`, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: TeamBoardPane_default.cardHeader, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h4", { children: [
+        "@",
+        member.name
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.badge, "data-tone": approval ? "warn" : running ? "success" : void 0, children: t(status2) })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: TeamBoardPane_default.muted, children: [
+      t(`board.role.${member.role}`),
+      " \xB7 ",
+      t("model"),
+      ": ",
+      member.model ?? t("board.notSpecified")
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: TeamBoardPane_default.text, children: [
+      t("board.responsibility"),
+      ": ",
+      member.description || t("board.notSpecified")
+    ] }),
+    activity?.pendingTool && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: TeamBoardPane_default.muted, children: [
+      t("board.pendingTool"),
+      ": ",
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { children: activity.pendingTool })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: TeamBoardPane_default.muted, children: [
+      activity?.lastActivityText ? `${t("board.lastActivity")}: ${activity.lastActivityText}` : t("board.noActivity"),
+      activity?.updatedAt && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+        " \xB7 ",
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Time, { value: activity.updatedAt })
+      ] })
+    ] }),
+    error && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamBoardPane_default.error, role: "alert", children: t(error.key, { message: error.message }) }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.row, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", disabled: !canOpen, onClick: () => {
+        void open();
+      }, children: t("open") }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", disabled: !writable || !reachable, onClick: () => mentionMember(member.name), children: t("board.mention") }),
+      member.role === "teammate" && (running || interrupting) && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: TeamBoardPane_default.danger, disabled: !writable || !running || interrupting, onClick: () => {
+        void interrupt();
+      }, children: t(interrupting ? "board.interrupting" : "board.interrupt") })
+    ] })
+  ] });
+}
+function highlightMentions(text2) {
+  return text2.split(/((?<![\w@.+-])@[a-z0-9]+(?:-[a-z0-9]+)*(?![\w@-]))/gu).map((part, index) => index % 2 && part.length <= 65 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("mark", { className: TeamBoardPane_default.mention, children: part }, index) : part);
+}
+var PostText = (0, import_react2.memo)(function PostText2({ text: text2 }) {
+  const blocks = [];
+  let cursor = 0;
+  let opening;
+  for (const fence of text2.matchAll(/^```([^\r\n]*)\r?($|\n)/gmu)) {
+    if (!opening) {
+      opening = fence;
+    } else if (!fence[1].trim()) {
+      const start = opening.index ?? 0;
+      const end = fence.index ?? text2.length;
+      const preceding = text2.slice(cursor, start);
+      if (preceding) blocks.push(/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: highlightMentions(preceding) }, cursor));
+      blocks.push(/* @__PURE__ */ (0, import_jsx_runtime.jsx)("pre", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { children: text2.slice(start + opening[0].length, end) }) }, "code-" + start));
+      cursor = end + fence[0].length;
+      opening = void 0;
+    }
+  }
+  if (cursor < text2.length) blocks.push(/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: highlightMentions(text2.slice(cursor)) }, cursor));
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: TeamBoardPane_default.text, children: blocks });
+});
+function PostCard({ post, t }) {
+  const targets = /* @__PURE__ */ new Set([...post.mentions, ...post.deliveries.map((delivery) => delivery.target)]);
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("article", { className: TeamBoardPane_default.card, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: TeamBoardPane_default.cardHeader, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.row, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: TeamBoardPane_default.muted, children: [
+          "#",
+          post.seq
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { children: authorLabel(post.author, t) }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.badge, children: t(`board.kind.${post.kind}`) })
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Time, { value: post.time })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PostText, { text: post.text }),
+    targets.size ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: TeamBoardPane_default.row, "aria-label": t("board.recipients"), children: [...targets].map((target2) => {
+      const delivery = post.deliveries.find((row) => row.target === target2);
+      return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: TeamBoardPane_default.badge, "data-tone": delivery?.status === "failed" ? "warn" : void 0, title: delivery?.error, children: [
+        "@",
+        target2,
+        " \xB7 ",
+        t(`board.delivery.${delivery?.status ?? "unconfirmed"}`)
+      ] }, target2);
+    }) }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamBoardPane_default.muted, children: t("board.delivery.none") })
+  ] });
+}
+function Discussion({ shown, active, snapshot, t, sessionId, adapter, writable, message, setMessage, mentionFocus }) {
+  const [kind, setKind] = (0, import_react2.useState)("");
+  const [author, setAuthor] = (0, import_react2.useState)("");
+  const [announceOnly, setAnnounceOnly] = (0, import_react2.useState)(false);
+  const [sending, setSending] = (0, import_react2.useState)(false);
+  const [error, setError] = (0, import_react2.useState)(null);
+  const sendLock = (0, import_react2.useRef)(false);
+  const textarea = (0, import_react2.useRef)(null);
+  const focusHandled = (0, import_react2.useRef)(0);
+  const postsRegion = (0, import_react2.useRef)(null);
+  const nearBottom = (0, import_react2.useRef)(true);
+  const { posts, members } = snapshot;
+  const authors = [.../* @__PURE__ */ new Set([...members.map((member) => member.name), ...posts.map((post) => post.author)])].sort();
+  const matching = posts.filter((post) => (!kind || post.kind === kind) && (!author || post.author === author)).sort((a, b) => a.seq - b.seq);
+  const recipients = expectedRecipients(message, members, announceOnly);
+  const chips = [.../* @__PURE__ */ new Set(["all", "lead", ...members.filter(isReachable).map((member) => member.name)])];
+  const canSend = writable && !sending && Boolean(message.trim()) && message.length <= messageLimit;
+  const hintId = (0, import_react2.useId)();
+  const wakeId = (0, import_react2.useId)();
+  (0, import_react2.useLayoutEffect)(() => {
+    const element = postsRegion.current;
+    if (active && element && nearBottom.current) element.scrollTop = element.scrollHeight;
+  }, [active, posts, kind, author]);
+  (0, import_react2.useLayoutEffect)(() => {
+    if (active && writable && !sending && focusHandled.current !== mentionFocus && textarea.current) {
+      focusHandled.current = mentionFocus;
+      textarea.current.focus();
+      textarea.current.setSelectionRange(textarea.current.value.length, textarea.current.value.length);
+    }
+  }, [active, mentionFocus, sending, writable]);
+  function insertMention(name) {
+    const field = textarea.current;
+    if (!field || !writable || sending) return;
+    const start = field.selectionStart ?? message.length;
+    const end = field.selectionEnd ?? start;
+    const before = message.slice(0, start);
+    const after = message.slice(end);
+    const insertion = `${before && !/\s$/u.test(before) ? " " : ""}@${name}${/^\s/u.test(after) ? "" : " "}`;
+    if (before.length + insertion.length + after.length > messageLimit) return;
+    field.setRangeText(insertion, start, end, "end");
+    setMessage(field.value);
+    field.focus();
+  }
+  async function send() {
+    if (!canSend || sendLock.current) return;
+    sendLock.current = true;
+    setSending(true);
+    setError(null);
+    try {
+      await adapter.postUserMessage(sessionId, { message, notify: !announceOnly });
+      setMessage((current) => current === message ? "" : current);
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      sendLock.current = false;
+      setSending(false);
+    }
+  }
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.discussion, hidden: !shown, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.filters, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: TeamBoardPane_default.row, children: [
+        t("board.postType"),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", { value: kind, onChange: (event) => setKind(event.target.value), children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: "", children: t("board.all") }),
+          postKinds.map((value) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value, children: t(`board.kind.${value}`) }, value))
+        ] })
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: TeamBoardPane_default.row, children: [
+        t("board.author"),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", { value: author, onChange: (event) => setAuthor(event.target.value), children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: "", children: t("board.all") }),
+          author && !authors.includes(author) && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: author, children: authorLabel(author, t) }),
+          authors.map((name) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: name, children: authorLabel(name, t) }, name))
+        ] })
+      ] })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
+      "div",
+      {
+        className: TeamBoardPane_default.posts,
+        role: "region",
+        "aria-label": t("board.posts"),
+        tabIndex: 0,
+        ref: postsRegion,
+        onScroll: (event) => {
+          if (!active) return;
+          const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
+          nearBottom.current = scrollHeight - clientHeight - scrollTop <= bottomDistance;
+        },
+        children: [
+          matching.length === 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamBoardPane_default.muted, children: t(posts.length ? "board.noMatchingPosts" : "board.noPosts") }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ol", { className: TeamBoardPane_default.list, children: matching.map((post) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PostCard, { ...{ post, t } }) }, post.id)) })
+        ]
+      }
+    ),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", { className: TeamBoardPane_default.composer, onSubmit: (event) => {
+      event.preventDefault();
+      void send();
+    }, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: TeamBoardPane_default.field, children: [
+        t("board.message"),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+          "textarea",
+          {
+            ref: textarea,
+            rows: 2,
+            maxLength: messageLimit,
+            value: message,
+            disabled: !writable || sending,
+            "aria-describedby": `${wakeId} ${hintId}`,
+            onChange: (event) => setMessage(event.target.value),
+            onKeyDown: (event) => {
+              if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.repeat && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                void send();
+              }
+            }
+          }
+        )
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: TeamBoardPane_default.row, role: "group", "aria-label": t("board.mentions"), children: chips.map((name) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: TeamBoardPane_default.chip, disabled: !writable || sending, onClick: () => insertMention(name), children: [
+        "@",
+        name
+      ] }, name)) }),
+      error && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { role: "alert", className: TeamBoardPane_default.error, children: t("board.sendError", { message: error }) }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { id: wakeId, className: TeamBoardPane_default.muted, children: recipients.length ? t("board.expectedWake", { members: handles(recipients) }) : t("board.noWake") }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.cardHeader, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: TeamBoardPane_default.row, children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { type: "checkbox", checked: announceOnly, disabled: !writable || sending, onChange: (event) => setAnnounceOnly(event.target.checked) }),
+          t("board.announceOnly")
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.row, children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { id: hintId, className: TeamBoardPane_default.muted, children: t("board.shortcutHint") }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { className: TeamBoardPane_default.primary, type: "submit", disabled: !canSend, "aria-keyshortcuts": "Meta+Enter Control+Enter", children: t(sending ? "board.sending" : "board.send") })
+        ] })
+      ] })
+    ] })
+  ] });
+}
 
 // packages/experimental/client-ui-agent-team/src/client/management.js
 var R = __toESM(require("react"), 1);
@@ -287,7 +1244,7 @@ function TaskManagement({ execute, t }) {
     h("ul", { style: { paddingLeft: 20 } }, rows.map((task) => h(
       "li",
       { key: task.id },
-      h("label", { className: "local-team-admin-check" }, h("input", { type: "checkbox", checked: selected.includes(task.id), disabled: busy || !!pending || !data.canEdit || task.status !== "completed", onChange: (e) => setSelected((old) => e.target.checked ? [...old, task.id] : old.filter((id) => id !== task.id)), "aria-label": `${t("taskSelect")} ${task.id}` }), `${task.subject ?? task.id} \xB7 ${task.status} \xB7 ${t("revisionLabel")} ${task.revision}`),
+      h("label", { className: "local-team-admin-check" }, h("input", { type: "checkbox", checked: selected.includes(task.id), disabled: busy || !!pending || !data.canEdit || task.status !== "completed", onChange: (e) => setSelected((old) => e.target.checked ? [...old, task.id] : old.filter((id2) => id2 !== task.id)), "aria-label": `${t("taskSelect")} ${task.id}` }), `${task.subject ?? task.id} \xB7 ${task.status} \xB7 ${t("revisionLabel")} ${task.revision}`),
       h("button", { type: "button", disabled: busy || !!pending || !data.canEdit || task.status !== "completed", onClick: () => prepare([task]) }, t(archived ? "unarchive" : "archive"))
     ))),
     h("button", { type: "button", disabled: busy || !!pending || !data?.canEdit || !selected.length, onClick: () => prepare(rows.filter((task) => selected.includes(task.id))) }, `${t(archived ? "unarchive" : "archive")} (${selected.length})`),
@@ -308,7 +1265,7 @@ function TaskManagement({ execute, t }) {
     results && h("div", { role: "status" }, !results.allApplied && h("p", null, t("partial")), h("ul", null, results.results.map((result) => h("li", { key: result.taskId }, `${result.taskId}: ${t(result.outcome)}${result.error ? ` \u2014 ${result.error}` : ""}`))))
   );
 }
-function MemberModel({ target, execute, t, canEdit }) {
+function MemberModel({ target: target2, execute, t, canEdit }) {
   const [data, setData] = R.useState(null), [route, setRoute] = R.useState(""), [confirm, setConfirm] = R.useState(false);
   const [busy, setBusy] = R.useState(false), [error, setError] = R.useState(""), [notice, setNotice] = R.useState("");
   const request = R.useRef(null);
@@ -319,7 +1276,7 @@ function MemberModel({ target, execute, t, canEdit }) {
     setError("");
     setNotice("");
     return () => request.current?.abort();
-  }, [target]);
+  }, [target2]);
   const run = async (work, after) => {
     if (request.current) return;
     const controller = new AbortController();
@@ -339,8 +1296,8 @@ function MemberModel({ target, execute, t, canEdit }) {
       }
     }
   };
-  const load = () => run((signal) => Promise.all([execute({ action: "routes", target }, signal), execute({ action: "status", target }, signal)]), ([authority, status]) => {
-    setData({ authority, status });
+  const load = () => run((signal) => Promise.all([execute({ action: "routes", target: target2 }, signal), execute({ action: "status", target: target2 }, signal)]), ([authority, status2]) => {
+    setData({ authority, status: status2 });
     setRoute("");
     setConfirm(false);
   });
@@ -364,7 +1321,7 @@ function MemberModel({ target, execute, t, canEdit }) {
       h("button", { type: "button", disabled: busy, onClick: () => setConfirm(false) }, t("cancel")),
       h("button", { type: "button", disabled: busy || !writable, onClick: () => run(async (signal) => {
         try {
-          return await execute({ action: "set", target, expectedSelection: data.status.selection, ...options[Number(route)], wake: false }, signal);
+          return await execute({ action: "set", target: target2, expectedSelection: data.status.selection, ...options[Number(route)], wake: false }, signal);
         } finally {
           if (!signal.aborted) {
             setData(null);
@@ -389,7 +1346,7 @@ function TeamSettings({ sessionId, execute, executeCapacity, executeTasks, execu
     return () => onOpenChange?.(false);
   }, [open, onOpenChange]);
   const [data, setData] = R.useState(null);
-  const [target, setTarget] = R.useState("");
+  const [target2, setTarget] = R.useState("");
   const [draft, setDraft] = R.useState(null);
   const [dirty, setDirty] = R.useState(false);
   const [busy, setBusy] = R.useState(false);
@@ -402,7 +1359,7 @@ function TeamSettings({ sessionId, execute, executeCapacity, executeTasks, execu
   const trigger = R.useRef(null);
   const request = R.useRef(null);
   const titleId = R.useId();
-  const row = data?.members.find((x) => x.target === target);
+  const row = data?.members.find((x) => x.target === target2);
   const select = (member) => {
     setTarget(member?.target ?? "");
     setDraft(member ? { displayName: member.displayName, description: member.description, instructions: member.instructions } : null);
@@ -436,7 +1393,7 @@ function TeamSettings({ sessionId, execute, executeCapacity, executeTasks, execu
     run({ action: "list" }, (value) => {
       setData(value);
       setCapacityDraft(String(value.limit));
-      select(value.members.find((x) => x.target === target) ?? value.members[0]);
+      select(value.members.find((x) => x.target === target2) ?? value.members[0]);
     });
   };
   R.useEffect(() => {
@@ -472,7 +1429,7 @@ function TeamSettings({ sessionId, execute, executeCapacity, executeTasks, execu
     setDirty(true);
     setNotice("");
   };
-  const save = () => run({ action: "update", target, expectedRevision: row.revision, ...draft }, (value) => {
+  const save = () => run({ action: "update", target: target2, expectedRevision: row.revision, ...draft }, (value) => {
     const member = value.member;
     setData((old) => ({ ...old, members: old.members.map((x) => x.target === member.target ? member : x) }));
     select(member);
@@ -537,9 +1494,9 @@ function TeamSettings({ sessionId, execute, executeCapacity, executeTasks, execu
         error && h("p", { role: "alert", className: "local-team-admin-error" }, error),
         notice && h("p", { role: "status", className: "local-team-admin-saved" }, notice),
         executeTasks && h(TaskManagement, { execute: executeTasks, t }),
-        target && executeModel && h(MemberModel, { key: target, target, execute: executeModel, canEdit: !!data?.canEdit, t }),
+        target2 && executeModel && h(MemberModel, { key: target2, target: target2, execute: executeModel, canEdit: !!data?.canEdit, t }),
         data?.members.length === 0 && h("p", null, t("empty")),
-        !!data?.members.length && h("label", null, t("select"), h("select", { value: target, disabled: busy || dirty, onChange: (e) => {
+        !!data?.members.length && h("label", null, t("select"), h("select", { value: target2, disabled: busy || dirty, onChange: (e) => {
           select(data.members.find((x) => x.target === e.target.value));
           setNotice("");
           setError("");
@@ -550,7 +1507,7 @@ function TeamSettings({ sessionId, execute, executeCapacity, executeTasks, execu
             e.preventDefault();
             save();
           } },
-          h("p", { className: "local-team-admin-meta" }, `${t("target")}: ${target} \xB7 ${t("revision")}: ${row.revision}${row.model ? ` \xB7 ${row.model}` : ""}`),
+          h("p", { className: "local-team-admin-meta" }, `${t("target")}: ${target2} \xB7 ${t("revision")}: ${row.revision}${row.model ? ` \xB7 ${row.model}` : ""}`),
           (row.status === "failed" || row.status === "provisioning") && h("p", null, t("failed")),
           h(
             "fieldset",
@@ -653,7 +1610,7 @@ function PolicyEditor({ form, t }) {
 }
 
 // packages/experimental/client-ui-agent-team/src/client/TeamAction.tsx
-var import_react = require("react");
+var import_react3 = require("react");
 var import_react_dom = require("react-dom");
 var import_dsh_client_ui_primitives = require("@deepseek-ai/dsh-client-ui-primitives");
 
@@ -692,9 +1649,9 @@ var TeamAction_default = {
 };
 
 // packages/experimental/client-ui-agent-team/src/client/TeamAction.tsx
-var import_jsx_runtime = require("react/jsx-runtime");
-function statusKey(status) {
-  switch (status) {
+var import_jsx_runtime2 = require("react/jsx-runtime");
+function statusKey(status2) {
+  switch (status2) {
     case "pending":
       return "status.pending";
     case "in_progress":
@@ -706,8 +1663,8 @@ function statusKey(status) {
       return "status.completed";
   }
 }
-function memberStatusKey(status) {
-  switch (status) {
+function memberStatusKey(status2) {
+  switch (status2) {
     case "running":
       return "memberStatus.running";
     case "inactive":
@@ -718,8 +1675,8 @@ function memberStatusKey(status) {
       return "memberStatus.failed";
   }
 }
-function memberDotState(status) {
-  switch (status) {
+function memberDotState(status2) {
+  switch (status2) {
     case "running":
     case "provisioning":
       return "ongoing";
@@ -753,11 +1710,11 @@ function TeamMemberRow({
   const model = useSessions((state) => state.projectionsBySession[member.id]?.values.modelSelection?.next?.model);
   const running = useSessionStatus((state) => state.get(member.id)?.running);
   const summaryRunning = useSessions((state) => state.byId[member.id]?.running);
-  const status = member.phase === "active" ? (running ?? summaryRunning) === true ? "running" : "inactive" : member.phase;
+  const status2 = member.phase === "active" ? (running ?? summaryRunning) === true ? "running" : "inactive" : member.phase;
   const isCurrent = member.id === sessionId;
   const highlightCurrent = isCurrent && memberCount > 1;
-  const inert = isCurrent || status === "failed" || status === "provisioning";
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_dsh_client_ui_primitives.Tooltip, { label: t("open"), side: "bottom", gap: 4, disabled: inert, children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
+  const inert = isCurrent || status2 === "failed" || status2 === "provisioning";
+  return /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(import_dsh_client_ui_primitives.Tooltip, { label: t("open"), side: "bottom", gap: 4, disabled: inert, children: /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(
     "button",
     {
       type: "button",
@@ -771,27 +1728,27 @@ function TeamMemberRow({
         }
       },
       children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamAction_default.memberDot, children: status === "inactive" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_dsh_client_ui_primitives.IconUserOutlineRegular, { size: 14, className: TeamAction_default.inactiveIcon }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_dsh_client_ui_primitives.StateDot, { state: memberDotState(status) }) }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: TeamAction_default.memberText, children: [
-          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: TeamAction_default.memberName, children: [
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamAction_default.memberNameText, children: member.name }),
-            isCurrent && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_dsh_client_ui_primitives.Tag, { tone: "info", className: TeamAction_default.currentTag, children: t("current") })
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: TeamAction_default.memberDot, children: status2 === "inactive" ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(import_dsh_client_ui_primitives.IconUserOutlineRegular, { size: 14, className: TeamAction_default.inactiveIcon }) : /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(import_dsh_client_ui_primitives.StateDot, { state: memberDotState(status2) }) }),
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("span", { className: TeamAction_default.memberText, children: [
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("span", { className: TeamAction_default.memberName, children: [
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: TeamAction_default.memberNameText, children: member.name }),
+            isCurrent && /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(import_dsh_client_ui_primitives.Tag, { tone: "info", className: TeamAction_default.currentTag, children: t("current") })
           ] }),
-          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("small", { children: [
-            t(memberStatusKey(status)),
-            model !== void 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamAction_default.memberModel, children: ` \xB7 ${t("model")}: ${model}` })
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("small", { children: [
+            t(memberStatusKey(status2)),
+            model !== void 0 && /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: TeamAction_default.memberModel, children: ` \xB7 ${t("model")}: ${model}` })
           ] }),
-          member.error !== void 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { className: TeamAction_default.diagnostic, children: member.error })
+          member.error !== void 0 && /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("small", { className: TeamAction_default.diagnostic, children: member.error })
         ] })
       ]
     }
   ) });
 }
 function TaskCard({ task, t }) {
-  const [expanded, setExpanded] = (0, import_react.useState)(false);
-  const [clamped, setClamped] = (0, import_react.useState)(false);
-  const textRef = (0, import_react.useRef)(null);
-  (0, import_react.useLayoutEffect)(() => {
+  const [expanded, setExpanded] = (0, import_react3.useState)(false);
+  const [clamped, setClamped] = (0, import_react3.useState)(false);
+  const textRef = (0, import_react3.useRef)(null);
+  (0, import_react3.useLayoutEffect)(() => {
     if (expanded) return;
     const paragraph = textRef.current;
     if (paragraph === null) return;
@@ -806,17 +1763,17 @@ function TaskCard({ task, t }) {
       observer.disconnect();
     };
   }, [task.description, expanded]);
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("article", { className: TeamAction_default.task, children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamAction_default.taskTitle, children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { children: task.subject }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: TeamAction_default.taskState, children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_dsh_client_ui_primitives.StateDot, { state: taskDotState(task) }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t(statusKey(task.status)) })
+  return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("article", { className: TeamAction_default.task, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: TeamAction_default.taskTitle, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("strong", { children: task.subject }),
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("span", { className: TeamAction_default.taskState, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(import_dsh_client_ui_primitives.StateDot, { state: taskDotState(task) }),
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { children: t(statusKey(task.status)) })
       ] })
     ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { ref: textRef, className: expanded ? void 0 : TeamAction_default.clampedDescription, children: task.description }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamAction_default.meta, children: [
-      (clamped || expanded) && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
+    /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { ref: textRef, className: expanded ? void 0 : TeamAction_default.clampedDescription, children: task.description }),
+    /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: TeamAction_default.meta, children: [
+      (clamped || expanded) && /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(
         "button",
         {
           type: "button",
@@ -827,28 +1784,28 @@ function TaskCard({ task, t }) {
           },
           children: [
             t(expanded ? "task.collapse" : "task.expand"),
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_dsh_client_ui_primitives.IconChevronDownOutlineRegular, { size: 12, className: expanded ? TeamAction_default.expandToggleOpen : void 0 })
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(import_dsh_client_ui_primitives.IconChevronDownOutlineRegular, { size: 12, className: expanded ? TeamAction_default.expandToggleOpen : void 0 })
           ]
         }
       ),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: task.id }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { children: task.id }),
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("span", { children: [
         t("owner"),
         ": ",
         task.ownerName ?? t("unowned")
       ] }),
-      task.status === "pending" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: task.ready ? t("ready") : t("blocked") }),
-      task.blockedBy.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+      task.status === "pending" && /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { children: task.ready ? t("ready") : t("blocked") }),
+      task.blockedBy.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("span", { children: [
         t("blockedBy"),
         ": ",
         task.blockedBy.join(", ")
       ] }),
-      task.writeScopes.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+      task.writeScopes.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("span", { children: [
         t("writeScopes"),
         ": ",
         task.writeScopes.join(", ")
       ] }),
-      task.writeScopeWarnings.map((warning) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamAction_default.warning, children: warning }, warning))
+      task.writeScopeWarnings.map((warning) => /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: TeamAction_default.warning, children: warning }, warning))
     ] })
   ] });
 }
@@ -862,13 +1819,13 @@ function TeamAction({
   executeManagement,
   t
 }) {
-  const [open, setOpen] = (0, import_react.useState)(false);
-  const [managementOpen, setManagementOpen] = (0, import_react.useState)(false);
-  const [error, setError] = (0, import_react.useState)(null);
-  const rootRef = (0, import_react.useRef)(null);
-  const triggerRef = (0, import_react.useRef)(null);
-  const triggerLabelRef = (0, import_react.useRef)(null);
-  const panelRef = (0, import_react.useRef)(null);
+  const [open, setOpen] = (0, import_react3.useState)(false);
+  const [managementOpen, setManagementOpen] = (0, import_react3.useState)(false);
+  const [error, setError] = (0, import_react3.useState)(null);
+  const rootRef = (0, import_react3.useRef)(null);
+  const triggerRef = (0, import_react3.useRef)(null);
+  const triggerLabelRef = (0, import_react3.useRef)(null);
+  const panelRef = (0, import_react3.useRef)(null);
   const position = (0, import_dsh_client_ui_primitives.useAnchoredPosition)({
     open,
     anchorRef: triggerRef,
@@ -881,26 +1838,26 @@ function TeamAction({
   const team = useSessions((state) => state.projectionsBySession[leadSessionId]?.values.agentTeam);
   const opening = useSession((snapshot) => snapshot.openState === "loading");
   const listing = useSessions((state) => state.phase === "pending");
-  const hoverTimer = (0, import_react.useRef)(void 0);
-  const pinnedRef = (0, import_react.useRef)(false);
+  const hoverTimer = (0, import_react3.useRef)(void 0);
+  const pinnedRef = (0, import_react3.useRef)(false);
   const cancelHoverChange = () => {
     clearTimeout(hoverTimer.current);
     hoverTimer.current = void 0;
   };
-  (0, import_react.useEffect)(() => {
+  (0, import_react3.useEffect)(() => {
     cancelHoverChange();
     pinnedRef.current = false;
     setOpen(false);
     setError(null);
   }, [sessionId]);
-  (0, import_react.useEffect)(() => cancelHoverChange, []);
-  const managementChanged = (0, import_react.useCallback)((next) => {
+  (0, import_react3.useEffect)(() => cancelHoverChange, []);
+  const managementChanged = (0, import_react3.useCallback)((next) => {
     clearTimeout(hoverTimer.current);
     hoverTimer.current = void 0;
     if (next) pinnedRef.current = true;
     setManagementOpen(next);
   }, []);
-  (0, import_react.useLayoutEffect)(() => {
+  (0, import_react3.useLayoutEffect)(() => {
     if (open && positioned && pinnedRef.current) panelRef.current?.focus();
   }, [open, positioned]);
   const changeOpen = (next) => {
@@ -928,7 +1885,7 @@ function TeamAction({
     }, 120);
   };
   (0, import_dsh_client_ui_primitives.useDismissOnOutsidePointer)(rootRef, open && !managementOpen, changeOpen, panelRef);
-  (0, import_react.useEffect)(() => {
+  (0, import_react3.useEffect)(() => {
     if (!open || managementOpen) return;
     const dismiss = (event) => {
       if (event.key !== "Escape") return;
@@ -944,7 +1901,7 @@ function TeamAction({
     };
   }, [open, managementOpen]);
   const compact = team !== void 0 && team.members.length === 1 && team.tasks.length === 0;
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
+  return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(
     "div",
     {
       ref: rootRef,
@@ -952,7 +1909,7 @@ function TeamAction({
       "data-team-action": true,
       onMouseLeave: scheduleHoverClose,
       children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(
           "button",
           {
             type: "button",
@@ -969,13 +1926,13 @@ function TeamAction({
               else panelRef.current?.focus();
             },
             children: [
-              /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_dsh_client_ui_primitives.IconUsersOutlineRegular, { size: 14 }),
-              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { ref: triggerLabelRef, className: TeamAction_default.triggerLabel, children: t("trigger") })
+              /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(import_dsh_client_ui_primitives.IconUsersOutlineRegular, { size: 14 }),
+              /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { ref: triggerLabelRef, className: TeamAction_default.triggerLabel, children: t("trigger") })
             ]
           }
         ),
         open && (0, import_react_dom.createPortal)(
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
             "div",
             {
               ref: panelRef,
@@ -987,8 +1944,8 @@ function TeamAction({
               "data-team-panel": true,
               onMouseEnter: cancelHoverChange,
               onMouseLeave: scheduleHoverClose,
-              children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamAction_default.body, children: [
-                executeManagement !== void 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+              children: /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: TeamAction_default.body, children: [
+                executeManagement !== void 0 && /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
                   TeamSettings,
                   {
                     sessionId,
@@ -1001,25 +1958,25 @@ function TeamAction({
                     onOpenChange: managementChanged
                   }
                 ),
-                error !== null && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamAction_default.error, role: "alert", children: [
-                  /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_dsh_client_ui_primitives.StateDot, { state: "error" }),
+                error !== null && /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: TeamAction_default.error, role: "alert", children: [
+                  /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(import_dsh_client_ui_primitives.StateDot, { state: "error" }),
                   error
                 ] }),
-                team === void 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamAction_default.notice, role: "status", children: [
-                  /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_dsh_client_ui_primitives.StateDot, { state: opening || listing ? "ongoing" : "warning" }),
+                team === void 0 && /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: TeamAction_default.notice, role: "status", children: [
+                  /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(import_dsh_client_ui_primitives.StateDot, { state: opening || listing ? "ongoing" : "warning" }),
                   t(opening || listing ? "loading" : "unavailable")
                 ] }),
-                team !== void 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-                  team.failure !== void 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamAction_default.error, role: "alert", children: [
-                    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_dsh_client_ui_primitives.StateDot, { state: "error" }),
+                team !== void 0 && /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(import_jsx_runtime2.Fragment, { children: [
+                  team.failure !== void 0 && /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: TeamAction_default.error, role: "alert", children: [
+                    /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(import_dsh_client_ui_primitives.StateDot, { state: "error" }),
                     t("failure", { message: team.failure })
                   ] }),
-                  /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { children: [
-                    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h3", { children: [
+                  /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("section", { children: [
+                    /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("h3", { children: [
                       t("roster"),
-                      team.members.length > 1 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamAction_default.count, children: team.members.length })
+                      team.members.length > 1 && /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: TeamAction_default.count, children: team.members.length })
                     ] }),
-                    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: TeamAction_default.roster, children: team.members.map((member) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+                    /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: TeamAction_default.roster, children: team.members.map((member) => /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
                       TeamMemberRow,
                       {
                         member,
@@ -1034,12 +1991,12 @@ function TeamAction({
                       member.id
                     )) })
                   ] }),
-                  /* @__PURE__ */ (0, import_jsx_runtime.jsx)("section", { children: team.tasks.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamAction_default.emptyNotice, children: t("empty") }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-                    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h3", { children: [
+                  /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("section", { children: team.tasks.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { className: TeamAction_default.emptyNotice, children: t("empty") }) : /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(import_jsx_runtime2.Fragment, { children: [
+                    /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("h3", { children: [
                       t("tasks"),
-                      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamAction_default.count, children: team.tasks.length })
+                      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: TeamAction_default.count, children: team.tasks.length })
                     ] }),
-                    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: TeamAction_default.tasks, children: team.tasks.map((task) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(TaskCard, { task, t }, task.id)) })
+                    /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: TeamAction_default.tasks, children: team.tasks.map((task) => /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(TaskCard, { task, t }, task.id)) })
                   ] }) })
                 ] })
               ] })
@@ -1054,11 +2011,168 @@ function TeamAction({
 
 // packages/experimental/client-ui-agent-team/src/client/locales.ts
 function managementDictionary(source) {
-  return Object.fromEntries(Object.entries(source).map(([key, text]) => [`manage.${key}`, text]));
+  return Object.fromEntries(Object.entries(source).map(([key, text2]) => [`manage.${key}`, text2]));
 }
 var NS = "agent-team";
+var boardEn = {
+  "board.title": "Team Board",
+  "board.guideDesc": "Follow the team goal, shared tasks, and member activity, or post to the discussion board.",
+  "board.overview": "Overview",
+  "board.discussion": "Board",
+  "board.refresh": "Refresh",
+  "board.loading": "Loading Team Board\u2026",
+  "board.error": "Could not load the Team Board: {message}",
+  "board.unavailable": "Team Board is unavailable. Try refreshing.",
+  "board.nonTeam": "This session is not part of a Team.",
+  "board.nonTeamGuide": "If you start or join a Team in this session, refresh to open its board.",
+  "board.readOnly": "Read-only \xB7 You can view the Team Board but cannot make changes.",
+  "board.unread": "{count} unread posts",
+  "board.runningCount": "{count} running members",
+  "board.all": "All",
+  "board.teamTitle": "Team title",
+  "board.goal": "Goal",
+  "board.noGoal": "No team goal yet.",
+  "board.edit": "Edit overview",
+  "board.save": "Save overview",
+  "board.saving": "Saving\u2026",
+  "board.cancel": "Cancel",
+  "board.saveError": "Could not save the overview: {message}",
+  "board.conflict": "The overview changed while you were editing. Your draft is unchanged. Review the published values, then use the latest revision before saving again.",
+  "board.published": "Published overview",
+  "board.useLatestRevision": "Use latest revision",
+  "board.groups": "Progress groups",
+  "board.noGroups": "No progress groups yet.",
+  "board.progress": "Overall progress",
+  "board.groupsDone": "{done} of {total} groups completed",
+  "board.tasksDone": "{done} of {total} tasks completed",
+  "board.groupStatus.pending": "Pending",
+  "board.groupStatus.in_progress": "In progress",
+  "board.groupStatus.blocked": "Blocked",
+  "board.groupStatus.done": "Completed",
+  "board.taskFilter": "Task status",
+  "board.noMatchingTasks": "No tasks match this filter.",
+  "board.role.lead": "Lead",
+  "board.role.teammate": "Teammate",
+  "board.responsibility": "Responsibility",
+  "board.notSpecified": "Not specified",
+  "board.approval": "Waiting for approval",
+  "board.pendingTool": "Pending tool",
+  "board.lastActivity": "Recent activity",
+  "board.noActivity": "No recent activity",
+  "board.mention": "Mention on Board",
+  "board.interrupt": "Interrupt",
+  "board.interrupting": "Interrupting\u2026",
+  "board.interruptError": "Could not interrupt the member: {message}",
+  "board.openError": "Could not open the member conversation: {message}",
+  "board.milestones": "Milestones",
+  "board.noMilestones": "No milestones yet.",
+  "board.postType": "Post type",
+  "board.author": "Author",
+  "board.user": "You",
+  "board.kind.brief": "Brief",
+  "board.kind.update": "Update",
+  "board.kind.discussion": "Discussion",
+  "board.kind.decision": "Decision",
+  "board.kind.user": "User post",
+  "board.posts": "Discussion posts",
+  "board.noPosts": "No posts yet.",
+  "board.noMatchingPosts": "No posts match these filters.",
+  "board.delivery.delivered": "Accepted by inbox",
+  "board.delivery.failed": "Delivery not confirmed",
+  "board.delivery.unconfirmed": "No delivery confirmation",
+  "board.delivery.none": "No notifications recorded",
+  "board.recipients": "Recipients",
+  "board.message": "Message",
+  "board.mentions": "Insert a mention",
+  "board.announceOnly": "Announcement only",
+  "board.noWake": "No one will be notified.",
+  "board.expectedWake": "Expected to notify (may wake idle agents): {members}",
+  "board.send": "Send",
+  "board.sending": "Sending\u2026",
+  "board.sendError": "Could not send the post: {message}",
+  "board.shortcutHint": "Cmd or Ctrl + Enter to send"
+};
+var boardZh = {
+  "board.title": "\u56E2\u961F\u770B\u677F",
+  "board.guideDesc": "\u67E5\u770B\u56E2\u961F\u76EE\u6807\u3001\u5171\u4EAB\u4EFB\u52A1\u548C\u6210\u5458\u52A8\u6001\uFF0C\u6216\u5728\u8BA8\u8BBA\u533A\u53D1\u5E16\u3002",
+  "board.overview": "\u6982\u89C8",
+  "board.discussion": "\u8BA8\u8BBA\u533A",
+  "board.refresh": "\u5237\u65B0",
+  "board.loading": "\u6B63\u5728\u52A0\u8F7D\u56E2\u961F\u770B\u677F\u2026",
+  "board.error": "\u65E0\u6CD5\u52A0\u8F7D\u56E2\u961F\u770B\u677F\uFF1A{message}",
+  "board.unavailable": "\u56E2\u961F\u770B\u677F\u6682\u4E0D\u53EF\u7528\uFF0C\u8BF7\u5C1D\u8BD5\u5237\u65B0\u3002",
+  "board.nonTeam": "\u5F53\u524D\u4F1A\u8BDD\u4E0D\u5C5E\u4E8E\u4EFB\u4F55\u56E2\u961F\u3002",
+  "board.nonTeamGuide": "\u5728\u6B64\u4F1A\u8BDD\u521B\u5EFA\u6216\u52A0\u5165\u56E2\u961F\u540E\uFF0C\u53EF\u4EE5\u5237\u65B0\u4EE5\u6253\u5F00\u56E2\u961F\u770B\u677F\u3002",
+  "board.readOnly": "\u53EA\u8BFB \xB7 \u4F60\u53EF\u4EE5\u67E5\u770B\u56E2\u961F\u770B\u677F\uFF0C\u4F46\u4E0D\u80FD\u4FEE\u6539\u3002",
+  "board.unread": "{count} \u6761\u672A\u8BFB\u5E16\u5B50",
+  "board.runningCount": "{count} \u4F4D\u6210\u5458\u6B63\u5728\u8FD0\u884C",
+  "board.all": "\u5168\u90E8",
+  "board.teamTitle": "\u56E2\u961F\u6807\u9898",
+  "board.goal": "\u76EE\u6807",
+  "board.noGoal": "\u5C1A\u672A\u8BBE\u7F6E\u56E2\u961F\u76EE\u6807\u3002",
+  "board.edit": "\u7F16\u8F91\u6982\u89C8",
+  "board.save": "\u4FDD\u5B58\u6982\u89C8",
+  "board.saving": "\u6B63\u5728\u4FDD\u5B58\u2026",
+  "board.cancel": "\u53D6\u6D88",
+  "board.saveError": "\u65E0\u6CD5\u4FDD\u5B58\u6982\u89C8\uFF1A{message}",
+  "board.conflict": "\u7F16\u8F91\u671F\u95F4\u6982\u89C8\u5DF2\u66F4\u65B0\u3002\u8349\u7A3F\u4ECD\u4FDD\u7559\uFF0C\u8BF7\u6838\u5BF9\u5DF2\u53D1\u5E03\u5185\u5BB9\uFF0C\u518D\u91C7\u7528\u6700\u65B0\u7248\u672C\u5E76\u91CD\u65B0\u4FDD\u5B58\u3002",
+  "board.published": "\u5DF2\u53D1\u5E03\u7684\u6982\u89C8",
+  "board.useLatestRevision": "\u91C7\u7528\u6700\u65B0\u7248\u672C",
+  "board.groups": "\u8FDB\u5EA6\u5206\u7EC4",
+  "board.noGroups": "\u6682\u65E0\u8FDB\u5EA6\u5206\u7EC4\u3002",
+  "board.progress": "\u6574\u4F53\u8FDB\u5EA6",
+  "board.groupsDone": "{total} \u4E2A\u5206\u7EC4\u4E2D\u5DF2\u5B8C\u6210 {done} \u4E2A",
+  "board.tasksDone": "{total} \u9879\u4EFB\u52A1\u4E2D\u5DF2\u5B8C\u6210 {done} \u9879",
+  "board.groupStatus.pending": "\u5F85\u5904\u7406",
+  "board.groupStatus.in_progress": "\u8FDB\u884C\u4E2D",
+  "board.groupStatus.blocked": "\u53D7\u963B",
+  "board.groupStatus.done": "\u5DF2\u5B8C\u6210",
+  "board.taskFilter": "\u4EFB\u52A1\u72B6\u6001",
+  "board.noMatchingTasks": "\u6CA1\u6709\u7B26\u5408\u7B5B\u9009\u6761\u4EF6\u7684\u4EFB\u52A1\u3002",
+  "board.role.lead": "\u8D1F\u8D23\u4EBA",
+  "board.role.teammate": "\u7EC4\u5458",
+  "board.responsibility": "\u804C\u8D23",
+  "board.notSpecified": "\u672A\u8BBE\u7F6E",
+  "board.approval": "\u7B49\u5F85\u5BA1\u6279",
+  "board.pendingTool": "\u5F85\u5904\u7406\u5DE5\u5177",
+  "board.lastActivity": "\u6700\u8FD1\u6D3B\u52A8",
+  "board.noActivity": "\u6682\u65E0\u8FD1\u671F\u6D3B\u52A8",
+  "board.mention": "\u5728\u8BA8\u8BBA\u533A\u63D0\u53CA",
+  "board.interrupt": "\u4E2D\u65AD",
+  "board.interrupting": "\u6B63\u5728\u4E2D\u65AD\u2026",
+  "board.interruptError": "\u65E0\u6CD5\u4E2D\u65AD\u8BE5\u6210\u5458\uFF1A{message}",
+  "board.openError": "\u65E0\u6CD5\u6253\u5F00\u6210\u5458\u4F1A\u8BDD\uFF1A{message}",
+  "board.milestones": "\u91CC\u7A0B\u7891",
+  "board.noMilestones": "\u6682\u65E0\u91CC\u7A0B\u7891\u3002",
+  "board.postType": "\u5E16\u5B50\u7C7B\u578B",
+  "board.author": "\u4F5C\u8005",
+  "board.user": "\u4F60",
+  "board.kind.brief": "\u7B80\u62A5",
+  "board.kind.update": "\u8FDB\u5EA6\u66F4\u65B0",
+  "board.kind.discussion": "\u8BA8\u8BBA",
+  "board.kind.decision": "\u51B3\u5B9A",
+  "board.kind.user": "\u7528\u6237\u5E16\u5B50",
+  "board.posts": "\u8BA8\u8BBA\u533A\u5E16\u5B50",
+  "board.noPosts": "\u6682\u65E0\u5E16\u5B50\u3002",
+  "board.noMatchingPosts": "\u6CA1\u6709\u7B26\u5408\u7B5B\u9009\u6761\u4EF6\u7684\u5E16\u5B50\u3002",
+  "board.delivery.delivered": "\u6536\u4EF6\u7BB1\u5DF2\u63A5\u53D7",
+  "board.delivery.failed": "\u6295\u9012\u672A\u786E\u8BA4",
+  "board.delivery.unconfirmed": "\u6682\u65E0\u6295\u9012\u786E\u8BA4",
+  "board.delivery.none": "\u6CA1\u6709\u901A\u77E5\u8BB0\u5F55",
+  "board.recipients": "\u63A5\u6536\u4EBA",
+  "board.message": "\u6D88\u606F",
+  "board.mentions": "\u63D2\u5165\u63D0\u53CA",
+  "board.announceOnly": "\u4EC5\u516C\u544A",
+  "board.noWake": "\u4E0D\u4F1A\u901A\u77E5\u4EFB\u4F55\u6210\u5458\u3002",
+  "board.expectedWake": "\u9884\u8BA1\u901A\u77E5\u6210\u5458\uFF08\u53EF\u80FD\u5524\u9192\u7A7A\u95F2\u6210\u5458\uFF09\uFF1A{members}",
+  "board.send": "\u53D1\u9001",
+  "board.sending": "\u6B63\u5728\u53D1\u9001\u2026",
+  "board.sendError": "\u65E0\u6CD5\u53D1\u9001\u5E16\u5B50\uFF1A{message}",
+  "board.shortcutHint": "\u6309 Cmd \u6216 Ctrl + Enter \u53D1\u9001"
+};
 var zh2 = {
   ...managementDictionary(zh),
+  ...boardZh,
   trigger: "\u667A\u80FD\u4F53\u56E2\u961F",
   loading: "\u6B63\u5728\u52A0\u8F7D\u56E2\u961F\u2026",
   unavailable: "Team \u6682\u4E0D\u53EF\u7528",
@@ -1087,6 +2201,7 @@ var zh2 = {
 };
 var en2 = {
   ...managementDictionary(en),
+  ...boardEn,
   trigger: "Agent team",
   loading: "Loading team\u2026",
   unavailable: "Team is unavailable",
@@ -1115,6 +2230,7 @@ var en2 = {
 };
 var ja = {
   ...managementDictionary(en),
+  ...boardEn,
   "trigger": "\u30A8\u30FC\u30B8\u30A7\u30F3\u30C8\u30C1\u30FC\u30E0",
   "loading": "\u30C1\u30FC\u30E0\u3092\u8AAD\u307F\u8FBC\u307F\u4E2D\u2026",
   "unavailable": "\u30C1\u30FC\u30E0\u306F\u5229\u7528\u3067\u304D\u307E\u305B\u3093",
@@ -1143,6 +2259,7 @@ var ja = {
 };
 var es = {
   ...managementDictionary(en),
+  ...boardEn,
   trigger: "equipo de agentes",
   loading: "Cargando equipo\u2026",
   unavailable: "El equipo no est\xE1 disponible",
@@ -1171,6 +2288,7 @@ var es = {
 };
 var fr = {
   ...managementDictionary(en),
+  ...boardEn,
   trigger: "\xC9quipe d'agents",
   loading: "Chargement de l'\xE9quipe\u2026",
   unavailable: "L'\xE9quipe n'est pas disponible",
@@ -1199,6 +2317,7 @@ var fr = {
 };
 var de = {
   ...managementDictionary(en),
+  ...boardEn,
   trigger: "Agententeam",
   loading: "Team wird geladen\u2026",
   unavailable: "Team ist nicht verf\xFCgbar",
@@ -1227,6 +2346,7 @@ var de = {
 };
 var ru = {
   ...managementDictionary(en),
+  ...boardEn,
   trigger: "\u041A\u043E\u043C\u0430\u043D\u0434\u0430 \u0430\u0433\u0435\u043D\u0442\u043E\u0432",
   loading: "\u0417\u0430\u0433\u0440\u0443\u0437\u043A\u0430 \u043A\u043E\u043C\u0430\u043D\u0434\u044B\u2026",
   unavailable: "\u041A\u043E\u043C\u0430\u043D\u0434\u0430 \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u043D\u0430",
@@ -1255,6 +2375,7 @@ var ru = {
 };
 var pt = {
   ...managementDictionary(en),
+  ...boardEn,
   trigger: "Equipe de agentes",
   loading: "Carregando equipe\u2026",
   unavailable: "A equipe n\xE3o est\xE1 dispon\xEDvel",
@@ -1296,6 +2417,10 @@ function registerAgentTeamUi(ctx) {
     key: "@local/dsh-agent-team-fork#fork-management",
     locale: NS
   }, (props) => PolicyConfig({ ...props, t: (key) => props.t(`manage.${key}`) })));
+  function openMember(parentSessionId, childSessionId) {
+    if (childSessionId === parentSessionId) ctx.uiWorkspace.openSession(parentSessionId);
+    else ctx.uiWorkspace.openSession({ parentSessionId, childSessionId, mode: "continuable" });
+  }
   const actions = {
     async executeManagement(sessionId, name, args, signal) {
       const response = await ctx.remote.commands.execute(sessionId, "/" + name + " " + JSON.stringify(args), [], signal);
@@ -1305,17 +2430,8 @@ function registerAgentTeamUi(ctx) {
       return JSON.parse(result.text);
     },
     openTeammate(sessionId, childSessionId) {
-      const parentSessionId = leadSessionId(sessionId);
       if ((sessions.retainInfo(sessionId).getSnapshot().retainedBy.mainView ?? 0) === 0) return;
-      if (childSessionId === parentSessionId) {
-        ctx.uiWorkspace.openSession(parentSessionId);
-        return;
-      }
-      ctx.uiWorkspace.openSession({
-        parentSessionId,
-        childSessionId,
-        mode: "continuable"
-      });
+      openMember(leadSessionId(sessionId), childSessionId);
     }
   };
   ctx.slots.inject(
@@ -1328,6 +2444,64 @@ function registerAgentTeamUi(ctx) {
       inject: () => actions
     }, TeamAction)
   );
+  ctx.inject?.(["sidebarRight", "sidebarRightTabs"], (subCtx) => {
+    const id2 = "@local/dsh-agent-team-fork/board", kind = "team-board";
+    const t = subCtx.locale.bind(NS);
+    const adapter = createBoardAdapter(subCtx.remote);
+    subCtx.effect(() => adapter.dispose);
+    subCtx.on("connection/reset", adapter.reset);
+    const list = sessions.list;
+    if (list) subCtx.effect(() => {
+      let previous = list.getSnapshot().byId;
+      return list.subscribe(() => {
+        const next = list.getSnapshot().byId;
+        for (const id3 of /* @__PURE__ */ new Set([...Object.keys(previous), ...Object.keys(next)])) {
+          if (previous[id3]?.running !== next[id3]?.running) adapter.sessionChanged(id3);
+        }
+        previous = next;
+      });
+    });
+    subCtx.effect(() => subCtx.sidebarRightTabs.register({
+      id: id2,
+      kind,
+      multiple: false,
+      priority: "extension",
+      title: () => t("board.title"),
+      guide: [{ id: "open", order: 35, title: () => t("board.title"), description: () => t("board.guideDesc") }]
+    }));
+    function Pane(props) {
+      const visible = props.useTabInfo?.().tab.visible ?? true;
+      return (0, import_react4.createElement)(TeamBoardPane, {
+        key: props.sessionId,
+        adapter,
+        sessionId: props.sessionId,
+        t: props.t,
+        visible,
+        openTeammate: (leadId, memberId) => openMember(leadId, memberId)
+      });
+    }
+    subCtx.slots.inject("sidebar.right.pane.tab", () => subCtx.slots.register({
+      name: "sidebar.right.pane.tab",
+      key: id2,
+      locale: NS
+    }, Pane));
+    subCtx.slots.inject("sidebar.right.pane.tab.title", () => subCtx.slots.register({
+      name: "sidebar.right.pane.tab.title",
+      key: id2,
+      locale: NS
+    }, (props) => (0, import_react4.createElement)(TeamBoardTitle, { adapter, sessionId: props.sessionId, t: props.t })));
+    subCtx.slots.inject("conversation.session.header.actions", () => subCtx.slots.register({
+      name: "conversation.session.header.actions",
+      id: "agent-team-board",
+      order: -18,
+      locale: NS
+    }, (props) => (0, import_react4.createElement)(TeamBoardShortcut, {
+      adapter,
+      sessionId: props.sessionId,
+      t: props.t,
+      onOpen: () => subCtx.sidebarRight.openTabIn(props.sessionId, kind)
+    })));
+  });
 }
 
 // packages/experimental/client-ui-agent-team/src/client/index.ts
@@ -1336,7 +2510,7 @@ function apply(ctx) {
 }
 
     const plugin = module.exports;
-    const forkStylesheet = "/* packages/experimental/client-ui-agent-team/src/client/TeamAction.module.css */\n.TeamAction_root {\n  position: relative;\n}\n.TeamAction_trigger {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  min-height: 28px;\n  padding: 3px 7px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 12px;\n  cursor: pointer;\n}\n.TeamAction_trigger:focus-visible {\n  color: var(--dsw-alias-label-primary);\n}\n@media (hover: hover) {\n  .TeamAction_trigger:hover {\n    color: var(--dsw-alias-label-primary);\n  }\n}\n@container (max-width: 480px) {\n  .TeamAction_triggerLabel {\n    display: none;\n  }\n}\n.TeamAction_count {\n  color: var(--dsw-alias-label-caption);\n  font-size: 12px;\n  font-weight: 400;\n  font-variant-numeric: tabular-nums;\n  line-height: 16px;\n}\n.TeamAction_panel {\n  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);\n  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);\n  display: flex;\n  flex-direction: column;\n  position: fixed;\n  z-index: 100;\n  box-sizing: border-box;\n  width: min(500px, 100vw - 32px);\n  max-height: min(680px, calc(100vh - 32px));\n  padding: 8px 2px 0;\n  overflow: hidden;\n  border: 0;\n  border-radius: 12px;\n  --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);\n  box-shadow: var(--dsw-elevation-prominent);\n}\n.TeamAction_panel::before {\n  content: \"\";\n  position: absolute;\n  z-index: -1;\n  inset: 0;\n  border-radius: 12px;\n  background: var(--dsw-specific-menu);\n  backdrop-filter: var(--dsw-menu-backdrop-filter);\n}\n.TeamAction_panelCompact {\n  width: min(320px, 100vw - 32px);\n}\n.TeamAction_panelCompact .TeamAction_roster {\n  grid-template-columns: minmax(0, 1fr);\n}\n.TeamAction_body {\n  --dsh-scrollbar-track-margin: 8px;\n  flex: 1 1 auto;\n  min-height: 0;\n  padding: 0 9px 16px 14px;\n  overflow-y: auto;\n  scrollbar-gutter: stable;\n}\n.TeamAction_taskTitle {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n}\n.TeamAction_taskTitle strong {\n  font-size: 13px;\n  font-weight: 500;\n}\n.TeamAction_panel h3 {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  margin: 16px 0 8px 4px;\n  color: var(--dsw-alias-label-primary);\n  font-size: 13px;\n  font-weight: 500;\n}\n.TeamAction_body section:first-of-type h3 {\n  margin-top: 8px;\n}\n.TeamAction_roster {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  gap: 8px;\n}\n.TeamAction_member {\n  display: flex;\n  align-items: flex-start;\n  gap: 8px;\n  min-width: 0;\n  padding: 10px 12px;\n  border: 0;\n  --dsw-elevation-stroke-color: var(--dsw-alias-border-l2);\n  box-shadow: var(--dsw-elevation-stroke);\n  border-radius: 8px;\n  background: var(--dsw-alias-bg-layer-2);\n  color: var(--dsw-alias-label-primary);\n  text-align: left;\n  cursor: pointer;\n}\n.TeamAction_member:disabled {\n  cursor: default;\n}\n.TeamAction_memberCurrent {\n  --dsw-elevation-stroke-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 40%, transparent);\n  box-shadow: var(--dsw-elevation-stroke), inset 0 0 0 1px color-mix(in srgb, var(--dsw-alias-state-business-primary) 40%, transparent);\n}\n.TeamAction_member:not(:disabled):focus-visible {\n  --dsw-elevation-stroke-color: var(--dsw-alias-border-l3);\n  box-shadow: var(--dsw-elevation-panel);\n}\n@media (hover: hover) {\n  .TeamAction_member:not(:disabled):hover {\n    --dsw-elevation-stroke-color: var(--dsw-alias-border-l3);\n    box-shadow: var(--dsw-elevation-panel);\n  }\n}\n.TeamAction_memberDot {\n  display: inline-flex;\n  align-items: center;\n  flex: none;\n  height: 1lh;\n}\n.TeamAction_inactiveIcon {\n  color: var(--dsw-alias-label-tertiary);\n}\n.TeamAction_memberText {\n  display: flex;\n  flex-direction: column;\n  min-width: 0;\n}\n.TeamAction_memberName {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  min-width: 0;\n}\n.TeamAction_memberNameText,\n.TeamAction_memberText small {\n  overflow: hidden;\n  white-space: nowrap;\n  text-overflow: ellipsis;\n}\n.TeamAction_memberModel {\n  display: none;\n}\n.TeamAction_member:focus-visible .TeamAction_memberModel {\n  display: inline;\n}\n@media (hover: hover) {\n  .TeamAction_member:hover .TeamAction_memberModel {\n    display: inline;\n  }\n}\n.TeamAction_currentTag {\n  display: inline-block;\n  flex: 0 999 auto;\n  min-width: 0;\n  padding: 0 4px;\n  overflow: hidden;\n  font-size: 10px;\n  line-height: 15px;\n  text-overflow: ellipsis;\n}\n.TeamAction_memberText small,\n.TeamAction_meta {\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 11px;\n}\n.TeamAction_diagnostic,\n.TeamAction_error,\n.TeamAction_warning {\n  color: var(--dsw-alias-state-error-primary);\n}\n.TeamAction_tasks {\n  display: flex;\n  flex-direction: column;\n  gap: 7px;\n}\n.TeamAction_emptyNotice {\n  margin: 16px 0 0 4px;\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 12px;\n}\n.TeamAction_task {\n  padding: 11px 13px;\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: 9px;\n  background: var(--dsw-alias-bg-layer-2);\n}\n.TeamAction_taskState {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  margin-left: auto;\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 11px;\n}\n.TeamAction_task p {\n  margin: 5px 0;\n  color: var(--dsw-alias-label-secondary);\n  font-size: 12px;\n  line-height: 18px;\n  white-space: pre-wrap;\n}\n.TeamAction_clampedDescription {\n  display: -webkit-box;\n  overflow: hidden;\n  -webkit-box-orient: vertical;\n  -webkit-line-clamp: 2;\n}\n.TeamAction_expandToggle {\n  display: inline-flex;\n  align-items: center;\n  gap: 2px;\n  float: right;\n  margin-left: 10px;\n  padding: 0;\n  border: 0;\n  background: transparent;\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 11px;\n  line-height: 20px;\n  cursor: pointer;\n}\n.TeamAction_expandToggle:focus-visible {\n  color: var(--dsw-alias-label-primary);\n}\n@media (hover: hover) {\n  .TeamAction_expandToggle:hover {\n    color: var(--dsw-alias-label-primary);\n  }\n}\n.TeamAction_expandToggle svg {\n  transition: transform 120ms ease;\n}\n.TeamAction_expandToggleOpen {\n  transform: rotate(180deg);\n}\n.TeamAction_meta {\n  line-height: 20px;\n}\n.TeamAction_meta > span {\n  margin-right: 10px;\n}\n.TeamAction_notice,\n.TeamAction_error {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  padding: 9px;\n  font-size: 12px;\n}\n@media (hover: none) {\n  .TeamAction_memberModel {\n    display: inline;\n  }\n}\n";
+    const forkStylesheet = "/* packages/experimental/client-ui-agent-team/src/client/TeamBoardPane.module.css */\n.TeamBoardPane_root {\n  display: flex;\n  flex-direction: column;\n  width: 100%;\n  height: 100%;\n  min-width: 0;\n  min-height: 0;\n  overflow: hidden;\n  background: var(--dsw-alias-bg-base);\n  color: var(--dsw-alias-label-primary);\n  font-size: 0.875rem;\n  line-height: 1.5;\n  overflow-wrap: anywhere;\n}\n.TeamBoardPane_root [hidden],\n.TeamBoardPane_root[hidden] {\n  display: none;\n}\n.TeamBoardPane_root :is(h2, h3, h4, p, pre) {\n  margin: 0;\n}\n.TeamBoardPane_root h2 {\n  font-size: 1.125rem;\n}\n.TeamBoardPane_root h3 {\n  font-size: 1rem;\n}\n.TeamBoardPane_root h4 {\n  font-size: inherit;\n}\n.TeamBoardPane_header,\n.TeamBoardPane_cardHeader,\n.TeamBoardPane_row,\n.TeamBoardPane_filters,\n.TeamBoardPane_toolbar {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 8px;\n  min-width: 0;\n}\n.TeamBoardPane_header,\n.TeamBoardPane_cardHeader {\n  justify-content: space-between;\n}\n.TeamBoardPane_header,\n.TeamBoardPane_toolbar,\n.TeamBoardPane_filters,\n.TeamBoardPane_composer {\n  padding: 8px 16px;\n}\n.TeamBoardPane_header,\n.TeamBoardPane_toolbar,\n.TeamBoardPane_filters {\n  flex: none;\n  border-bottom: 1px solid var(--dsw-alias-border-l1);\n}\n.TeamBoardPane_title,\n.TeamBoardPane_shortcut {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n}\n.TeamBoardPane_root button,\n.TeamBoardPane_root input:not([type=checkbox]),\n.TeamBoardPane_root select,\n.TeamBoardPane_root textarea,\n.TeamBoardPane_shortcut {\n  box-sizing: border-box;\n  max-width: 100%;\n  min-height: 28px;\n  padding: 4px 8px;\n  border: 1px solid var(--dsw-alias-border-l2);\n  border-radius: 6px;\n  background: var(--dsw-alias-bg-layer-1);\n  color: inherit;\n  font: inherit;\n}\n.TeamBoardPane_root button,\n.TeamBoardPane_shortcut {\n  cursor: pointer;\n}\n.TeamBoardPane_shortcut {\n  min-width: 0;\n  color: var(--dsw-alias-label-secondary);\n}\n.TeamBoardPane_root :is(button, input, select, textarea):disabled {\n  cursor: not-allowed;\n  opacity: 0.55;\n}\n.TeamBoardPane_root :is(button, input, select, textarea, .TeamBoardPane_posts):focus-visible,\n.TeamBoardPane_shortcut:focus-visible {\n  outline: 2px solid var(--dsw-alias-brand-primary);\n  outline-offset: 1px;\n}\n.TeamBoardPane_root .TeamBoardPane_posts:focus-visible {\n  outline-offset: -2px;\n}\n@media (hover: hover) {\n  .TeamBoardPane_root button:not(:disabled):hover,\n  .TeamBoardPane_shortcut:hover {\n    background: var(--dsw-alias-bg-layer-2);\n    color: var(--dsw-alias-label-primary);\n  }\n}\n.TeamBoardPane_root .TeamBoardPane_primary,\n.TeamBoardPane_root button[aria-pressed=true] {\n  border-color: var(--dsw-alias-brand-primary);\n  background: var(--dsw-alias-bg-layer-2);\n  font-weight: 600;\n}\n.TeamBoardPane_root .TeamBoardPane_danger,\n.TeamBoardPane_error,\n.TeamBoardPane_errorNotice {\n  color: var(--dsw-alias-state-error-primary);\n}\n.TeamBoardPane_overview,\n.TeamBoardPane_discussion {\n  flex: 1 1 0;\n  min-width: 0;\n  min-height: 0;\n}\n.TeamBoardPane_overview {\n  display: flex;\n  flex-direction: column;\n  gap: 24px;\n  padding: 16px;\n  overflow: auto;\n}\n.TeamBoardPane_discussion {\n  display: grid;\n  grid-template-rows: auto minmax(0, 1fr) auto;\n}\n.TeamBoardPane_posts {\n  padding: 12px 16px;\n  overflow: auto;\n}\n.TeamBoardPane_composer {\n  display: grid;\n  gap: 8px;\n  border-top: 1px solid var(--dsw-alias-border-l1);\n  background: var(--dsw-alias-bg-layer-1);\n  max-height: max(10rem, 55%);\n  overflow: auto;\n}\n.TeamBoardPane_composer textarea {\n  max-height: 9rem;\n}\n.TeamBoardPane_filters {\n  column-gap: 16px;\n}\n.TeamBoardPane_field,\n.TeamBoardPane_section,\n.TeamBoardPane_progress,\n.TeamBoardPane_list {\n  display: grid;\n  gap: 8px;\n  min-width: 0;\n}\n.TeamBoardPane_progress {\n  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));\n  gap: 12px;\n}\n.TeamBoardPane_field :is(input, textarea),\n.TeamBoardPane_progress progress {\n  width: 100%;\n  min-width: 0;\n}\n.TeamBoardPane_root textarea {\n  resize: vertical;\n}\n.TeamBoardPane_root :is(progress, input[type=checkbox]) {\n  accent-color: var(--dsw-alias-brand-primary);\n}\n.TeamBoardPane_grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));\n  gap: 8px;\n}\n.TeamBoardPane_list {\n  margin: 0;\n  padding: 0;\n  list-style: none;\n}\n.TeamBoardPane_posts > .TeamBoardPane_muted {\n  margin-block-end: 8px;\n}\n.TeamBoardPane_card,\n.TeamBoardPane_hero,\n.TeamBoardPane_empty {\n  display: grid;\n  gap: 8px;\n  min-width: 0;\n  align-content: start;\n  padding: 12px;\n  border: 1px solid var(--dsw-alias-border-l1);\n  border-radius: 8px;\n  background: var(--dsw-alias-bg-layer-1);\n}\n.TeamBoardPane_hero {\n  padding: 16px;\n}\n.TeamBoardPane_published strong {\n  font-size: 1rem;\n}\n.TeamBoardPane_empty {\n  margin: 16px;\n}\n.TeamBoardPane_root :is(.TeamBoardPane_notice, .TeamBoardPane_errorNotice) {\n  padding: 8px 16px;\n  border-bottom: 1px solid var(--dsw-alias-border-l1);\n  background: var(--dsw-alias-bg-layer-1);\n}\n.TeamBoardPane_muted,\n.TeamBoardPane_notice,\n.TeamBoardPane_empty p {\n  color: var(--dsw-alias-label-secondary);\n}\n.TeamBoardPane_badge,\n.TeamBoardPane_root .TeamBoardPane_chip {\n  display: inline-block;\n  max-width: 100%;\n  padding: 2px 8px;\n  border-radius: 999px;\n  background: var(--dsw-alias-bg-layer-2);\n  color: var(--dsw-alias-label-primary);\n  font-size: 0.8125rem;\n  font-variant-numeric: tabular-nums;\n}\nbutton .TeamBoardPane_badge {\n  margin-inline-start: 4px;\n}\n.TeamBoardPane_badge[data-tone=warn] {\n  border: 1px solid var(--dsw-alias-state-warn-primary);\n}\n.TeamBoardPane_badge[data-tone=success] {\n  border: 1px solid var(--dsw-alias-state-success-primary);\n}\n.TeamBoardPane_text,\n.TeamBoardPane_text pre {\n  white-space: pre-wrap;\n}\n.TeamBoardPane_text pre {\n  padding: 8px;\n  border-radius: 6px;\n  background: var(--dsw-alias-bg-layer-2);\n}\n.TeamBoardPane_mention {\n  border-radius: 3px;\n  background: var(--dsw-alias-bg-layer-2);\n  color: var(--dsw-alias-label-primary);\n  font-weight: 600;\n  text-decoration: underline var(--dsw-alias-brand-primary);\n}\n@media (any-pointer: coarse) {\n  .TeamBoardPane_root button,\n  .TeamBoardPane_root select,\n  .TeamBoardPane_shortcut {\n    min-height: 44px;\n  }\n}\n\n/* packages/experimental/client-ui-agent-team/src/client/TeamAction.module.css */\n.TeamAction_root {\n  position: relative;\n}\n.TeamAction_trigger {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  min-height: 28px;\n  padding: 3px 7px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 12px;\n  cursor: pointer;\n}\n.TeamAction_trigger:focus-visible {\n  color: var(--dsw-alias-label-primary);\n}\n@media (hover: hover) {\n  .TeamAction_trigger:hover {\n    color: var(--dsw-alias-label-primary);\n  }\n}\n@container (max-width: 480px) {\n  .TeamAction_triggerLabel {\n    display: none;\n  }\n}\n.TeamAction_count {\n  color: var(--dsw-alias-label-caption);\n  font-size: 12px;\n  font-weight: 400;\n  font-variant-numeric: tabular-nums;\n  line-height: 16px;\n}\n.TeamAction_panel {\n  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);\n  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);\n  display: flex;\n  flex-direction: column;\n  position: fixed;\n  z-index: 100;\n  box-sizing: border-box;\n  width: min(500px, 100vw - 32px);\n  max-height: min(680px, calc(100vh - 32px));\n  padding: 8px 2px 0;\n  overflow: hidden;\n  border: 0;\n  border-radius: 12px;\n  --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);\n  box-shadow: var(--dsw-elevation-prominent);\n}\n.TeamAction_panel::before {\n  content: \"\";\n  position: absolute;\n  z-index: -1;\n  inset: 0;\n  border-radius: 12px;\n  background: var(--dsw-specific-menu);\n  backdrop-filter: var(--dsw-menu-backdrop-filter);\n}\n.TeamAction_panelCompact {\n  width: min(320px, 100vw - 32px);\n}\n.TeamAction_panelCompact .TeamAction_roster {\n  grid-template-columns: minmax(0, 1fr);\n}\n.TeamAction_body {\n  --dsh-scrollbar-track-margin: 8px;\n  flex: 1 1 auto;\n  min-height: 0;\n  padding: 0 9px 16px 14px;\n  overflow-y: auto;\n  scrollbar-gutter: stable;\n}\n.TeamAction_taskTitle {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n}\n.TeamAction_taskTitle strong {\n  font-size: 13px;\n  font-weight: 500;\n}\n.TeamAction_panel h3 {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  margin: 16px 0 8px 4px;\n  color: var(--dsw-alias-label-primary);\n  font-size: 13px;\n  font-weight: 500;\n}\n.TeamAction_body section:first-of-type h3 {\n  margin-top: 8px;\n}\n.TeamAction_roster {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  gap: 8px;\n}\n.TeamAction_member {\n  display: flex;\n  align-items: flex-start;\n  gap: 8px;\n  min-width: 0;\n  padding: 10px 12px;\n  border: 0;\n  --dsw-elevation-stroke-color: var(--dsw-alias-border-l2);\n  box-shadow: var(--dsw-elevation-stroke);\n  border-radius: 8px;\n  background: var(--dsw-alias-bg-layer-2);\n  color: var(--dsw-alias-label-primary);\n  text-align: left;\n  cursor: pointer;\n}\n.TeamAction_member:disabled {\n  cursor: default;\n}\n.TeamAction_memberCurrent {\n  --dsw-elevation-stroke-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 40%, transparent);\n  box-shadow: var(--dsw-elevation-stroke), inset 0 0 0 1px color-mix(in srgb, var(--dsw-alias-state-business-primary) 40%, transparent);\n}\n.TeamAction_member:not(:disabled):focus-visible {\n  --dsw-elevation-stroke-color: var(--dsw-alias-border-l3);\n  box-shadow: var(--dsw-elevation-panel);\n}\n@media (hover: hover) {\n  .TeamAction_member:not(:disabled):hover {\n    --dsw-elevation-stroke-color: var(--dsw-alias-border-l3);\n    box-shadow: var(--dsw-elevation-panel);\n  }\n}\n.TeamAction_memberDot {\n  display: inline-flex;\n  align-items: center;\n  flex: none;\n  height: 1lh;\n}\n.TeamAction_inactiveIcon {\n  color: var(--dsw-alias-label-tertiary);\n}\n.TeamAction_memberText {\n  display: flex;\n  flex-direction: column;\n  min-width: 0;\n}\n.TeamAction_memberName {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  min-width: 0;\n}\n.TeamAction_memberNameText,\n.TeamAction_memberText small {\n  overflow: hidden;\n  white-space: nowrap;\n  text-overflow: ellipsis;\n}\n.TeamAction_memberModel {\n  display: none;\n}\n.TeamAction_member:focus-visible .TeamAction_memberModel {\n  display: inline;\n}\n@media (hover: hover) {\n  .TeamAction_member:hover .TeamAction_memberModel {\n    display: inline;\n  }\n}\n.TeamAction_currentTag {\n  display: inline-block;\n  flex: 0 999 auto;\n  min-width: 0;\n  padding: 0 4px;\n  overflow: hidden;\n  font-size: 10px;\n  line-height: 15px;\n  text-overflow: ellipsis;\n}\n.TeamAction_memberText small,\n.TeamAction_meta {\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 11px;\n}\n.TeamAction_diagnostic,\n.TeamAction_error,\n.TeamAction_warning {\n  color: var(--dsw-alias-state-error-primary);\n}\n.TeamAction_tasks {\n  display: flex;\n  flex-direction: column;\n  gap: 7px;\n}\n.TeamAction_emptyNotice {\n  margin: 16px 0 0 4px;\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 12px;\n}\n.TeamAction_task {\n  padding: 11px 13px;\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: 9px;\n  background: var(--dsw-alias-bg-layer-2);\n}\n.TeamAction_taskState {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  margin-left: auto;\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 11px;\n}\n.TeamAction_task p {\n  margin: 5px 0;\n  color: var(--dsw-alias-label-secondary);\n  font-size: 12px;\n  line-height: 18px;\n  white-space: pre-wrap;\n}\n.TeamAction_clampedDescription {\n  display: -webkit-box;\n  overflow: hidden;\n  -webkit-box-orient: vertical;\n  -webkit-line-clamp: 2;\n}\n.TeamAction_expandToggle {\n  display: inline-flex;\n  align-items: center;\n  gap: 2px;\n  float: right;\n  margin-left: 10px;\n  padding: 0;\n  border: 0;\n  background: transparent;\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 11px;\n  line-height: 20px;\n  cursor: pointer;\n}\n.TeamAction_expandToggle:focus-visible {\n  color: var(--dsw-alias-label-primary);\n}\n@media (hover: hover) {\n  .TeamAction_expandToggle:hover {\n    color: var(--dsw-alias-label-primary);\n  }\n}\n.TeamAction_expandToggle svg {\n  transition: transform 120ms ease;\n}\n.TeamAction_expandToggleOpen {\n  transform: rotate(180deg);\n}\n.TeamAction_meta {\n  line-height: 20px;\n}\n.TeamAction_meta > span {\n  margin-right: 10px;\n}\n.TeamAction_notice,\n.TeamAction_error {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  padding: 9px;\n  font-size: 12px;\n}\n@media (hover: none) {\n  .TeamAction_memberModel {\n    display: inline;\n  }\n}\n";
     return { ...plugin, apply(ctx, ...args) {
       if (forkStylesheet) ctx.effect(() => {
         const style = document.createElement('style');
