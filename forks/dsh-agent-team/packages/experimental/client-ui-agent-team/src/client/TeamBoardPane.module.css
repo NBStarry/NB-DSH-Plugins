@@ -300,6 +300,94 @@ button .badge {
   text-decoration: underline var(--dsw-alias-brand-primary);
 }
 
+.imageStrip {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 4px;
+}
+
+.imageSurface {
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.imageSurface img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  object-fit: contain;
+}
+
+.imageStatus {
+  padding: 4px;
+  color: var(--dsw-alias-label-secondary);
+  text-align: center;
+  font-size: 0.8125rem;
+}
+
+.root .imageMain,
+.root .imageThumb {
+  padding: 0;
+  overflow: hidden;
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+.root .imageMain {
+  width: 100%;
+  height: min(45vh, 22rem);
+  min-height: 6rem;
+  cursor: zoom-in;
+}
+
+.root .imageThumb {
+  flex: 0 0 6rem;
+  height: 4.5rem;
+}
+
+.imageDetails {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.lightbox {
+  box-sizing: border-box;
+  width: min(100vw, 100%);
+  height: min(100dvh, 100%);
+  max-width: none;
+  max-height: none;
+  padding: min(4vw, 24px);
+  border: 0;
+  background: color-mix(in srgb, var(--dsw-alias-bg-base) 82%, transparent);
+  color: var(--dsw-alias-label-primary);
+}
+
+.lightbox::backdrop {
+  background: var(--dsw-alias-bg-overlay);
+}
+
+.lightboxInner {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: 12px;
+  height: 100%;
+  width: min(100%, 80rem);
+  margin-inline: auto;
+  padding: 12px;
+  overflow: auto;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-base);
+}
+
 @media (any-pointer: coarse) {
   .root button,
   .root select,

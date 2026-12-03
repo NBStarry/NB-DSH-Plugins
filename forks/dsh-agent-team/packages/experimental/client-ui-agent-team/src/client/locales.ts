@@ -84,6 +84,19 @@ const boardEn = {
   'board.sending': 'Sending…',
   'board.sendError': 'Could not send the post: {message}',
   'board.shortcutHint': 'Cmd or Ctrl + Enter to send',
+  'board.visualProgress': 'Visual progress',
+  'board.noVisualProgress': 'No visual updates yet.',
+  'board.chooseSnapshot': 'Choose a visual update',
+  'board.openImage': 'Open image: {label}',
+  'board.selectImage': 'Show image: {label}',
+  'board.imageLoading': 'Loading image…',
+  'board.imageUnavailable': 'Image unavailable',
+  'board.imagePosition': '{index} of {total}',
+  'board.imageViewer': 'Image viewer',
+  'board.closeImage': 'Close image viewer',
+  'board.previousImage': 'Previous image',
+  'board.nextImage': 'Next image',
+  'board.postImages': 'Post images',
 } satisfies Record<`board.${string}`, string>
 
 const boardZh = {
@@ -163,6 +176,19 @@ const boardZh = {
   'board.sending': '正在发送…',
   'board.sendError': '无法发送帖子：{message}',
   'board.shortcutHint': '按 Cmd 或 Ctrl + Enter 发送',
+  'board.visualProgress': '视觉进展',
+  'board.noVisualProgress': '暂无视觉进展。',
+  'board.chooseSnapshot': '选择进展图片',
+  'board.openImage': '打开图片：{label}',
+  'board.selectImage': '显示图片：{label}',
+  'board.imageLoading': '正在加载图片…',
+  'board.imageUnavailable': '图片暂不可用',
+  'board.imagePosition': '第 {index} 张，共 {total} 张',
+  'board.imageViewer': '图片预览',
+  'board.closeImage': '关闭图片预览',
+  'board.previousImage': '上一张',
+  'board.nextImage': '下一张',
+  'board.postImages': '帖子图片',
 } satisfies Record<keyof typeof boardEn, string>
 
 /** Simplified Chinese dictionary and key source. */

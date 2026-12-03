@@ -17,6 +17,10 @@ const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http:
 for (const key of ['window', 'document', 'HTMLElement', 'HTMLDialogElement', 'Event', 'MouseEvent']) globalThis[key] = dom.window[key];
 Object.defineProperty(globalThis, 'navigator', { configurable: true, value: dom.window.navigator });
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+// The test DOM may not implement a dialog's top-layer API.
+const dialogPrototype = dom.window.HTMLDialogElement.prototype;
+if (!dialogPrototype.showModal) dialogPrototype.showModal = function () { this.open = true; };
+if (!dialogPrototype.close) dialogPrototype.close = function () { this.open = false; };
 const React = uiRequire('react');
 const ReactDOM = uiRequire('react-dom');
 const { act, cleanup, fireEvent, render, waitFor, within } = uiRequire('@testing-library/react');
@@ -48,6 +52,11 @@ const sample = { teamId: rootId, leadSessionId: rootId, isTeam: true, writable: 
   posts: [post(1, 'brief', 'lead', 'A brief'), post(2, 'update', 'reviewer', 'An update'), post(3, 'discussion', 'lead', 'A discussion'),
     post(4, 'decision', 'reviewer', 'A decision'), post(5, 'user', 'user', markup)], latestBoardSeq: 5,
   activity: { [rootId]: activity({ running: true }), [sessionId]: activity({ running: true, waitingApproval: true, pendingTool: 'example_tool' }), 'idle-id': activity() } };
+const imageBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+VkvsAAAAASUVORK5CYII=';
+const imageRef = (id, caption) => ({ id, caption, filename: 'fixture.png', mediaType: 'image/png', bytes: Buffer.from(imageBase64, 'base64').length });
+const firstImage = imageRef('00000000-0000-4000-8000-000000000001', 'First screenshot');
+const latestImage = imageRef('00000000-0000-4000-8000-000000000002', '<em>Latest screenshot</em>');
+const visual = (image, seq) => ({ ...image, groupId: 'qa', seq, time, author: 'reviewer' });
 const ok = value => ({ ok: true, value });
 const plain = value => JSON.parse(JSON.stringify(value));
 
@@ -81,8 +90,22 @@ function portal(onDispose) {
   };
 }
 
-function fixture(t, { start = sample, mountFailure = false, mountBarrier, legacyRemote = false, rejectPost = false } = {}) {
+function fixture(t, { start = sample, mountFailure = false, mountBarrier, legacyRemote = false, rejectPost = false, imageReply } = {}) {
   const registrations = [], disposers = [], calls = [], portals = [], tabs = [];
+  const createdURLs = [], revokedURLs = [], observed = new Map();
+  const objectURL = {
+    createObjectURL(blob) {
+      const url = 'blob:fixture-' + (createdURLs.length + 1);
+      createdURLs.push({ url, type: blob.type, size: blob.size });
+      return url;
+    },
+    revokeObjectURL(url) { revokedURLs.push(url); },
+  };
+  class ImageObserver {
+    constructor(callback) { this.callback = callback; }
+    observe(node) { observed.set(node, this); }
+    disconnect() { for (const [node, observer] of observed) if (observer === this) observed.delete(node); }
+  }
   const events = new EventEmitter();
   let dictionary, plugin, host = start, conflict, remoteMounted = false;
   const namespaceScopes = new Set();
@@ -110,6 +133,12 @@ function fixture(t, { start = sample, mountFailure = false, mountBarrier, legacy
         return p;
       },
       async snapshot(args) { transport('snapshot', args); return ok(host); },
+      async readImage(args) {
+        transport('readImage', args);
+        if (imageReply) return imageReply(args);
+        const { id, filename, mediaType, bytes } = imageRef(args.imageId, '');
+        return ok({ id, filename, mediaType, bytes, dataBase64: imageBase64 });
+      },
       async postUserMessage(args) {
         transport('postUserMessage', args);
         return rejectPost ? { ok: false, error: { code: 'team-board/forbidden', message: 'Posting denied by Host' } } : ok(host);
@@ -156,7 +185,8 @@ function fixture(t, { start = sample, mountFailure = false, mountBarrier, legacy
     assert.equal(def.id, packageName);
     plugin = def.factory(name => { assert.ok(Object.hasOwn(modules, name), `unexpected browser module: ${name}`); return modules[name]; });
   } } }, setTimeout, clearTimeout, AbortController, AbortSignal, queueMicrotask,
-    getComputedStyle: dom.window.getComputedStyle.bind(dom.window), localStorage: window.localStorage });
+    getComputedStyle: dom.window.getComputedStyle.bind(dom.window), localStorage: window.localStorage,
+    Blob, URL: objectURL, atob, DOMException, IntersectionObserver: ImageObserver });
   const register = (options, component) => { registrations.push({ options, component }); return () => {}; };
   const ctx = {
     locale: { register(_ns, locales) { dictionary = locales.en; return () => {}; }, bind: () => tKey },
@@ -213,7 +243,14 @@ function fixture(t, { start = sample, mountFailure = false, mountBarrier, legacy
       useTabInfo: () => ({ tab: { visible } }), useAccess: () => true, useSession: select => select(store.getSnapshot()),
       useSessions: select => select(listed), useSessionStatus: select => select(new Map()) });
   };
-  return { calls, portals, tabs, entry, draw, dispose, events,
+  return { calls, portals, tabs, entry, draw, dispose, events, createdURLs, revokedURLs,
+    async reveal(button) {
+      await act(async () => {
+        const pair = [...observed].find(([node]) => button.contains(node));
+        assert.ok(pair, 'lazy image observed before loading');
+        pair[1].callback([{ isIntersecting: true }]);
+      });
+    },
     pane: () => render(draw(paneSlot, sidebarKey)),
     conflictWith: value => { conflict = value; },
     async emit(value) {
@@ -243,6 +280,116 @@ test('native keyed sidebar entry opens from the second conversation action', asy
   assert.deepEqual(f.tabs.map(tab => [tab.id, tab.kind, tab.multiple]), [[sidebarKey, tabKind, false]]);
   await act(async () => { fireEvent.click(button(header, /Team Board/)); });
   assert.deepEqual(seen(f, 'openTabIn'), [{ method: 'openTabIn', args: [sessionId, tabKind] }]);
+});
+
+test('visual progress loads the newest image first; viewer arrows, Escape and backdrop restore focus', async t => {
+  const f = fixture(t, { start: { ...sample, overview: { ...overview, snapshots: [visual(firstImage, 1), visual(latestImage, 2)] } } });
+  const view = f.pane();
+  const progress = within(await view.findByRole('region', { name: 'Visual progress' }));
+  const latest = { name: latestImage.caption };
+  assert.ok(await progress.findByRole('img', latest));
+  assert.ok(progress.getByText('Quality group'));
+  assert.ok(progress.getByText('@reviewer'));
+  assert.ok(progress.getByText('1 of 2'));
+  assert.equal(progress.queryByText('Latest screenshot'), null);
+  assert.deepEqual(seen(f, 'readImage').map(call => call.args), [{ sessionId, imageId: latestImage.id }]);
+  assert.deepEqual(f.createdURLs, [{ url: 'blob:fixture-1', type: 'image/png', size: latestImage.bytes }]);
+  const first = button(progress, 'Show image: First screenshot');
+  fireEvent.click(first);
+  assert.equal(first.getAttribute('aria-pressed'), 'true');
+  await progress.findByRole('img', { name: 'First screenshot' });
+  assert.ok(progress.getByText('2 of 2'));
+  const main = button(progress, 'Open image: First screenshot');
+  main.focus();
+  fireEvent.click(main);
+  const dialog = view.getByRole('dialog', { name: 'Image viewer' });
+  const inside = within(dialog);
+  assert.equal(document.activeElement, button(inside, 'Close image viewer'));
+  assert.equal(button(inside, 'Next image').disabled, true);
+  fireEvent.keyDown(dialog, { key: 'ArrowLeft' });
+  assert.ok(await inside.findByRole('img', latest));
+  assert.equal(button(inside, 'Previous image').disabled, true);
+  fireEvent.click(button(inside, 'Next image'));
+  await inside.findByRole('img', { name: 'First screenshot' });
+  // jsdom does not implement the browser default Escape→cancel dispatch.
+  fireEvent(dialog, new Event('cancel', { cancelable: true }));
+  assert.equal(view.queryByRole('dialog'), null);
+  assert.equal(document.activeElement, main);
+  fireEvent.click(main);
+  fireEvent.click(view.getByRole('dialog', { name: 'Image viewer' }));
+  assert.equal(view.queryByRole('dialog'), null);
+  assert.equal(document.activeElement, main);
+  assert.equal(seen(f, 'readImage').length, 2);
+  view.unmount();
+  assert.deepEqual([...f.revokedURLs].sort(), f.createdURLs.map(item => item.url).sort());
+});
+
+test('post thumbnails load lazily and share the pending image request with the viewer', async t => {
+  let reply;
+  const f = fixture(t, {
+    start: { ...sample, posts: [{ ...post(1, 'update', 'reviewer', 'Screenshots attached'), images: [firstImage] }], latestBoardSeq: 1 },
+    imageReply: () => new Promise(resolve => { reply = resolve; }),
+  });
+  const view = f.pane();
+  assert.ok(await view.findByText('No visual updates yet.'));
+  assert.deepEqual(seen(f, 'readImage'), []);
+  fireEvent.click(button(view, /^Board\b/));
+  assert.ok(view.getByText('Screenshots attached'));
+  const attachments = within(view.getByRole('group', { name: 'Post images' }));
+  const open = button(attachments, 'Open image: First screenshot');
+  assert.deepEqual(seen(f, 'readImage'), []);
+  await f.reveal(open);
+  open.focus();
+  fireEvent.click(open);
+  const dialog = within(view.getByRole('dialog', { name: 'Image viewer' }));
+  assert.equal(seen(f, 'readImage').length, 1);
+  const { id, filename, mediaType, bytes } = firstImage;
+  await act(async () => { reply(ok({ id, filename, mediaType, bytes, dataBase64: imageBase64 })); });
+  assert.equal((await dialog.findByRole('img')).getAttribute('src'), 'blob:fixture-1');
+  assert.ok(dialog.getByText('@reviewer'));
+  fireEvent.click(button(dialog, 'Close image viewer'));
+  assert.equal(document.activeElement, open);
+  assert.equal((await attachments.findByRole('img')).getAttribute('src'), 'blob:fixture-1');
+  view.unmount();
+  assert.deepEqual(f.revokedURLs, ['blob:fixture-1']);
+});
+
+test('late image replies do not recreate URLs after leaving the session', async t => {
+  let reply;
+  const f = fixture(t, {
+    start: { ...sample, overview: { ...overview, snapshots: [visual(firstImage, 1)] } },
+    imageReply: () => new Promise(resolve => { reply = resolve; }),
+  });
+  const view = f.pane();
+  await waitFor(() => assert.equal(seen(f, 'readImage').length, 1));
+  view.unmount();
+  const { id, filename, mediaType, bytes } = firstImage;
+  await act(async () => { reply(ok({ id, filename, mediaType, bytes, dataBase64: imageBase64 })); });
+  assert.deepEqual(f.createdURLs, []);
+  assert.deepEqual(f.revokedURLs, []);
+});
+
+test('image cache retains 64 URLs and revokes the least recently used entry', async t => {
+  const refs = Array.from({ length: 65 }, (_, i) => imageRef('cache-' + i, 'Screenshot ' + i));
+  const posts = refs.map((image, i) => ({ ...post(i + 1, 'update', 'reviewer', 'Attachment ' + i), images: [image] }));
+  const f = fixture(t, { start: { ...sample, posts, latestBoardSeq: posts.length } });
+  const view = f.pane();
+  await loaded(view);
+  fireEvent.click(button(view, /^Board\b/));
+  const triggers = view.getAllByRole('button', { name: /^Open image: Screenshot / });
+  assert.equal(triggers.length, 65);
+  for (const trigger of triggers.slice(0, 64)) await f.reveal(trigger);
+  fireEvent.click(triggers[0]);
+  const dialog = within(view.getByRole('dialog', { name: 'Image viewer' }));
+  await dialog.findByRole('img');
+  fireEvent.click(button(dialog, 'Close image viewer'));
+  assert.equal(seen(f, 'readImage').length, 64);
+  assert.deepEqual(f.revokedURLs, []);
+  await f.reveal(triggers[64]);
+  assert.deepEqual(f.revokedURLs, ['blob:fixture-2']);
+  view.unmount();
+  assert.equal(f.revokedURLs.length, 65);
+  assert.equal(new Set(f.revokedURLs).size, 65);
 });
 
 test('Overview conflict refreshes the published revision, preserves draft, and only retries explicitly', async t => {

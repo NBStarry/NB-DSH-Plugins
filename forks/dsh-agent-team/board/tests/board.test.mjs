@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { mkdir, mkdtempDisposable, symlink, writeFile } from 'node:fs/promises';
 import { registerHooks } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { setImmediate, setTimeout as delay } from 'node:timers/promises';
 import { FORK_TEAM_CAPABILITY } from '../../management/fork-capability.js';
-import { contribution, remoteContribution, requests, snapshotSchema } from '../contract.js';
+import { contribution, imageDataSchema, remoteContribution, requests, snapshotSchema } from '../contract.js';
 import { emptyBoard, parseMentions, appendPost, updateOverview, readPosts, createActivityTracker } from '../core.js';
 
 const time = '2026-12-03T00:00:00.000Z';
@@ -15,11 +18,11 @@ const group = { id: 'docs', title: 'Docs', status: 'pending', owners: ['writer']
 test('host and remote use identical strict snapshot/request codecs, including stream cancellation', () => {
   const ds = remoteContribution.descriptors;
   assert.equal(ds, contribution.invocations);
-  assert.deepEqual(ds.map(d => d.method).sort(), ['interruptMember','postUserMessage','snapshot','updateOverview','watch']);
+  assert.deepEqual(ds.map(d => d.method).sort(), ['interruptMember','postUserMessage','readImage','snapshot','updateOverview','watch']);
   for (const d of ds) {
     assert.equal(d.service, 'teamBoard');
     assert.equal(d.parameters[0].codec.create(), requests[d.method]);
-    assert.equal(d.result.create(), snapshotSchema);
+    assert.equal(d.result.create(), d.method === 'readImage' ? imageDataSchema : snapshotSchema);
     assert.deepEqual(d.invocation, { kind: 'direct' });
     assert.deepEqual(d.parameters.map(({ name, wire, source }) => [name, wire, source]), [['request', 'request', 'json']]);
     assert.equal(d.parameters[0].codec.mode, 'strict');
@@ -126,6 +129,11 @@ function memoryStorage() {
   let open = false;
   return {
     get active() { return open; },
+    keys(name) { return [...(tables.get(name)?.keys() ?? [])]; },
+    seed(name, key, value) {
+      if (!tables.has(name)) tables.set(name, new Map());
+      tables.get(name).set(key, structuredClone(value));
+    },
     async open(spec) {
       assert.equal(spec.name, 'local_team_board');
       assert.equal(spec.layout, 'per-record');
@@ -139,6 +147,7 @@ function memoryStorage() {
           return {
             get(key) { assert.ok(open); return structuredClone(rows.get(key)); },
             async put(key, value) { assert.ok(open); rows.set(key, structuredClone(valueSchema.parse(value))); },
+            async delete(key) { assert.ok(open); return rows.delete(key); },
           };
         },
         async close() { open = false; },
@@ -552,4 +561,187 @@ test('non-Team sessions have no scoped tools, empty snapshots, and no write auth
     () => board.interruptMember({ ...request, target: 'worker' })]) {
     await assert.rejects(async () => write(), /[Tt]eam/);
   }
+});
+
+const pngBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+nmZ0AAAAASUVORK5CYII=', 'base64');
+const gifBytes = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
+const pngName = 'evidence.png';
+const imageNotFound = { code: 'team-board/image-not-found' };
+
+async function imageWorkspace(t, agent) {
+  const scratch = await mkdtempDisposable(join(tmpdir(), 'team-board-images-'));
+  t.after(() => scratch.remove());
+  const cwd = join(scratch.path, 'workspace');
+  await mkdir(cwd);
+  await writeFile(join(cwd, pngName), pngBytes);
+  agent.session.header = { cwd };
+  return { cwd, outside: join(scratch.path, 'outside.png') };
+}
+
+function imageInput(fields = {}) { return { path: pngName, ...fields }; }
+
+function assertImageMetadataOnly(value, workspace) {
+  const wire = JSON.stringify(value);
+  assert.ok(!wire.includes(workspace));
+  assert.ok(!wire.includes(pngBytes.toString('base64')));
+  assert.doesNotMatch(wire, /"(?:path|dataBase64)":/);
+}
+
+test('a teammate can publish a visual snapshot; its bytes survive source replacement, cold lookup, and reload', async t => {
+  const { board, root, worker, other, ctx, tool, storageDomain, close } = await mount(t);
+  const { cwd } = await imageWorkspace(t, worker);
+  await tool(root, 'team_progress_update', { groups: [group], expectedRevision: 0 });
+  const overview = await tool(worker, 'team_progress_update', {
+    snapshot: imageInput({ caption: 'Durable proof', groupId: 'docs' }), expectedRevision: 1,
+  });
+  const [image] = overview.snapshots;
+  assert.equal(overview.revision, 2);
+  assert.deepEqual({ ...image, id: '<generated>', time: '<generated>' }, {
+    id: '<generated>', time: '<generated>', author: 'worker', seq: 1, groupId: 'docs',
+    mediaType: 'image/png', filename: pngName, caption: 'Durable proof', bytes: pngBytes.length,
+  });
+  assert.match(image.id, /^[0-9a-f-]{36}$/i);
+  assert.deepEqual(storageDomain.keys('images'), [`root--${image.id}`]);
+  assertImageMetadataOnly(await board.snapshot(memberRequest), cwd);
+  assertImageMetadataOnly(await tool(worker, 'team_progress_read'), cwd);
+  const request = { ...memberRequest, imageId: image.id };
+  const expected = { id: image.id, filename: pngName, mediaType: 'image/png', bytes: pngBytes.length, dataBase64: pngBytes.toString('base64') };
+  ctx.invocation.peer = { ...owner, interactions: 'observe' };
+  assert.deepEqual(await board.readImage(request), expected);
+  ctx.invocation.peer = { principal: { kind: 'guest' }, interactions: 'answer' };
+  await assert.rejects(board.readImage(request), { code: 'team-board/forbidden' });
+  ctx.invocation.peer = owner;
+  await assert.rejects(board.readImage({ sessionId: other.id, imageId: image.id }), imageNotFound);
+  await assert.rejects(board.readImage({ ...rootRequest, imageId: '11111111-1111-4111-8111-111111111111' }), imageNotFound);
+  await writeFile(join(cwd, pngName), gifBytes);
+  await close();
+  const reopened = await mount(t, storageDomain);
+  for (const id of [root.id, worker.id]) reopened.registry.delete(id);
+  reopened.records.set(root.id, { header: { id: root.id }, agentTeam: {
+    members: [{ id: root.id, role: 'lead', name: 'lead', phase: 'active' }, { id: worker.id, role: 'teammate', name: 'worker', phase: 'active' }], tasks: [],
+  } });
+  reopened.records.set(worker.id, { header: { id: worker.id, origin: 'subagent', parentSession: root.id } });
+  assert.deepEqual(await reopened.board.readImage(request), expected);
+  assert.deepEqual(reopened.resolved, []);
+  assert.deepEqual((await reopened.board.snapshot(rootRequest)).overview.snapshots, [image]);
+});
+
+test('workspace JPEG and WebP reach both image tools while the initial watch carries only metadata', async t => {
+  const { board, worker, tool } = await mount(t);
+  const { cwd } = await imageWorkspace(t, worker);
+  // Actual 1×1 rasters, kept inline so running the tests needs no image encoder.
+  const cases = [
+    ['evidence.jpeg', 'image/jpeg', '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAAAf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AH//Z'],
+    ['evidence.webp', 'image/webp', 'UklGRiQAAABXRUJQVlA4IBgAAABQAQCdASoBAAEAAUAmJaQABHQAAP4AAAA='],
+  ];
+  for (const [filename, , data] of cases) await writeFile(join(cwd, filename), Buffer.from(data, 'base64'));
+  const posted = await tool(worker, 'board_post', { message: 'Two raster formats', images: [
+    { path: join(cwd, cases[0][0]) }, { path: cases[1][0] },
+  ] });
+  const progress = await tool(worker, 'team_progress_update', { snapshot: { path: cases[0][0] } });
+  const latest = await tool(worker, 'team_progress_update', { snapshot: { path: join(cwd, cases[1][0]) } });
+  for (const [index, [filename, mediaType, dataBase64]] of cases.entries()) {
+    const bytes = Buffer.from(dataBase64, 'base64').length;
+    for (const image of [posted.post.images[index], [progress, latest][index].snapshots.at(-1)]) {
+      assert.deepEqual([image.filename, image.mediaType, image.bytes], [filename, mediaType, bytes]);
+      assert.deepEqual(await board.readImage({ ...rootRequest, imageId: image.id }), { id: image.id, filename, mediaType, dataBase64, bytes });
+    }
+  }
+  const watch = board.watch(memberRequest, t.signal);
+  try {
+    const { value: frame, done } = await watch.next();
+    assert.equal(done, false);
+    assert.deepEqual(frame.posts[0].images, posted.post.images);
+    assert.deepEqual(frame.overview.snapshots, latest.snapshots);
+    assertImageMetadataOnly(frame, cwd);
+    for (const [, , data] of cases) assert.ok(!JSON.stringify(frame).includes(data));
+  } finally {
+    await watch.return();
+  }
+});
+
+test('image ingestion rejects unsafe, oversized, mismatched and invalid grouped input without partial writes', async t => {
+  const { board, worker, tool, storageDomain } = await mount(t);
+  const { cwd, outside } = await imageWorkspace(t, worker);
+  await Promise.all([
+    writeFile(outside, pngBytes), writeFile(join(cwd, 'empty.png'), ''),
+    writeFile(join(cwd, 'too-big.png'), Buffer.concat([pngBytes, Buffer.alloc(4_194_305 - pngBytes.length)])),
+    writeFile(join(cwd, 'wrong-magic.png'), gifBytes), writeFile(join(cwd, 'forged.png'), '<html>not a PNG</html>'),
+    writeFile(join(cwd, 'valid-bytes.svg'), pngBytes), writeFile(join(cwd, 'actual.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>'),
+    writeFile(join(cwd, 'valid-bytes.html'), pngBytes), symlink(outside, join(cwd, 'escape.png')), mkdir(join(cwd, 'directory.png')),
+  ]);
+  const rejectedInputs = [
+    ...[outside, '../outside.png', 'escape.png', 'empty.png', 'too-big.png', 'missing.png', 'wrong-magic.png',
+      'forged.png', 'valid-bytes.svg', 'actual.svg', 'valid-bytes.html', 'directory.png'].map(path => ({ path })),
+    imageInput({ groupId: 'no-such-group' }),
+  ];
+  const before = await board.snapshot(rootRequest);
+  for (const snapshot of rejectedInputs) {
+    await assert.rejects(async () => tool(worker, 'team_progress_update', { snapshot }), undefined, snapshot.path);
+    assert.deepEqual(storageDomain.keys('images'), [], `no bytes stored for ${snapshot.path}`);
+  }
+  await assert.rejects(async () => tool(worker, 'board_post', { message: '@lead invalid batch', images: [imageInput(), { path: 'wrong-magic.png' }] }));
+  await assert.rejects(async () => tool(worker, 'board_post', { message: 'too many', images: Array.from({ length: 5 }, () => imageInput()) }));
+  assert.deepEqual(await board.snapshot(rootRequest), before);
+  assert.deepEqual(storageDomain.keys('images'), []);
+});
+
+test('legacy records reopen; post images pin their bytes in both lists until both retention limits evict them', async t => {
+  const storage = memoryStorage();
+  const legacy = { ...post, id: 'legacy-no-images', seq: 1 };
+  const legacyOverview = emptyBoard().overview;
+  delete legacyOverview.snapshots;
+  storage.seed('posts', rootRequest.sessionId, [legacy]);
+  storage.seed('overviews', rootRequest.sessionId, legacyOverview);
+  const { board, worker, tool } = await mount(t, storage);
+  const { cwd } = await imageWorkspace(t, worker);
+  assert.deepEqual((await board.snapshot(rootRequest)).posts, [legacy]);
+  const first = await tool(worker, 'board_post', { message: 'Visual evidence', images: [imageInput({ caption: 'Same bytes' }), imageInput()] });
+  const [both, duplicate] = first.post.images;
+  assert.notEqual(both.id, duplicate.id);
+  const expectedId = { ...rootRequest, imageId: both.id };
+  const firstFrame = await board.snapshot(rootRequest);
+  assert.equal(firstFrame.posts[1].seq, 2);
+  assert.equal(firstFrame.overview.revision, 1);
+  assert.deepEqual(firstFrame.overview.snapshots.map(({ id, postSeq }) => [id, postSeq]), [[both.id, 2], [duplicate.id, 2]]);
+  assertImageMetadataOnly(firstFrame, cwd);
+  assertImageMetadataOnly(await tool(worker, 'board_read'), cwd);
+  const visualOnly = await tool(worker, 'team_progress_update', { snapshot: imageInput() });
+  const snapshotOnlyId = visualOnly.snapshots.at(-1).id;
+  for (let i = 0; i < 40; i++) await tool(worker, 'team_progress_update', { snapshot: imageInput() });
+  const visualsEvicted = await board.snapshot(rootRequest);
+  assert.equal(visualsEvicted.overview.snapshots.length, 40);
+  assert.ok(!visualsEvicted.overview.snapshots.some(row => row.id === both.id));
+  assert.deepEqual(visualsEvicted.posts[1].images, [both, duplicate]);
+  assert.equal((await board.readImage(expectedId)).dataBase64, pngBytes.toString('base64'));
+  assert.ok(storage.keys('images').includes(`root--${both.id}`));
+  assert.ok(!storage.keys('images').includes(`root--${snapshotOnlyId}`));
+  await assert.rejects(board.readImage({ ...rootRequest, imageId: snapshotOnlyId }), imageNotFound);
+  // Retained posts start at sequence 2 immediately before this last append.
+  for (let i = 0; i < 499; i++) await tool(worker, 'board_post', { message: `Text only ${i}` });
+  assert.equal((await board.snapshot(rootRequest)).posts[0].seq, 2);
+  assert.equal((await board.readImage(expectedId)).id, both.id);
+  await tool(worker, 'board_post', { message: 'Evict the last post reference' });
+  const retained = await board.snapshot(rootRequest);
+  assert.equal(retained.posts.length, 500);
+  assert.equal(retained.posts[0].seq, 3);
+  assert.equal(storage.keys('images').length, 40);
+  await assert.rejects(board.readImage(expectedId), imageNotFound);
+  await assert.rejects(board.readImage({ ...rootRequest, imageId: duplicate.id }), imageNotFound);
+});
+
+test('an image remains readable when its post is evicted before its visual snapshot', async t => {
+  const { board, worker, tool, storageDomain } = await mount(t);
+  await imageWorkspace(t, worker);
+  const attached = await tool(worker, 'board_post', { message: 'Pin by either reference', images: [imageInput()] });
+  const imageId = attached.post.images[0].id;
+  const request = { ...rootRequest, imageId };
+  for (let i = 0; i < 500; i++) await tool(worker, 'board_post', { message: `Advance post window ${i}` });
+  const frame = await board.snapshot(rootRequest);
+  assert.equal(frame.posts[0].seq, 2);
+  assert.ok(frame.overview.snapshots.some(snapshot => snapshot.id === imageId));
+  assert.equal((await board.readImage(request)).id, imageId);
+  for (let i = 0; i < 40; i++) await tool(worker, 'team_progress_update', { snapshot: imageInput() });
+  assert.equal(storageDomain.keys('images').length, 40);
+  await assert.rejects(board.readImage(request), imageNotFound);
 });

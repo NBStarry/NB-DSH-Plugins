@@ -5,7 +5,8 @@
 | Method | Request fields besides `sessionId` | Result |
 | --- | --- | --- |
 | `snapshot` | none | `Snapshot` |
-| `watch` | none | stream of complete `Snapshot` values; immediate first frame, then about 100 ms coalescing |
+| `watch` | none | stream of complete `Snapshot` values (image metadata only); immediate first frame, then about 100 ms coalescing |
+| `readImage` | `imageId` | `ImageData` with `id`, `mediaType`, `filename`, `dataBase64`, `bytes` |
 | `postUserMessage` | `message`, `mentions?`, `notify?` | `Snapshot` |
 | `updateOverview` | `expectedRevision`, `title?`, `goal?`, `groups?` | `Snapshot` |
 | `interruptMember` | `target` (not `lead`) | `Snapshot` |
@@ -18,4 +19,6 @@ The four scoped tools are `board_post`, `board_read`, `team_progress_update`, an
 
 `board_post` commits a public post before dispatching mentions, and returns `{ post, delivered, skipped }`. Inline and explicit targets are deduplicated. `@all` expands to reachable teammates and the Lead, excluding self; `@lead` addresses the Lead. Unknown or unavailable names and explicitly self-addressed notices are skipped; malformed explicit targets fail validation. An unaddressed agent post is a pure announcement. Owner posts without mentions notify the Lead by default; `notify: false` disables all notifications. `delivered` confirms inbox acceptance, not reading or completion. An empty `deliveries` array can mean no dispatch was intended or the process stopped before delivery state was written; do not auto-resend. Spawn briefs are recorded from successful tool outcomes and do not deliver the initial prompt again.
 
-The Host opens only `local_team_board` v1 (`posts`, `overviews`). The separate `local_team_roles` domain and native `agentTeams.sendMessage` API are unchanged.
+Lead and teammates can capture a workspace raster image with `team_progress_update({ snapshot: { path, caption?, groupId? } })` or attach up to four with `board_post({ message, images: [...] })`. Post attachments also appear in visual progress. Only PNG, JPEG, WebP, and GIF up to 4 MiB are accepted. Files are copied at capture time; replacing the source does not change earlier snapshots. The latest 40 visual snapshots are retained; an image is removed only when neither the timeline nor a retained post references it. `readImage` is owner-only, resolves both live and cold Teams, and never wakes an Agent. The snapshot/watch response and model tools return image metadata, not bytes or workspace paths.
+
+The Host opens `local_team_board` v1 (`posts`, `overviews`, `images`). Older records without image fields remain valid. The separate `local_team_roles` domain and native `agentTeams.sendMessage` API are unchanged.

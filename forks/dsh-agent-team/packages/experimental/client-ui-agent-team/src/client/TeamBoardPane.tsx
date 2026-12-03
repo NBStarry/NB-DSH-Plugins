@@ -1,5 +1,5 @@
-import { memo, useEffect, useId, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
-import { useBoardState, type BoardAdapter, type BoardSnapshot } from './board-adapter.ts'
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
+import { createBoardImageCache, useBoardState, type BoardAdapter, type BoardImageRef, type BoardSnapshot, type BoardVisualSnapshot } from './board-adapter.ts'
 import type { TeamKey } from './locales.ts'
 import css from './TeamBoardPane.module.css'
 
@@ -13,6 +13,10 @@ type ViewProps = PaneProps & { snapshot: BoardSnapshot; writable: boolean }
 type Post = BoardSnapshot['posts'][number]
 type Member = BoardSnapshot['members'][number]
 type Overview = BoardSnapshot['overview']
+type GalleryImage = BoardImageRef & { author: string; time: string; group?: string }
+type OpenGallery = (images: readonly GalleryImage[], index: number, trigger: HTMLButtonElement) => void
+type ImageCache = ReturnType<typeof createBoardImageCache>
+type ImageGalleryProps = { cache: ImageCache; openGallery: OpenGallery }
 type OverviewDraft = { base: Pick<Overview, 'title' | 'goal' | 'revision'>; title: string; goal: string }
 
 const taskStatuses = ['in_progress', 'pending', 'completed'] as const
@@ -103,6 +107,13 @@ function TeamViews(props: ViewProps & { unreadCount: number }) {
   const [message, setMessage] = useState('')
   const [mentionFocus, setMentionFocus] = useState(0)
   const visibleDiscussion = visible && discussion
+  const cache = useMemo(() => createBoardImageCache(adapter, sessionId, snapshot.teamId ?? sessionId), [adapter, sessionId, snapshot.teamId])
+  const [gallery, setGallery] = useState<Parameters<OpenGallery> | null>(null)
+  const openGallery: OpenGallery = (...args) => setGallery(args)
+  useLayoutEffect(() => {
+    if (!visible) setGallery(null)
+    return () => cache.clear()
+  }, [cache, visible])
   const tasks = activeTasks(snapshot)
   const done = tasks.filter(task => task.status === 'completed').length
   useEffect(() => {
@@ -140,6 +151,7 @@ function TeamViews(props: ViewProps & { unreadCount: number }) {
     {!snapshot.writable && <p className={css.notice} role="status">{t('board.readOnly')}</p>}
     <div className={css.overview} hidden={discussion}>
       <OverviewEditor {...props} />
+      <VisualProgress snapshot={snapshot} t={t} cache={cache} openGallery={openGallery} active={Boolean(visible && !discussion)} />
       <TeamProgress {...{ snapshot, t }} />
       <NativeTasks {...{ snapshot, t }} />
       <section className={css.section}>
@@ -165,7 +177,8 @@ function TeamViews(props: ViewProps & { unreadCount: number }) {
         </ol>
       </section>
     </div>
-    <Discussion {...props} shown={discussion} active={Boolean(visibleDiscussion)} {...{ message, setMessage, mentionFocus }} />
+    <Discussion {...props} shown={discussion} active={Boolean(visibleDiscussion)} {...{ message, setMessage, mentionFocus, cache, openGallery }} />
+    {visible && gallery && <ImageLightbox images={gallery[0]} initialIndex={gallery[1]} trigger={gallery[2]} cache={cache} t={t} close={() => setGallery(null)} />}
   </>
 }
 
@@ -256,6 +269,140 @@ function OverviewEditor({ snapshot, adapter, sessionId, t, writable }: ViewProps
       </div>
     </form>}
   </section>
+}
+
+function imageLabel(image: BoardImageRef) {
+  return image.caption || image.filename
+}
+
+function BoardImage({ image, cache, t, active, lazy = false }: {
+  image: BoardImageRef; cache: ImageCache; t: Translate; active: boolean; lazy?: boolean
+}) {
+  const node = useRef<HTMLSpanElement>(null)
+  const [result, setResult] = useState<{ id: string; url?: string } | null>(null)
+  const url = result?.id === image.id ? result.url : undefined
+  useEffect(() => {
+    if (!active) {
+      setResult(null)
+      return
+    }
+    let current = true
+    let observer: IntersectionObserver | undefined
+    let inView = false
+    const load = () => {
+      void cache.load(image.id).then(
+        url => { if (current && inView) setResult({ id: image.id, url }) },
+        () => { if (current && inView) setResult({ id: image.id }) },
+      )
+    }
+    if (lazy && typeof IntersectionObserver !== 'undefined' && node.current) {
+      observer = new IntersectionObserver(entries => {
+        const next = entries.at(-1)?.isIntersecting ?? false
+        if (!current || next === inView) return
+        inView = next
+        if (inView) load()
+        else setResult(null)
+      })
+      observer.observe(node.current)
+    } else {
+      inView = true
+      load()
+    }
+    return () => { current = false; observer?.disconnect() }
+  }, [active, cache, image.id, lazy])
+
+  return <span ref={node} className={css.imageSurface}>
+    {active && url ? <img src={url} alt={imageLabel(image)} decoding="async"
+      onError={() => setResult({ id: image.id })} />
+      : <span className={css.imageStatus}>{t(active && result?.id === image.id ? 'board.imageUnavailable' : 'board.imageLoading')}</span>}
+  </span>
+}
+
+function VisualProgress({ snapshot, active, cache, openGallery, t }: ImageGalleryProps & {
+  snapshot: BoardSnapshot; active: boolean; t: Translate
+}) {
+  const heading = useId()
+  const [selected, setSelected] = useState<string | null>(null)
+  const images = [...(snapshot.overview.snapshots ?? [])].sort((a, b) => b.seq - a.seq).map((image: BoardVisualSnapshot) => ({
+    ...image, group: image.groupId ? snapshot.overview.groups.find(group => group.id === image.groupId)?.title || image.groupId : undefined,
+  }))
+  const index = Math.max(0, images.findIndex(image => image.id === selected))
+  const image = images[index]
+  return <section className={css.section} aria-labelledby={heading}>
+    <h3 id={heading}>{t('board.visualProgress')}</h3>
+    {!image ? <p className={css.muted}>{t('board.noVisualProgress')}</p> : <div className={css.card}>
+      <button type="button" className={css.imageMain} aria-label={t('board.openImage', { label: imageLabel(image) })}
+        onClick={event => openGallery(images, index, event.currentTarget)}>
+        <BoardImage key={image.id} {...{ image, cache, t, active }} />
+      </button>
+      <ImageDetails {...{ image, index, t }} total={images.length} />
+      {images.length > 1 && <div className={css.imageStrip} role="group" aria-label={t('board.chooseSnapshot')}>
+        {images.map(item => <button type="button" key={item.id} className={css.imageThumb}
+          aria-label={t('board.selectImage', { label: imageLabel(item) })} aria-pressed={item.id === image.id}
+          onClick={() => setSelected(item.id)}>
+          <BoardImage image={item} {...{ cache, t, active }} lazy />
+        </button>)}
+      </div>}
+    </div>}
+  </section>
+}
+
+function ImageDetails({ image, index, total, t }: { image: GalleryImage; index: number; total: number; t: Translate }) {
+  return <div className={css.imageDetails}>
+    <p className={css.text}>{imageLabel(image)}</p>
+    <div className={css.row}>
+      <strong>{authorLabel(image.author, t)}</strong>
+      {image.group && <span className={css.badge}>{image.group}</span>}
+      <Time value={image.time} />
+      <span className={css.muted} aria-live="polite">{t('board.imagePosition', { index: index + 1, total })}</span>
+    </div>
+  </div>
+}
+
+function ImageLightbox({ images, initialIndex, trigger, cache, t, close }: {
+  images: readonly GalleryImage[]; initialIndex: number; trigger: HTMLButtonElement; cache: ImageCache; t: Translate; close: () => void
+}) {
+  const [index, setIndex] = useState(initialIndex)
+  const dialog = useRef<HTMLDialogElement>(null)
+  const closeButton = useRef<HTMLButtonElement>(null)
+  const heading = useId()
+  const image = images[index]
+  const move = (step: number) => setIndex(value => Math.min(images.length - 1, Math.max(0, value + step)))
+  useLayoutEffect(() => {
+    const element = dialog.current
+    if (!element) return
+    element.showModal()
+    closeButton.current?.focus()
+    return () => {
+      if (element.open) element.close()
+      if (trigger.isConnected) trigger.focus()
+    }
+  }, [trigger])
+
+  return <dialog className={css.lightbox} aria-labelledby={heading} ref={dialog}
+    onCancel={event => { event.preventDefault(); close() }}
+    onClick={event => { if (event.target === event.currentTarget) close() }}
+    onKeyDown={event => {
+      if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+        event.preventDefault()
+        move(event.key === 'ArrowLeft' ? -1 : 1)
+      }
+    }}>
+    <div className={css.lightboxInner}>
+      <header className={css.cardHeader}>
+        <h3 id={heading}>{t('board.imageViewer')}</h3>
+        <button type="button" ref={closeButton} onClick={close}>{t('board.closeImage')}</button>
+      </header>
+      <BoardImage key={image.id} {...{ image, cache, t }} active />
+      <footer className={css.cardHeader}>
+        <ImageDetails {...{ image, index, t }} total={images.length} />
+        {images.length > 1 && <div className={css.row}>
+          <button type="button" disabled={index === 0} onClick={() => move(-1)}>{t('board.previousImage')}</button>
+          <button type="button" disabled={index === images.length - 1} onClick={() => move(1)}>{t('board.nextImage')}</button>
+        </div>}
+      </footer>
+    </div>
+  </dialog>
 }
 
 function Progress({ label, done, total }: { label: string; done: number; total: number }) {
@@ -417,7 +564,8 @@ const PostText = memo(function PostText({ text }: { text: string }) {
   return <div className={css.text}>{blocks}</div>
 })
 
-function PostCard({ post, t }: { post: Post; t: Translate }) {
+function PostCard({ post, t, cache, openGallery, active }: ImageGalleryProps & { post: Post; t: Translate; active: boolean }) {
+  const images = post.images?.map(image => ({ ...image, author: post.author, time: post.time })) ?? []
   const targets = new Set([...post.mentions, ...post.deliveries.map(delivery => delivery.target)])
   return <article className={css.card}>
     <header className={css.cardHeader}>
@@ -429,6 +577,12 @@ function PostCard({ post, t }: { post: Post; t: Translate }) {
       <Time value={post.time} />
     </header>
     <PostText text={post.text} />
+    {images.length > 0 && <div className={css.imageStrip} role="group" aria-label={t('board.postImages')}>
+      {images.map((image, index) => <button type="button" key={image.id} className={css.imageThumb}
+        aria-label={t('board.openImage', { label: imageLabel(image) })} onClick={event => openGallery(images, index, event.currentTarget)}>
+        <BoardImage {...{ image, cache, t, active }} lazy />
+      </button>)}
+    </div>}
     {targets.size ? <div className={css.row} aria-label={t('board.recipients')}>
       {[...targets].map(target => {
         const delivery = post.deliveries.find(row => row.target === target)
@@ -440,7 +594,7 @@ function PostCard({ post, t }: { post: Post; t: Translate }) {
   </article>
 }
 
-function Discussion({ shown, active, snapshot, t, sessionId, adapter, writable, message, setMessage, mentionFocus }: ViewProps & {
+function Discussion({ shown, active, snapshot, t, sessionId, adapter, writable, message, setMessage, mentionFocus, cache, openGallery }: ViewProps & ImageGalleryProps & {
   shown: boolean; active: boolean; message: string; setMessage: Dispatch<SetStateAction<string>>; mentionFocus: number
 }) {
   const [kind, setKind] = useState('')
@@ -531,7 +685,7 @@ function Discussion({ shown, active, snapshot, t, sessionId, adapter, writable, 
       }}>
       {matching.length === 0 && <p className={css.muted}>{t(posts.length ? 'board.noMatchingPosts' : 'board.noPosts')}</p>}
       <ol className={css.list}>
-        {matching.map(post => <li key={post.id}><PostCard {...{ post, t }} /></li>)}
+        {matching.map(post => <li key={post.id}><PostCard {...{ post, t, cache, openGallery, active }} /></li>)}
       </ol>
     </div>
     <form className={css.composer} onSubmit={event => { event.preventDefault(); void send() }}>

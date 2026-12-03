@@ -1,4 +1,4 @@
-import { overviewSchema, postSchema, progressPatchSchema, targetPattern } from './contract.js';
+import { MAX_VISUAL_SNAPSHOTS, overviewSchema, postSchema, progressPatchSchema, targetPattern, visualSnapshotSchema } from './contract.js';
 
 export const TASK_ARCHIVE_EVENT = 'plugin:agent-team/task-archive';
 
@@ -45,14 +45,15 @@ export function readPosts(state, { sinceSeq, limit = 20 } = {}) {
   return state.posts.filter(p => p.seq > sinceSeq).slice(0, limit);
 }
 
-export function updateOverview(state, patch, { author, time, role = author === 'lead' ? 'lead' : 'teammate' }) {
-  const { title, goal, groups, groupUpdate, milestone, expectedRevision } = progressPatchSchema.parse(patch);
+export function updateOverview(state, patch, { author, time, role = author === 'lead' ? 'lead' : 'teammate', images = [], postSeq }) {
+  const { title, goal, groups, groupUpdate, milestone, snapshot, expectedRevision } = progressPatchSchema.parse(patch);
+  if (snapshot && !images.length) throw new Error('Board snapshot image has not been captured.');
   const current = state.overview;
   if (expectedRevision !== undefined && expectedRevision !== current.revision) {
     throw Object.assign(new Error(`Board revision conflict: expected ${expectedRevision}, current ${current.revision}`), { code: 'TEAM_BOARD_REVISION_CONFLICT' });
   }
   if (role !== 'lead' && role !== 'owner' && [title, goal, groups].some(x => x !== undefined)) throw new Error('Lead only: bulk overview edits');
-  if ([title, goal, groups, groupUpdate, milestone].every(x => x === undefined)) throw new Error('Empty overview update');
+  if (!images.length && [title, goal, groups, groupUpdate, milestone].every(x => x === undefined)) throw new Error('Empty overview update');
   let nextGroups = groups === undefined ? current.groups : groups.map(g => ({ ...g, updatedAt: time }));
   const ids = new Set(nextGroups.map(g => g.id));
   if (ids.size !== nextGroups.length) throw new Error('Duplicate group ID');
@@ -63,8 +64,18 @@ export function updateOverview(state, patch, { author, time, role = author === '
   }
   if (milestone?.groupId !== undefined && !ids.has(milestone.groupId)) throw new Error('Unknown milestone group ID');
   const milestones = current.milestones;
+  let snapshots = current.snapshots;
+  if (images.length) {
+    let seq = snapshots?.at(-1)?.seq ?? 0;
+    const added = images.map(image => {
+      if (image.groupId !== undefined && !ids.has(image.groupId)) throw new Error('Unknown image group ID');
+      return visualSnapshotSchema.parse({ ...image, seq: ++seq, time, author, ...(postSeq === undefined ? {} : { postSeq }) });
+    });
+    snapshots = [...(snapshots ?? []), ...added].slice(-MAX_VISUAL_SNAPSHOTS);
+  }
   return { ...state, overview: overviewSchema.parse({ title: title ?? current.title, goal: goal ?? current.goal,
     updatedAt: time, revision: current.revision + 1, groups: nextGroups,
+    ...(snapshots === undefined ? {} : { snapshots }),
     milestones: !milestone ? milestones : [...milestones.slice(-99), { ...milestone, seq: (milestones.at(-1)?.seq ?? 0) + 1, author, time }],
   }) };
 }

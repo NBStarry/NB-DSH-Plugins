@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-agent-team-fork",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "private": true,
   "type": "module",
   "description": "Official Agent Teams runtime, tools, management, capacity, and Web UI in one installable profile bundle fork",

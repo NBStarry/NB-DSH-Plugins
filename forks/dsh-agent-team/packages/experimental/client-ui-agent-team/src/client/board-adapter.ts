@@ -1,8 +1,10 @@
 import { useCallback, useSyncExternalStore } from 'react'
 import type { z } from 'zod'
-import { remoteContribution, requests, snapshotSchema } from '../../../../../board/contract.js'
+import { imageDataSchema, imageRefSchema, remoteContribution, requests, snapshotSchema, visualSnapshotSchema } from '../../../../../board/contract.js'
 
 export type BoardSnapshot = z.infer<typeof snapshotSchema>
+export type BoardImageRef = z.infer<typeof imageRefSchema>
+export type BoardVisualSnapshot = z.infer<typeof visualSnapshotSchema>
 type PostRequest = Omit<z.infer<typeof requests.postUserMessage>, 'sessionId'>
 type OverviewRequest = Omit<z.infer<typeof requests.updateOverview>, 'sessionId'>
 type BoardState = { status: 'loading' | 'ready' | 'error' | 'unavailable'; snapshot: BoardSnapshot | null; lastError: Error | null; unreadCount: number }
@@ -11,6 +13,7 @@ type Watch = AsyncIterable<unknown> & { dispose(): void }
 export type BoardRemote = {
   watch(request: { sessionId: string }): Watch
   snapshot(request: { sessionId: string }): Promise<Reply>
+  readImage(request: { sessionId: string; imageId: string }): Promise<Reply>
   postUserMessage(request: PostRequest & { sessionId: string }): Promise<Reply>
   updateOverview(request: OverviewRequest & { sessionId: string }): Promise<Reply>
   interruptMember(request: { sessionId: string; target: string }): Promise<Reply>
@@ -192,6 +195,14 @@ export function createBoardAdapter(mount: Mount | undefined) {
       return () => { --entry.viewing }
     },
     markRead, refresh,
+    async readImage(sessionId: string, imageId: string) {
+      const api = await service()
+      const reply = await api.readImage({ sessionId, imageId })
+      if (!reply.ok) throw asError(reply.error)
+      const image = imageDataSchema.parse(reply.value)
+      if (image.id !== imageId) throw new Error('Board image ID does not match its request')
+      return image
+    },
     postUserMessage: (id: string, req: PostRequest) => mutate(id, api => api.postUserMessage({ ...req, sessionId: id })),
     updateOverview: (id: string, req: OverviewRequest) => mutate(id, api => api.updateOverview({ ...req, sessionId: id })),
     interruptMember: (id: string, target: string) => mutate(id, api => api.interruptMember({ sessionId: id, target })),
@@ -214,6 +225,48 @@ export function createBoardAdapter(mount: Mount | undefined) {
 }
 
 export type BoardAdapter = ReturnType<typeof createBoardAdapter>
+// Each visible pane owns one cache shared by its overview, posts, and lightbox.
+export function createBoardImageCache(adapter: BoardAdapter, sessionId: string, scopeId: string) {
+  const urls = new Map<string, string>()
+  const pending = new Map<string, Promise<string>>()
+  const capacity = 64
+  return {
+    load(imageId: string): Promise<string> {
+      const key = JSON.stringify([scopeId, imageId])
+      const hit = urls.get(key)
+      if (hit) {
+        urls.delete(key)
+        urls.set(key, hit)
+        return Promise.resolve(hit)
+      }
+      const inFlight = pending.get(key)
+      if (inFlight) return inFlight
+      const request = adapter.readImage(sessionId, imageId).then(image => {
+        if (pending.get(key) !== request) throw new DOMException('Board image view closed', 'AbortError')
+        const bytes = Uint8Array.from(atob(image.dataBase64), char => char.charCodeAt(0))
+        if (!bytes.length || bytes.length !== image.bytes) throw new Error('Invalid Board image byte count')
+        const url = URL.createObjectURL(new Blob([bytes], { type: image.mediaType }))
+        urls.set(key, url)
+        if (urls.size > capacity) {
+          const first = urls.keys().next().value!
+          URL.revokeObjectURL(urls.get(first)!)
+          urls.delete(first)
+        }
+        return url
+      }).finally(() => {
+        if (pending.get(key) === request) pending.delete(key)
+      })
+      pending.set(key, request)
+      return request
+    },
+    clear() {
+      pending.clear()
+      for (const url of urls.values()) URL.revokeObjectURL(url)
+      urls.clear()
+    },
+  }
+}
+
 export function useBoardState(adapter: BoardAdapter, sessionId: string): BoardState {
   const subscribe = useCallback((listener: () => void) => adapter.subscribe(sessionId, listener), [adapter, sessionId])
   const snapshot = useCallback(() => adapter.getSnapshot(sessionId), [adapter, sessionId])

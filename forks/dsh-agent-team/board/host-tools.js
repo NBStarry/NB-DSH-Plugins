@@ -1,17 +1,17 @@
 import { z } from 'zod';
-import { requests, progressPatchSchema } from './contract.js';
+import { requests, progressPatchSchema, imageInputSchema } from './contract.js';
 
 const schemas = {
-  board_post: requests.postUserMessage.pick({ message:true, mentions:true }).extend({ kind:z.enum(['brief','update','discussion','decision']).optional() }),
+  board_post: requests.postUserMessage.pick({ message:true, mentions:true }).extend({ kind:z.enum(['brief','update','discussion','decision']).optional(), images:z.array(imageInputSchema).max(4).optional() }),
   board_read: z.strictObject({ sinceSeq:z.int().nonnegative().optional(), limit:z.int().min(1).max(50).optional() }),
   team_progress_update: progressPatchSchema,
   team_progress_read: z.strictObject({}),
 };
 const descriptions = {
-  board_post:'Post to the public Team discussion. Mentioned teammates may wake; unaddressed posts do not notify anyone.',
+  board_post:'Post to the public Team discussion. Mentioned teammates may wake; unaddressed posts do not notify anyone. Attached images also appear in visual progress.',
   board_read:'Read recent Team discussion posts or page forward after sinceSeq. Default: 20 posts.',
-  team_progress_update:'Record a milestone or update a progress group. Only the Lead may replace groups, title or goal.',
-  team_progress_read:'Read the Team goal, progress groups, milestones and current revision.',
+  team_progress_update:'Record a milestone, capture a visual snapshot, or update a progress group. Only the Lead may replace groups, title or goal.',
+  team_progress_read:'Read the Team goal, progress groups, milestones, visual snapshots and current revision.',
 };
 export function installBoardTools(ctx,board) {
   const installed = new Map();
@@ -28,7 +28,7 @@ export function installBoardTools(ctx,board) {
             switch (name) {
               case 'board_read': return board.read(agent,args);
               case 'board_post': return board.post(agent,args,{signal:AbortSignal.any([exec.signal,board.board.life.signal])});
-              case 'team_progress_update': return board.progress(agent,args);
+              case 'team_progress_update': return board.progress(agent,args,AbortSignal.any([exec.signal,board.board.life.signal]));
               case 'team_progress_read': {
                 const { overview, latestBoardSeq } = board.state(m.id);
                 return { overview, latestBoardSeq, members: ctx.agentTeams.listMembers(m.root), tasks: ctx.agentTeams.listTasks(m.root) };
@@ -42,7 +42,7 @@ export function installBoardTools(ctx,board) {
           const member = board.membership(agent);
           if (!member) return '';
           const { latestBoardSeq, overview } = board.state(member.id);
-          return `Swarm discussion board: latestBoardSeq=${latestBoardSeq}; goal=${JSON.stringify(overview.goal.slice(0, 240))}. Read before replying; use board_post with @target for directed handoffs. Progress milestones do not complete Team tasks.`;
+          return `Swarm discussion board: latestBoardSeq=${latestBoardSeq}; goal=${JSON.stringify(overview.goal.slice(0, 240))}. Read before replying; use board_post with @target for directed handoffs. Progress milestones do not complete Team tasks. For interfaces, charts or prototypes, save a PNG/JPG/WebP in the workspace and attach it with team_progress_update({snapshot:{path,caption}}) or board_post({message,images:[{path,caption}]}) so the user can see the result.`;
         },
       });
     });

@@ -62,11 +62,32 @@ var groupFields = { id, title, status, owners: import_zod.z.array(target), summa
 var groupInput = obj({ ...groupFields, updatedAt: time.optional() });
 var bulk = { title: title.optional(), goal: goal.optional(), groups: import_zod.z.array(groupInput).max(32).optional() };
 var milestone = obj({ text, groupId: id.optional() });
+var MAX_IMAGE_BYTES = 4194304;
+var MAX_VISUAL_SNAPSHOTS = 40;
+var imageMediaTypeSchema = import_zod.z.enum(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+var filename = import_zod.z.string().min(1).max(200);
+var bytes = import_zod.z.number().int().positive().max(MAX_IMAGE_BYTES);
+var imageInputSchema = obj({
+  path: import_zod.z.string().min(1).max(4096).describe("Raster image path inside this session\u2019s workspace (PNG/JPEG/WebP/GIF, up to 4 MiB)."),
+  caption: import_zod.z.string().max(300).optional(),
+  groupId: id.optional()
+});
+var imageRefSchema = obj({ id, mediaType: imageMediaTypeSchema, filename, caption: import_zod.z.string().max(300), bytes, groupId: id.optional() });
+var visualSnapshotSchema = imageRefSchema.extend({ seq: seq.positive(), time, author: target, postSeq: seq.positive().optional() });
+var imageDataSchema = obj({
+  id,
+  mediaType: imageMediaTypeSchema,
+  filename,
+  dataBase64: import_zod.z.string().min(1).max(Math.ceil(MAX_IMAGE_BYTES / 3) * 4),
+  bytes
+});
+var storedImageSchema = imageDataSchema.extend({ teamId: id, createdAt: time });
 var progressPatchSchema = obj({
   ...bulk,
   expectedRevision: seq.optional(),
   groupUpdate: obj({ id, status: status.optional(), summary: goal.optional() }).optional(),
-  milestone: milestone.optional()
+  milestone: milestone.optional(),
+  snapshot: imageInputSchema.optional()
 });
 var overviewSchema = obj({
   title,
@@ -74,7 +95,8 @@ var overviewSchema = obj({
   groups: import_zod.z.array(obj({ ...groupFields, updatedAt: time })).max(32),
   milestones: import_zod.z.array(milestone.extend({ seq: seq.positive(), time, author: target })).max(100),
   revision: seq,
-  updatedAt: time.nullable()
+  updatedAt: time.nullable(),
+  snapshots: import_zod.z.array(visualSnapshotSchema).max(MAX_VISUAL_SNAPSHOTS).optional()
 });
 var postSchema = obj({
   seq: seq.positive(),
@@ -84,7 +106,8 @@ var postSchema = obj({
   kind: import_zod.z.enum(["brief", "update", "discussion", "decision", "user"]),
   text,
   mentions: import_zod.z.array(target),
-  deliveries: import_zod.z.array(obj({ target, status: import_zod.z.enum(["delivered", "failed"]), error: import_zod.z.string().optional() }))
+  deliveries: import_zod.z.array(obj({ target, status: import_zod.z.enum(["delivered", "failed"]), error: import_zod.z.string().optional() })),
+  images: import_zod.z.array(imageRefSchema).max(4).optional()
 });
 var memberSchema = obj({
   id,
@@ -128,6 +151,7 @@ var session = obj({ sessionId: id });
 var requests = {
   snapshot: session,
   watch: session,
+  readImage: session.extend({ imageId: id }),
   postUserMessage: session.extend({ message: text, mentions: import_zod.z.array(target).optional(), notify: import_zod.z.boolean().optional() }),
   updateOverview: session.extend({ ...bulk, expectedRevision: seq }),
   interruptMember: session.extend({ target })
@@ -141,7 +165,7 @@ var descriptors = Object.entries(requests).map(([method, schema]) => ({
   invocation: { kind: "direct" },
   parameters: [{ name: "request", wire: "request", source: "json", codec: codec(`${method}:request`, schema) }],
   ...method === "watch" ? { mode: "stream", cancellation: { parameter: "signal" } } : {},
-  result: codec("Snapshot", snapshotSchema)
+  result: method === "readImage" ? codec("ImageData", imageDataSchema) : codec("Snapshot", snapshotSchema)
 }));
 var remoteContribution = { package: PACKAGE, descriptors };
 
@@ -322,6 +346,14 @@ function createBoardAdapter(mount) {
     },
     markRead,
     refresh,
+    async readImage(sessionId, imageId) {
+      const api = await service();
+      const reply = await api.readImage({ sessionId, imageId });
+      if (!reply.ok) throw asError(reply.error);
+      const image = imageDataSchema.parse(reply.value);
+      if (image.id !== imageId) throw new Error("Board image ID does not match its request");
+      return image;
+    },
     postUserMessage: (id2, req) => mutate(id2, (api) => api.postUserMessage({ ...req, sessionId: id2 })),
     updateOverview: (id2, req) => mutate(id2, (api) => api.updateOverview({ ...req, sessionId: id2 })),
     interruptMember: (id2, target2) => mutate(id2, (api) => api.interruptMember({ sessionId: id2, target: target2 })),
@@ -342,6 +374,46 @@ function createBoardAdapter(mount) {
       readCursors.clear();
       const mounted = await mounting?.catch(() => void 0);
       await mounted?.dispose();
+    }
+  };
+}
+function createBoardImageCache(adapter, sessionId, scopeId) {
+  const urls = /* @__PURE__ */ new Map();
+  const pending = /* @__PURE__ */ new Map();
+  const capacity = 64;
+  return {
+    load(imageId) {
+      const key = JSON.stringify([scopeId, imageId]);
+      const hit = urls.get(key);
+      if (hit) {
+        urls.delete(key);
+        urls.set(key, hit);
+        return Promise.resolve(hit);
+      }
+      const inFlight = pending.get(key);
+      if (inFlight) return inFlight;
+      const request = adapter.readImage(sessionId, imageId).then((image) => {
+        if (pending.get(key) !== request) throw new DOMException("Board image view closed", "AbortError");
+        const bytes2 = Uint8Array.from(atob(image.dataBase64), (char) => char.charCodeAt(0));
+        if (!bytes2.length || bytes2.length !== image.bytes) throw new Error("Invalid Board image byte count");
+        const url = URL.createObjectURL(new Blob([bytes2], { type: image.mediaType }));
+        urls.set(key, url);
+        if (urls.size > capacity) {
+          const first = urls.keys().next().value;
+          URL.revokeObjectURL(urls.get(first));
+          urls.delete(first);
+        }
+        return url;
+      }).finally(() => {
+        if (pending.get(key) === request) pending.delete(key);
+      });
+      pending.set(key, request);
+      return request;
+    },
+    clear() {
+      pending.clear();
+      for (const url of urls.values()) URL.revokeObjectURL(url);
+      urls.clear();
     }
   };
 }
@@ -386,7 +458,15 @@ var TeamBoardPane_default = {
   badge: "TeamBoardPane_badge",
   chip: "TeamBoardPane_chip",
   text: "TeamBoardPane_text",
-  mention: "TeamBoardPane_mention"
+  mention: "TeamBoardPane_mention",
+  imageStrip: "TeamBoardPane_imageStrip",
+  imageSurface: "TeamBoardPane_imageSurface",
+  imageStatus: "TeamBoardPane_imageStatus",
+  imageMain: "TeamBoardPane_imageMain",
+  imageThumb: "TeamBoardPane_imageThumb",
+  imageDetails: "TeamBoardPane_imageDetails",
+  lightbox: "TeamBoardPane_lightbox",
+  lightboxInner: "TeamBoardPane_lightboxInner"
 };
 
 // packages/experimental/client-ui-agent-team/src/client/TeamBoardPane.tsx
@@ -479,6 +559,13 @@ function TeamViews(props) {
   const [message, setMessage] = (0, import_react2.useState)("");
   const [mentionFocus, setMentionFocus] = (0, import_react2.useState)(0);
   const visibleDiscussion = visible && discussion;
+  const cache = (0, import_react2.useMemo)(() => createBoardImageCache(adapter, sessionId, snapshot.teamId ?? sessionId), [adapter, sessionId, snapshot.teamId]);
+  const [gallery, setGallery] = (0, import_react2.useState)(null);
+  const openGallery = (...args) => setGallery(args);
+  (0, import_react2.useLayoutEffect)(() => {
+    if (!visible) setGallery(null);
+    return () => cache.clear();
+  }, [cache, visible]);
   const tasks = activeTasks(snapshot);
   const done = tasks.filter((task) => task.status === "completed").length;
   (0, import_react2.useEffect)(() => {
@@ -516,6 +603,7 @@ function TeamViews(props) {
     !snapshot.writable && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamBoardPane_default.notice, role: "status", children: t("board.readOnly") }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.overview, hidden: discussion, children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(OverviewEditor, { ...props }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(VisualProgress, { snapshot, t, cache, openGallery, active: Boolean(visible && !discussion) }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(TeamProgress, { ...{ snapshot, t } }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(NativeTasks, { ...{ snapshot, t } }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: TeamBoardPane_default.section, children: [
@@ -535,7 +623,8 @@ function TeamViews(props) {
         ] }, milestone2.seq)) })
       ] })
     ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Discussion, { ...props, shown: discussion, active: Boolean(visibleDiscussion), ...{ message, setMessage, mentionFocus } })
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Discussion, { ...props, shown: discussion, active: Boolean(visibleDiscussion), ...{ message, setMessage, mentionFocus, cache, openGallery } }),
+    visible && gallery && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ImageLightbox, { images: gallery[0], initialIndex: gallery[1], trigger: gallery[2], cache, t, close: () => setGallery(null) })
   ] });
 }
 function OverviewEditor({ snapshot, adapter, sessionId, t, writable }) {
@@ -637,6 +726,161 @@ function OverviewEditor({ snapshot, adapter, sessionId, t, writable }) {
       ] })
     ] })
   ] });
+}
+function imageLabel(image) {
+  return image.caption || image.filename;
+}
+function BoardImage({ image, cache, t, active, lazy = false }) {
+  const node = (0, import_react2.useRef)(null);
+  const [result, setResult] = (0, import_react2.useState)(null);
+  const url = result?.id === image.id ? result.url : void 0;
+  (0, import_react2.useEffect)(() => {
+    if (!active) {
+      setResult(null);
+      return;
+    }
+    let current = true;
+    let observer;
+    let inView = false;
+    const load = () => {
+      void cache.load(image.id).then(
+        (url2) => {
+          if (current && inView) setResult({ id: image.id, url: url2 });
+        },
+        () => {
+          if (current && inView) setResult({ id: image.id });
+        }
+      );
+    };
+    if (lazy && typeof IntersectionObserver !== "undefined" && node.current) {
+      observer = new IntersectionObserver((entries) => {
+        const next = entries.at(-1)?.isIntersecting ?? false;
+        if (!current || next === inView) return;
+        inView = next;
+        if (inView) load();
+        else setResult(null);
+      });
+      observer.observe(node.current);
+    } else {
+      inView = true;
+      load();
+    }
+    return () => {
+      current = false;
+      observer?.disconnect();
+    };
+  }, [active, cache, image.id, lazy]);
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { ref: node, className: TeamBoardPane_default.imageSurface, children: active && url ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+    "img",
+    {
+      src: url,
+      alt: imageLabel(image),
+      decoding: "async",
+      onError: () => setResult({ id: image.id })
+    }
+  ) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.imageStatus, children: t(active && result?.id === image.id ? "board.imageUnavailable" : "board.imageLoading") }) });
+}
+function VisualProgress({ snapshot, active, cache, openGallery, t }) {
+  const heading = (0, import_react2.useId)();
+  const [selected, setSelected] = (0, import_react2.useState)(null);
+  const images = [...snapshot.overview.snapshots ?? []].sort((a, b) => b.seq - a.seq).map((image2) => ({
+    ...image2,
+    group: image2.groupId ? snapshot.overview.groups.find((group) => group.id === image2.groupId)?.title || image2.groupId : void 0
+  }));
+  const index = Math.max(0, images.findIndex((image2) => image2.id === selected));
+  const image = images[index];
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: TeamBoardPane_default.section, "aria-labelledby": heading, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { id: heading, children: t("board.visualProgress") }),
+    !image ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamBoardPane_default.muted, children: t("board.noVisualProgress") }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.card, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+        "button",
+        {
+          type: "button",
+          className: TeamBoardPane_default.imageMain,
+          "aria-label": t("board.openImage", { label: imageLabel(image) }),
+          onClick: (event) => openGallery(images, index, event.currentTarget),
+          children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(BoardImage, { ...{ image, cache, t, active } }, image.id)
+        }
+      ),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ImageDetails, { ...{ image, index, t }, total: images.length }),
+      images.length > 1 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: TeamBoardPane_default.imageStrip, role: "group", "aria-label": t("board.chooseSnapshot"), children: images.map((item) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+        "button",
+        {
+          type: "button",
+          className: TeamBoardPane_default.imageThumb,
+          "aria-label": t("board.selectImage", { label: imageLabel(item) }),
+          "aria-pressed": item.id === image.id,
+          onClick: () => setSelected(item.id),
+          children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(BoardImage, { image: item, ...{ cache, t, active }, lazy: true })
+        },
+        item.id
+      )) })
+    ] })
+  ] });
+}
+function ImageDetails({ image, index, total, t }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.imageDetails, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamBoardPane_default.text, children: imageLabel(image) }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.row, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { children: authorLabel(image.author, t) }),
+      image.group && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.badge, children: image.group }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Time, { value: image.time }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: TeamBoardPane_default.muted, "aria-live": "polite", children: t("board.imagePosition", { index: index + 1, total }) })
+    ] })
+  ] });
+}
+function ImageLightbox({ images, initialIndex, trigger, cache, t, close }) {
+  const [index, setIndex] = (0, import_react2.useState)(initialIndex);
+  const dialog = (0, import_react2.useRef)(null);
+  const closeButton = (0, import_react2.useRef)(null);
+  const heading = (0, import_react2.useId)();
+  const image = images[index];
+  const move = (step) => setIndex((value) => Math.min(images.length - 1, Math.max(0, value + step)));
+  (0, import_react2.useLayoutEffect)(() => {
+    const element = dialog.current;
+    if (!element) return;
+    element.showModal();
+    closeButton.current?.focus();
+    return () => {
+      if (element.open) element.close();
+      if (trigger.isConnected) trigger.focus();
+    };
+  }, [trigger]);
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+    "dialog",
+    {
+      className: TeamBoardPane_default.lightbox,
+      "aria-labelledby": heading,
+      ref: dialog,
+      onCancel: (event) => {
+        event.preventDefault();
+        close();
+      },
+      onClick: (event) => {
+        if (event.target === event.currentTarget) close();
+      },
+      onKeyDown: (event) => {
+        if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+          event.preventDefault();
+          move(event.key === "ArrowLeft" ? -1 : 1);
+        }
+      },
+      children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.lightboxInner, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: TeamBoardPane_default.cardHeader, children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { id: heading, children: t("board.imageViewer") }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", ref: closeButton, onClick: close, children: t("board.closeImage") })
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(BoardImage, { ...{ image, cache, t }, active: true }, image.id),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("footer", { className: TeamBoardPane_default.cardHeader, children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ImageDetails, { ...{ image, index, t }, total: images.length }),
+          images.length > 1 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.row, children: [
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", disabled: index === 0, onClick: () => move(-1), children: t("board.previousImage") }),
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", disabled: index === images.length - 1, onClick: () => move(1), children: t("board.nextImage") })
+          ] })
+        ] })
+      ] })
+    }
+  );
 }
 function Progress({ label, done, total }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: TeamBoardPane_default.field, children: [
@@ -825,7 +1069,8 @@ var PostText = (0, import_react2.memo)(function PostText2({ text: text2 }) {
   if (cursor < text2.length) blocks.push(/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: highlightMentions(text2.slice(cursor)) }, cursor));
   return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: TeamBoardPane_default.text, children: blocks });
 });
-function PostCard({ post, t }) {
+function PostCard({ post, t, cache, openGallery, active }) {
+  const images = post.images?.map((image) => ({ ...image, author: post.author, time: post.time })) ?? [];
   const targets = /* @__PURE__ */ new Set([...post.mentions, ...post.deliveries.map((delivery) => delivery.target)]);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("article", { className: TeamBoardPane_default.card, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: TeamBoardPane_default.cardHeader, children: [
@@ -840,6 +1085,17 @@ function PostCard({ post, t }) {
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Time, { value: post.time })
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PostText, { text: post.text }),
+    images.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: TeamBoardPane_default.imageStrip, role: "group", "aria-label": t("board.postImages"), children: images.map((image, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+      "button",
+      {
+        type: "button",
+        className: TeamBoardPane_default.imageThumb,
+        "aria-label": t("board.openImage", { label: imageLabel(image) }),
+        onClick: (event) => openGallery(images, index, event.currentTarget),
+        children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(BoardImage, { ...{ image, cache, t, active }, lazy: true })
+      },
+      image.id
+    )) }),
     targets.size ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: TeamBoardPane_default.row, "aria-label": t("board.recipients"), children: [...targets].map((target2) => {
       const delivery = post.deliveries.find((row) => row.target === target2);
       return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: TeamBoardPane_default.badge, "data-tone": delivery?.status === "failed" ? "warn" : void 0, title: delivery?.error, children: [
@@ -851,7 +1107,7 @@ function PostCard({ post, t }) {
     }) }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamBoardPane_default.muted, children: t("board.delivery.none") })
   ] });
 }
-function Discussion({ shown, active, snapshot, t, sessionId, adapter, writable, message, setMessage, mentionFocus }) {
+function Discussion({ shown, active, snapshot, t, sessionId, adapter, writable, message, setMessage, mentionFocus, cache, openGallery }) {
   const [kind, setKind] = (0, import_react2.useState)("");
   const [author, setAuthor] = (0, import_react2.useState)("");
   const [announceOnly, setAnnounceOnly] = (0, import_react2.useState)(false);
@@ -942,7 +1198,7 @@ function Discussion({ shown, active, snapshot, t, sessionId, adapter, writable, 
         },
         children: [
           matching.length === 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: TeamBoardPane_default.muted, children: t(posts.length ? "board.noMatchingPosts" : "board.noPosts") }),
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ol", { className: TeamBoardPane_default.list, children: matching.map((post) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PostCard, { ...{ post, t } }) }, post.id)) })
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ol", { className: TeamBoardPane_default.list, children: matching.map((post) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PostCard, { ...{ post, t, cache, openGallery, active } }) }, post.id)) })
         ]
       }
     ),
@@ -2085,7 +2341,20 @@ var boardEn = {
   "board.send": "Send",
   "board.sending": "Sending\u2026",
   "board.sendError": "Could not send the post: {message}",
-  "board.shortcutHint": "Cmd or Ctrl + Enter to send"
+  "board.shortcutHint": "Cmd or Ctrl + Enter to send",
+  "board.visualProgress": "Visual progress",
+  "board.noVisualProgress": "No visual updates yet.",
+  "board.chooseSnapshot": "Choose a visual update",
+  "board.openImage": "Open image: {label}",
+  "board.selectImage": "Show image: {label}",
+  "board.imageLoading": "Loading image\u2026",
+  "board.imageUnavailable": "Image unavailable",
+  "board.imagePosition": "{index} of {total}",
+  "board.imageViewer": "Image viewer",
+  "board.closeImage": "Close image viewer",
+  "board.previousImage": "Previous image",
+  "board.nextImage": "Next image",
+  "board.postImages": "Post images"
 };
 var boardZh = {
   "board.title": "\u56E2\u961F\u770B\u677F",
@@ -2163,7 +2432,20 @@ var boardZh = {
   "board.send": "\u53D1\u9001",
   "board.sending": "\u6B63\u5728\u53D1\u9001\u2026",
   "board.sendError": "\u65E0\u6CD5\u53D1\u9001\u5E16\u5B50\uFF1A{message}",
-  "board.shortcutHint": "\u6309 Cmd \u6216 Ctrl + Enter \u53D1\u9001"
+  "board.shortcutHint": "\u6309 Cmd \u6216 Ctrl + Enter \u53D1\u9001",
+  "board.visualProgress": "\u89C6\u89C9\u8FDB\u5C55",
+  "board.noVisualProgress": "\u6682\u65E0\u89C6\u89C9\u8FDB\u5C55\u3002",
+  "board.chooseSnapshot": "\u9009\u62E9\u8FDB\u5C55\u56FE\u7247",
+  "board.openImage": "\u6253\u5F00\u56FE\u7247\uFF1A{label}",
+  "board.selectImage": "\u663E\u793A\u56FE\u7247\uFF1A{label}",
+  "board.imageLoading": "\u6B63\u5728\u52A0\u8F7D\u56FE\u7247\u2026",
+  "board.imageUnavailable": "\u56FE\u7247\u6682\u4E0D\u53EF\u7528",
+  "board.imagePosition": "\u7B2C {index} \u5F20\uFF0C\u5171 {total} \u5F20",
+  "board.imageViewer": "\u56FE\u7247\u9884\u89C8",
+  "board.closeImage": "\u5173\u95ED\u56FE\u7247\u9884\u89C8",
+  "board.previousImage": "\u4E0A\u4E00\u5F20",
+  "board.nextImage": "\u4E0B\u4E00\u5F20",
+  "board.postImages": "\u5E16\u5B50\u56FE\u7247"
 };
 var zh2 = {
   ...managementDictionary(zh),
@@ -2526,7 +2808,7 @@ function apply(ctx) {
 }
 
     const plugin = module.exports;
-    const forkStylesheet = "/* packages/experimental/client-ui-agent-team/src/client/TeamBoardPane.module.css */\n.TeamBoardPane_root {\n  display: flex;\n  flex-direction: column;\n  width: 100%;\n  height: 100%;\n  min-width: 0;\n  min-height: 0;\n  overflow: hidden;\n  background: var(--dsw-alias-bg-base);\n  color: var(--dsw-alias-label-primary);\n  font-size: 0.875rem;\n  line-height: 1.5;\n  overflow-wrap: anywhere;\n}\n.TeamBoardPane_root [hidden],\n.TeamBoardPane_root[hidden] {\n  display: none;\n}\n.TeamBoardPane_root :is(h2, h3, h4, p, pre) {\n  margin: 0;\n}\n.TeamBoardPane_root h2 {\n  font-size: 1.125rem;\n}\n.TeamBoardPane_root h3 {\n  font-size: 1rem;\n}\n.TeamBoardPane_root h4 {\n  font-size: inherit;\n}\n.TeamBoardPane_header,\n.TeamBoardPane_cardHeader,\n.TeamBoardPane_row,\n.TeamBoardPane_filters,\n.TeamBoardPane_toolbar {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 8px;\n  min-width: 0;\n}\n.TeamBoardPane_header,\n.TeamBoardPane_cardHeader {\n  justify-content: space-between;\n}\n.TeamBoardPane_header,\n.TeamBoardPane_toolbar,\n.TeamBoardPane_filters,\n.TeamBoardPane_composer {\n  padding: 8px 16px;\n}\n.TeamBoardPane_header,\n.TeamBoardPane_toolbar,\n.TeamBoardPane_filters {\n  flex: none;\n  border-bottom: 1px solid var(--dsw-alias-border-l1);\n}\n.TeamBoardPane_title,\n.TeamBoardPane_shortcut {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n}\n.TeamBoardPane_root button,\n.TeamBoardPane_root input:not([type=checkbox]),\n.TeamBoardPane_root select,\n.TeamBoardPane_root textarea,\n.TeamBoardPane_shortcut {\n  box-sizing: border-box;\n  max-width: 100%;\n  min-height: 28px;\n  padding: 4px 8px;\n  border: 1px solid var(--dsw-alias-border-l2);\n  border-radius: 6px;\n  background: var(--dsw-alias-bg-layer-1);\n  color: inherit;\n  font: inherit;\n}\n.TeamBoardPane_root button,\n.TeamBoardPane_shortcut {\n  cursor: pointer;\n}\n.TeamBoardPane_shortcut {\n  min-width: 0;\n  color: var(--dsw-alias-label-secondary);\n}\n.TeamBoardPane_root :is(button, input, select, textarea):disabled {\n  cursor: not-allowed;\n  opacity: 0.55;\n}\n.TeamBoardPane_root :is(button, input, select, textarea, .TeamBoardPane_posts):focus-visible,\n.TeamBoardPane_shortcut:focus-visible {\n  outline: 2px solid var(--dsw-alias-brand-primary);\n  outline-offset: 1px;\n}\n.TeamBoardPane_root .TeamBoardPane_posts:focus-visible {\n  outline-offset: -2px;\n}\n@media (hover: hover) {\n  .TeamBoardPane_root button:not(:disabled):hover,\n  .TeamBoardPane_shortcut:hover {\n    background: var(--dsw-alias-bg-layer-2);\n    color: var(--dsw-alias-label-primary);\n  }\n}\n.TeamBoardPane_root .TeamBoardPane_primary,\n.TeamBoardPane_root button[aria-pressed=true] {\n  border-color: var(--dsw-alias-brand-primary);\n  background: var(--dsw-alias-bg-layer-2);\n  font-weight: 600;\n}\n.TeamBoardPane_root .TeamBoardPane_danger,\n.TeamBoardPane_error,\n.TeamBoardPane_errorNotice {\n  color: var(--dsw-alias-state-error-primary);\n}\n.TeamBoardPane_overview,\n.TeamBoardPane_discussion {\n  flex: 1 1 0;\n  min-width: 0;\n  min-height: 0;\n}\n.TeamBoardPane_overview {\n  display: flex;\n  flex-direction: column;\n  gap: 24px;\n  padding: 16px;\n  overflow: auto;\n}\n.TeamBoardPane_discussion {\n  display: grid;\n  grid-template-rows: auto minmax(0, 1fr) auto;\n}\n.TeamBoardPane_posts {\n  padding: 12px 16px;\n  overflow: auto;\n}\n.TeamBoardPane_composer {\n  display: grid;\n  gap: 8px;\n  border-top: 1px solid var(--dsw-alias-border-l1);\n  background: var(--dsw-alias-bg-layer-1);\n  max-height: max(10rem, 55%);\n  overflow: auto;\n}\n.TeamBoardPane_composer textarea {\n  max-height: 9rem;\n}\n.TeamBoardPane_filters {\n  column-gap: 16px;\n}\n.TeamBoardPane_field,\n.TeamBoardPane_section,\n.TeamBoardPane_progress,\n.TeamBoardPane_list {\n  display: grid;\n  gap: 8px;\n  min-width: 0;\n}\n.TeamBoardPane_progress {\n  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));\n  gap: 12px;\n}\n.TeamBoardPane_field :is(input, textarea),\n.TeamBoardPane_progress progress {\n  width: 100%;\n  min-width: 0;\n}\n.TeamBoardPane_root textarea {\n  resize: vertical;\n}\n.TeamBoardPane_root :is(progress, input[type=checkbox]) {\n  accent-color: var(--dsw-alias-brand-primary);\n}\n.TeamBoardPane_grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));\n  gap: 8px;\n}\n.TeamBoardPane_list {\n  margin: 0;\n  padding: 0;\n  list-style: none;\n}\n.TeamBoardPane_posts > .TeamBoardPane_muted {\n  margin-block-end: 8px;\n}\n.TeamBoardPane_card,\n.TeamBoardPane_hero,\n.TeamBoardPane_empty {\n  display: grid;\n  gap: 8px;\n  min-width: 0;\n  align-content: start;\n  padding: 12px;\n  border: 1px solid var(--dsw-alias-border-l1);\n  border-radius: 8px;\n  background: var(--dsw-alias-bg-layer-1);\n}\n.TeamBoardPane_hero {\n  padding: 16px;\n}\n.TeamBoardPane_published strong {\n  font-size: 1rem;\n}\n.TeamBoardPane_empty {\n  margin: 16px;\n}\n.TeamBoardPane_root :is(.TeamBoardPane_notice, .TeamBoardPane_errorNotice) {\n  padding: 8px 16px;\n  border-bottom: 1px solid var(--dsw-alias-border-l1);\n  background: var(--dsw-alias-bg-layer-1);\n}\n.TeamBoardPane_muted,\n.TeamBoardPane_notice,\n.TeamBoardPane_empty p {\n  color: var(--dsw-alias-label-secondary);\n}\n.TeamBoardPane_badge,\n.TeamBoardPane_root .TeamBoardPane_chip {\n  display: inline-block;\n  max-width: 100%;\n  padding: 2px 8px;\n  border-radius: 999px;\n  background: var(--dsw-alias-bg-layer-2);\n  color: var(--dsw-alias-label-primary);\n  font-size: 0.8125rem;\n  font-variant-numeric: tabular-nums;\n}\nbutton .TeamBoardPane_badge {\n  margin-inline-start: 4px;\n}\n.TeamBoardPane_badge[data-tone=warn] {\n  border: 1px solid var(--dsw-alias-state-warn-primary);\n}\n.TeamBoardPane_badge[data-tone=success] {\n  border: 1px solid var(--dsw-alias-state-success-primary);\n}\n.TeamBoardPane_text,\n.TeamBoardPane_text pre {\n  white-space: pre-wrap;\n}\n.TeamBoardPane_text pre {\n  padding: 8px;\n  border-radius: 6px;\n  background: var(--dsw-alias-bg-layer-2);\n}\n.TeamBoardPane_mention {\n  border-radius: 3px;\n  background: var(--dsw-alias-bg-layer-2);\n  color: var(--dsw-alias-label-primary);\n  font-weight: 600;\n  text-decoration: underline var(--dsw-alias-brand-primary);\n}\n@media (any-pointer: coarse) {\n  .TeamBoardPane_root button,\n  .TeamBoardPane_root select,\n  .TeamBoardPane_shortcut {\n    min-height: 44px;\n  }\n}\n\n/* packages/experimental/client-ui-agent-team/src/client/TeamAction.module.css */\n.TeamAction_root {\n  position: relative;\n}\n.TeamAction_trigger {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  min-height: 28px;\n  padding: 3px 7px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 12px;\n  cursor: pointer;\n}\n.TeamAction_trigger:focus-visible {\n  color: var(--dsw-alias-label-primary);\n}\n@media (hover: hover) {\n  .TeamAction_trigger:hover {\n    color: var(--dsw-alias-label-primary);\n  }\n}\n@container (max-width: 480px) {\n  .TeamAction_triggerLabel {\n    display: none;\n  }\n}\n.TeamAction_count {\n  color: var(--dsw-alias-label-caption);\n  font-size: 12px;\n  font-weight: 400;\n  font-variant-numeric: tabular-nums;\n  line-height: 16px;\n}\n.TeamAction_panel {\n  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);\n  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);\n  display: flex;\n  flex-direction: column;\n  position: fixed;\n  z-index: 100;\n  box-sizing: border-box;\n  width: min(500px, 100vw - 32px);\n  max-height: min(680px, calc(100vh - 32px));\n  padding: 8px 2px 0;\n  overflow: hidden;\n  border: 0;\n  border-radius: 12px;\n  --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);\n  box-shadow: var(--dsw-elevation-prominent);\n}\n.TeamAction_panel::before {\n  content: \"\";\n  position: absolute;\n  z-index: -1;\n  inset: 0;\n  border-radius: 12px;\n  background: var(--dsw-specific-menu);\n  backdrop-filter: var(--dsw-menu-backdrop-filter);\n}\n.TeamAction_panelCompact {\n  width: min(320px, 100vw - 32px);\n}\n.TeamAction_panelCompact .TeamAction_roster {\n  grid-template-columns: minmax(0, 1fr);\n}\n.TeamAction_body {\n  --dsh-scrollbar-track-margin: 8px;\n  flex: 1 1 auto;\n  min-height: 0;\n  padding: 0 9px 16px 14px;\n  overflow-y: auto;\n  scrollbar-gutter: stable;\n}\n.TeamAction_taskTitle {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n}\n.TeamAction_taskTitle strong {\n  font-size: 13px;\n  font-weight: 500;\n}\n.TeamAction_panel h3 {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  margin: 16px 0 8px 4px;\n  color: var(--dsw-alias-label-primary);\n  font-size: 13px;\n  font-weight: 500;\n}\n.TeamAction_body section:first-of-type h3 {\n  margin-top: 8px;\n}\n.TeamAction_roster {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  gap: 8px;\n}\n.TeamAction_member {\n  display: flex;\n  align-items: flex-start;\n  gap: 8px;\n  min-width: 0;\n  padding: 10px 12px;\n  border: 0;\n  --dsw-elevation-stroke-color: var(--dsw-alias-border-l2);\n  box-shadow: var(--dsw-elevation-stroke);\n  border-radius: 8px;\n  background: var(--dsw-alias-bg-layer-2);\n  color: var(--dsw-alias-label-primary);\n  text-align: left;\n  cursor: pointer;\n}\n.TeamAction_member:disabled {\n  cursor: default;\n}\n.TeamAction_memberCurrent {\n  --dsw-elevation-stroke-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 40%, transparent);\n  box-shadow: var(--dsw-elevation-stroke), inset 0 0 0 1px color-mix(in srgb, var(--dsw-alias-state-business-primary) 40%, transparent);\n}\n.TeamAction_member:not(:disabled):focus-visible {\n  --dsw-elevation-stroke-color: var(--dsw-alias-border-l3);\n  box-shadow: var(--dsw-elevation-panel);\n}\n@media (hover: hover) {\n  .TeamAction_member:not(:disabled):hover {\n    --dsw-elevation-stroke-color: var(--dsw-alias-border-l3);\n    box-shadow: var(--dsw-elevation-panel);\n  }\n}\n.TeamAction_memberDot {\n  display: inline-flex;\n  align-items: center;\n  flex: none;\n  height: 1lh;\n}\n.TeamAction_inactiveIcon {\n  color: var(--dsw-alias-label-tertiary);\n}\n.TeamAction_memberText {\n  display: flex;\n  flex-direction: column;\n  min-width: 0;\n}\n.TeamAction_memberName {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  min-width: 0;\n}\n.TeamAction_memberNameText,\n.TeamAction_memberText small {\n  overflow: hidden;\n  white-space: nowrap;\n  text-overflow: ellipsis;\n}\n.TeamAction_memberModel {\n  display: none;\n}\n.TeamAction_member:focus-visible .TeamAction_memberModel {\n  display: inline;\n}\n@media (hover: hover) {\n  .TeamAction_member:hover .TeamAction_memberModel {\n    display: inline;\n  }\n}\n.TeamAction_currentTag {\n  display: inline-block;\n  flex: 0 999 auto;\n  min-width: 0;\n  padding: 0 4px;\n  overflow: hidden;\n  font-size: 10px;\n  line-height: 15px;\n  text-overflow: ellipsis;\n}\n.TeamAction_memberText small,\n.TeamAction_meta {\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 11px;\n}\n.TeamAction_diagnostic,\n.TeamAction_error,\n.TeamAction_warning {\n  color: var(--dsw-alias-state-error-primary);\n}\n.TeamAction_tasks {\n  display: flex;\n  flex-direction: column;\n  gap: 7px;\n}\n.TeamAction_emptyNotice {\n  margin: 16px 0 0 4px;\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 12px;\n}\n.TeamAction_task {\n  padding: 11px 13px;\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: 9px;\n  background: var(--dsw-alias-bg-layer-2);\n}\n.TeamAction_taskState {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  margin-left: auto;\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 11px;\n}\n.TeamAction_task p {\n  margin: 5px 0;\n  color: var(--dsw-alias-label-secondary);\n  font-size: 12px;\n  line-height: 18px;\n  white-space: pre-wrap;\n}\n.TeamAction_clampedDescription {\n  display: -webkit-box;\n  overflow: hidden;\n  -webkit-box-orient: vertical;\n  -webkit-line-clamp: 2;\n}\n.TeamAction_expandToggle {\n  display: inline-flex;\n  align-items: center;\n  gap: 2px;\n  float: right;\n  margin-left: 10px;\n  padding: 0;\n  border: 0;\n  background: transparent;\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 11px;\n  line-height: 20px;\n  cursor: pointer;\n}\n.TeamAction_expandToggle:focus-visible {\n  color: var(--dsw-alias-label-primary);\n}\n@media (hover: hover) {\n  .TeamAction_expandToggle:hover {\n    color: var(--dsw-alias-label-primary);\n  }\n}\n.TeamAction_expandToggle svg {\n  transition: transform 120ms ease;\n}\n.TeamAction_expandToggleOpen {\n  transform: rotate(180deg);\n}\n.TeamAction_meta {\n  line-height: 20px;\n}\n.TeamAction_meta > span {\n  margin-right: 10px;\n}\n.TeamAction_notice,\n.TeamAction_error {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  padding: 9px;\n  font-size: 12px;\n}\n@media (hover: none) {\n  .TeamAction_memberModel {\n    display: inline;\n  }\n}\n";
+    const forkStylesheet = "/* packages/experimental/client-ui-agent-team/src/client/TeamBoardPane.module.css */\n.TeamBoardPane_root {\n  display: flex;\n  flex-direction: column;\n  width: 100%;\n  height: 100%;\n  min-width: 0;\n  min-height: 0;\n  overflow: hidden;\n  background: var(--dsw-alias-bg-base);\n  color: var(--dsw-alias-label-primary);\n  font-size: 0.875rem;\n  line-height: 1.5;\n  overflow-wrap: anywhere;\n}\n.TeamBoardPane_root [hidden],\n.TeamBoardPane_root[hidden] {\n  display: none;\n}\n.TeamBoardPane_root :is(h2, h3, h4, p, pre) {\n  margin: 0;\n}\n.TeamBoardPane_root h2 {\n  font-size: 1.125rem;\n}\n.TeamBoardPane_root h3 {\n  font-size: 1rem;\n}\n.TeamBoardPane_root h4 {\n  font-size: inherit;\n}\n.TeamBoardPane_header,\n.TeamBoardPane_cardHeader,\n.TeamBoardPane_row,\n.TeamBoardPane_filters,\n.TeamBoardPane_toolbar {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 8px;\n  min-width: 0;\n}\n.TeamBoardPane_header,\n.TeamBoardPane_cardHeader {\n  justify-content: space-between;\n}\n.TeamBoardPane_header,\n.TeamBoardPane_toolbar,\n.TeamBoardPane_filters,\n.TeamBoardPane_composer {\n  padding: 8px 16px;\n}\n.TeamBoardPane_header,\n.TeamBoardPane_toolbar,\n.TeamBoardPane_filters {\n  flex: none;\n  border-bottom: 1px solid var(--dsw-alias-border-l1);\n}\n.TeamBoardPane_title,\n.TeamBoardPane_shortcut {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n}\n.TeamBoardPane_root button,\n.TeamBoardPane_root input:not([type=checkbox]),\n.TeamBoardPane_root select,\n.TeamBoardPane_root textarea,\n.TeamBoardPane_shortcut {\n  box-sizing: border-box;\n  max-width: 100%;\n  min-height: 28px;\n  padding: 4px 8px;\n  border: 1px solid var(--dsw-alias-border-l2);\n  border-radius: 6px;\n  background: var(--dsw-alias-bg-layer-1);\n  color: inherit;\n  font: inherit;\n}\n.TeamBoardPane_root button,\n.TeamBoardPane_shortcut {\n  cursor: pointer;\n}\n.TeamBoardPane_shortcut {\n  min-width: 0;\n  color: var(--dsw-alias-label-secondary);\n}\n.TeamBoardPane_root :is(button, input, select, textarea):disabled {\n  cursor: not-allowed;\n  opacity: 0.55;\n}\n.TeamBoardPane_root :is(button, input, select, textarea, .TeamBoardPane_posts):focus-visible,\n.TeamBoardPane_shortcut:focus-visible {\n  outline: 2px solid var(--dsw-alias-brand-primary);\n  outline-offset: 1px;\n}\n.TeamBoardPane_root .TeamBoardPane_posts:focus-visible {\n  outline-offset: -2px;\n}\n@media (hover: hover) {\n  .TeamBoardPane_root button:not(:disabled):hover,\n  .TeamBoardPane_shortcut:hover {\n    background: var(--dsw-alias-bg-layer-2);\n    color: var(--dsw-alias-label-primary);\n  }\n}\n.TeamBoardPane_root .TeamBoardPane_primary,\n.TeamBoardPane_root button[aria-pressed=true] {\n  border-color: var(--dsw-alias-brand-primary);\n  background: var(--dsw-alias-bg-layer-2);\n  font-weight: 600;\n}\n.TeamBoardPane_root .TeamBoardPane_danger,\n.TeamBoardPane_error,\n.TeamBoardPane_errorNotice {\n  color: var(--dsw-alias-state-error-primary);\n}\n.TeamBoardPane_overview,\n.TeamBoardPane_discussion {\n  flex: 1 1 0;\n  min-width: 0;\n  min-height: 0;\n}\n.TeamBoardPane_overview {\n  display: flex;\n  flex-direction: column;\n  gap: 24px;\n  padding: 16px;\n  overflow: auto;\n}\n.TeamBoardPane_discussion {\n  display: grid;\n  grid-template-rows: auto minmax(0, 1fr) auto;\n}\n.TeamBoardPane_posts {\n  padding: 12px 16px;\n  overflow: auto;\n}\n.TeamBoardPane_composer {\n  display: grid;\n  gap: 8px;\n  border-top: 1px solid var(--dsw-alias-border-l1);\n  background: var(--dsw-alias-bg-layer-1);\n  max-height: max(10rem, 55%);\n  overflow: auto;\n}\n.TeamBoardPane_composer textarea {\n  max-height: 9rem;\n}\n.TeamBoardPane_filters {\n  column-gap: 16px;\n}\n.TeamBoardPane_field,\n.TeamBoardPane_section,\n.TeamBoardPane_progress,\n.TeamBoardPane_list {\n  display: grid;\n  gap: 8px;\n  min-width: 0;\n}\n.TeamBoardPane_progress {\n  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));\n  gap: 12px;\n}\n.TeamBoardPane_field :is(input, textarea),\n.TeamBoardPane_progress progress {\n  width: 100%;\n  min-width: 0;\n}\n.TeamBoardPane_root textarea {\n  resize: vertical;\n}\n.TeamBoardPane_root :is(progress, input[type=checkbox]) {\n  accent-color: var(--dsw-alias-brand-primary);\n}\n.TeamBoardPane_grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));\n  gap: 8px;\n}\n.TeamBoardPane_list {\n  margin: 0;\n  padding: 0;\n  list-style: none;\n}\n.TeamBoardPane_posts > .TeamBoardPane_muted {\n  margin-block-end: 8px;\n}\n.TeamBoardPane_card,\n.TeamBoardPane_hero,\n.TeamBoardPane_empty {\n  display: grid;\n  gap: 8px;\n  min-width: 0;\n  align-content: start;\n  padding: 12px;\n  border: 1px solid var(--dsw-alias-border-l1);\n  border-radius: 8px;\n  background: var(--dsw-alias-bg-layer-1);\n}\n.TeamBoardPane_hero {\n  padding: 16px;\n}\n.TeamBoardPane_published strong {\n  font-size: 1rem;\n}\n.TeamBoardPane_empty {\n  margin: 16px;\n}\n.TeamBoardPane_root :is(.TeamBoardPane_notice, .TeamBoardPane_errorNotice) {\n  padding: 8px 16px;\n  border-bottom: 1px solid var(--dsw-alias-border-l1);\n  background: var(--dsw-alias-bg-layer-1);\n}\n.TeamBoardPane_muted,\n.TeamBoardPane_notice,\n.TeamBoardPane_empty p {\n  color: var(--dsw-alias-label-secondary);\n}\n.TeamBoardPane_badge,\n.TeamBoardPane_root .TeamBoardPane_chip {\n  display: inline-block;\n  max-width: 100%;\n  padding: 2px 8px;\n  border-radius: 999px;\n  background: var(--dsw-alias-bg-layer-2);\n  color: var(--dsw-alias-label-primary);\n  font-size: 0.8125rem;\n  font-variant-numeric: tabular-nums;\n}\nbutton .TeamBoardPane_badge {\n  margin-inline-start: 4px;\n}\n.TeamBoardPane_badge[data-tone=warn] {\n  border: 1px solid var(--dsw-alias-state-warn-primary);\n}\n.TeamBoardPane_badge[data-tone=success] {\n  border: 1px solid var(--dsw-alias-state-success-primary);\n}\n.TeamBoardPane_text,\n.TeamBoardPane_text pre {\n  white-space: pre-wrap;\n}\n.TeamBoardPane_text pre {\n  padding: 8px;\n  border-radius: 6px;\n  background: var(--dsw-alias-bg-layer-2);\n}\n.TeamBoardPane_mention {\n  border-radius: 3px;\n  background: var(--dsw-alias-bg-layer-2);\n  color: var(--dsw-alias-label-primary);\n  font-weight: 600;\n  text-decoration: underline var(--dsw-alias-brand-primary);\n}\n.TeamBoardPane_imageStrip {\n  display: flex;\n  gap: 8px;\n  overflow-x: auto;\n  padding: 4px;\n}\n.TeamBoardPane_imageSurface {\n  display: grid;\n  place-items: center;\n  min-width: 0;\n  min-height: 0;\n  width: 100%;\n  height: 100%;\n  overflow: hidden;\n}\n.TeamBoardPane_imageSurface img {\n  display: block;\n  width: 100%;\n  height: 100%;\n  min-height: 0;\n  object-fit: contain;\n}\n.TeamBoardPane_imageStatus {\n  padding: 4px;\n  color: var(--dsw-alias-label-secondary);\n  text-align: center;\n  font-size: 0.8125rem;\n}\n.TeamBoardPane_root .TeamBoardPane_imageMain,\n.TeamBoardPane_root .TeamBoardPane_imageThumb {\n  padding: 0;\n  overflow: hidden;\n  background: var(--dsw-alias-bg-layer-2);\n}\n.TeamBoardPane_root .TeamBoardPane_imageMain {\n  width: 100%;\n  height: min(45vh, 22rem);\n  min-height: 6rem;\n  cursor: zoom-in;\n}\n.TeamBoardPane_root .TeamBoardPane_imageThumb {\n  flex: 0 0 6rem;\n  height: 4.5rem;\n}\n.TeamBoardPane_imageDetails {\n  display: grid;\n  gap: 4px;\n  min-width: 0;\n}\n.TeamBoardPane_lightbox {\n  box-sizing: border-box;\n  width: min(100vw, 100%);\n  height: min(100dvh, 100%);\n  max-width: none;\n  max-height: none;\n  padding: min(4vw, 24px);\n  border: 0;\n  background: color-mix(in srgb, var(--dsw-alias-bg-base) 82%, transparent);\n  color: var(--dsw-alias-label-primary);\n}\n.TeamBoardPane_lightbox::backdrop {\n  background: var(--dsw-alias-bg-overlay);\n}\n.TeamBoardPane_lightboxInner {\n  box-sizing: border-box;\n  display: grid;\n  grid-template-rows: auto minmax(0, 1fr) auto;\n  gap: 12px;\n  height: 100%;\n  width: min(100%, 80rem);\n  margin-inline: auto;\n  padding: 12px;\n  overflow: auto;\n  border: 1px solid var(--dsw-alias-border-l1);\n  border-radius: 8px;\n  background: var(--dsw-alias-bg-base);\n}\n@media (any-pointer: coarse) {\n  .TeamBoardPane_root button,\n  .TeamBoardPane_root select,\n  .TeamBoardPane_shortcut {\n    min-height: 44px;\n  }\n}\n\n/* packages/experimental/client-ui-agent-team/src/client/TeamAction.module.css */\n.TeamAction_root {\n  position: relative;\n}\n.TeamAction_trigger {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  min-height: 28px;\n  padding: 3px 7px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 12px;\n  cursor: pointer;\n}\n.TeamAction_trigger:focus-visible {\n  color: var(--dsw-alias-label-primary);\n}\n@media (hover: hover) {\n  .TeamAction_trigger:hover {\n    color: var(--dsw-alias-label-primary);\n  }\n}\n@container (max-width: 480px) {\n  .TeamAction_triggerLabel {\n    display: none;\n  }\n}\n.TeamAction_count {\n  color: var(--dsw-alias-label-caption);\n  font-size: 12px;\n  font-weight: 400;\n  font-variant-numeric: tabular-nums;\n  line-height: 16px;\n}\n.TeamAction_panel {\n  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);\n  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);\n  display: flex;\n  flex-direction: column;\n  position: fixed;\n  z-index: 100;\n  box-sizing: border-box;\n  width: min(500px, 100vw - 32px);\n  max-height: min(680px, calc(100vh - 32px));\n  padding: 8px 2px 0;\n  overflow: hidden;\n  border: 0;\n  border-radius: 12px;\n  --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);\n  box-shadow: var(--dsw-elevation-prominent);\n}\n.TeamAction_panel::before {\n  content: \"\";\n  position: absolute;\n  z-index: -1;\n  inset: 0;\n  border-radius: 12px;\n  background: var(--dsw-specific-menu);\n  backdrop-filter: var(--dsw-menu-backdrop-filter);\n}\n.TeamAction_panelCompact {\n  width: min(320px, 100vw - 32px);\n}\n.TeamAction_panelCompact .TeamAction_roster {\n  grid-template-columns: minmax(0, 1fr);\n}\n.TeamAction_body {\n  --dsh-scrollbar-track-margin: 8px;\n  flex: 1 1 auto;\n  min-height: 0;\n  padding: 0 9px 16px 14px;\n  overflow-y: auto;\n  scrollbar-gutter: stable;\n}\n.TeamAction_taskTitle {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n}\n.TeamAction_taskTitle strong {\n  font-size: 13px;\n  font-weight: 500;\n}\n.TeamAction_panel h3 {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  margin: 16px 0 8px 4px;\n  color: var(--dsw-alias-label-primary);\n  font-size: 13px;\n  font-weight: 500;\n}\n.TeamAction_body section:first-of-type h3 {\n  margin-top: 8px;\n}\n.TeamAction_roster {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  gap: 8px;\n}\n.TeamAction_member {\n  display: flex;\n  align-items: flex-start;\n  gap: 8px;\n  min-width: 0;\n  padding: 10px 12px;\n  border: 0;\n  --dsw-elevation-stroke-color: var(--dsw-alias-border-l2);\n  box-shadow: var(--dsw-elevation-stroke);\n  border-radius: 8px;\n  background: var(--dsw-alias-bg-layer-2);\n  color: var(--dsw-alias-label-primary);\n  text-align: left;\n  cursor: pointer;\n}\n.TeamAction_member:disabled {\n  cursor: default;\n}\n.TeamAction_memberCurrent {\n  --dsw-elevation-stroke-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 40%, transparent);\n  box-shadow: var(--dsw-elevation-stroke), inset 0 0 0 1px color-mix(in srgb, var(--dsw-alias-state-business-primary) 40%, transparent);\n}\n.TeamAction_member:not(:disabled):focus-visible {\n  --dsw-elevation-stroke-color: var(--dsw-alias-border-l3);\n  box-shadow: var(--dsw-elevation-panel);\n}\n@media (hover: hover) {\n  .TeamAction_member:not(:disabled):hover {\n    --dsw-elevation-stroke-color: var(--dsw-alias-border-l3);\n    box-shadow: var(--dsw-elevation-panel);\n  }\n}\n.TeamAction_memberDot {\n  display: inline-flex;\n  align-items: center;\n  flex: none;\n  height: 1lh;\n}\n.TeamAction_inactiveIcon {\n  color: var(--dsw-alias-label-tertiary);\n}\n.TeamAction_memberText {\n  display: flex;\n  flex-direction: column;\n  min-width: 0;\n}\n.TeamAction_memberName {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  min-width: 0;\n}\n.TeamAction_memberNameText,\n.TeamAction_memberText small {\n  overflow: hidden;\n  white-space: nowrap;\n  text-overflow: ellipsis;\n}\n.TeamAction_memberModel {\n  display: none;\n}\n.TeamAction_member:focus-visible .TeamAction_memberModel {\n  display: inline;\n}\n@media (hover: hover) {\n  .TeamAction_member:hover .TeamAction_memberModel {\n    display: inline;\n  }\n}\n.TeamAction_currentTag {\n  display: inline-block;\n  flex: 0 999 auto;\n  min-width: 0;\n  padding: 0 4px;\n  overflow: hidden;\n  font-size: 10px;\n  line-height: 15px;\n  text-overflow: ellipsis;\n}\n.TeamAction_memberText small,\n.TeamAction_meta {\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 11px;\n}\n.TeamAction_diagnostic,\n.TeamAction_error,\n.TeamAction_warning {\n  color: var(--dsw-alias-state-error-primary);\n}\n.TeamAction_tasks {\n  display: flex;\n  flex-direction: column;\n  gap: 7px;\n}\n.TeamAction_emptyNotice {\n  margin: 16px 0 0 4px;\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 12px;\n}\n.TeamAction_task {\n  padding: 11px 13px;\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: 9px;\n  background: var(--dsw-alias-bg-layer-2);\n}\n.TeamAction_taskState {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  margin-left: auto;\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 11px;\n}\n.TeamAction_task p {\n  margin: 5px 0;\n  color: var(--dsw-alias-label-secondary);\n  font-size: 12px;\n  line-height: 18px;\n  white-space: pre-wrap;\n}\n.TeamAction_clampedDescription {\n  display: -webkit-box;\n  overflow: hidden;\n  -webkit-box-orient: vertical;\n  -webkit-line-clamp: 2;\n}\n.TeamAction_expandToggle {\n  display: inline-flex;\n  align-items: center;\n  gap: 2px;\n  float: right;\n  margin-left: 10px;\n  padding: 0;\n  border: 0;\n  background: transparent;\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 11px;\n  line-height: 20px;\n  cursor: pointer;\n}\n.TeamAction_expandToggle:focus-visible {\n  color: var(--dsw-alias-label-primary);\n}\n@media (hover: hover) {\n  .TeamAction_expandToggle:hover {\n    color: var(--dsw-alias-label-primary);\n  }\n}\n.TeamAction_expandToggle svg {\n  transition: transform 120ms ease;\n}\n.TeamAction_expandToggleOpen {\n  transform: rotate(180deg);\n}\n.TeamAction_meta {\n  line-height: 20px;\n}\n.TeamAction_meta > span {\n  margin-right: 10px;\n}\n.TeamAction_notice,\n.TeamAction_error {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  padding: 9px;\n  font-size: 12px;\n}\n@media (hover: none) {\n  .TeamAction_memberModel {\n    display: inline;\n  }\n}\n";
     return { ...plugin, apply(ctx, ...args) {
       if (forkStylesheet) ctx.effect(() => {
         const style = document.createElement('style');
