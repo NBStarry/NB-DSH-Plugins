@@ -1,0 +1,203 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import http from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { callBridgeRpc, createMcpHandler } from '../mcp-server.mjs';
+import { makeHostFixture } from './host-fixture.mjs';
+
+const base = '/api/external-bridge';
+const sessionId = 'session-alpha';
+const alpha = { conversationId: 'AGY-alpha', title: 'Synthetic Alpha', surface: 'ide' };
+const beta = { conversationId: 'AGY-beta', title: 'Synthetic Beta', surface: 'cli' };
+const view = async (f, id = sessionId) => (await f.uiCall(`${base}/session?sessionId=${id}`)).data;
+const post = (f, path, body) => f.uiCall(`${base}${path}`, 'POST', body);
+const rpc = (f, method, params) => callBridgeRpc(method, params, { env: { DSH_BRIDGE_ENDPOINT: f.endpointPath } });
+async function wireRpc(f, method, params) {
+  const { socketPath, tokenPath } = JSON.parse(await readFile(f.endpointPath, 'utf8'));
+  const token = (await readFile(tokenPath, 'utf8')).trim();
+  const payload = JSON.stringify({ method, params });
+  return new Promise((resolve, reject) => {
+    const req = http.request({ socketPath, path: '/rpc', method: 'POST', signal: AbortSignal.timeout(3000), headers: {
+      'content-type': 'application/json', 'content-length': Buffer.byteLength(payload), authorization: `Bearer ${token}`,
+    } }, async res => {
+      try {
+        const chunks = []; for await (const chunk of res) chunks.push(chunk);
+        resolve({ status: res.statusCode, body: JSON.parse(Buffer.concat(chunks)) });
+      } catch (error) { reject(error); }
+    });
+    req.on('error', reject); req.end(payload);
+  });
+}
+const grant = (f, data = {}) => post(f, '/sessions/authorize', { sessionId, authorized: true, ...data });
+const bind = (f, peer = alpha, data = {}) => post(f, '/sessions/bind', { sessionId, ...peer, ...data });
+const send = (f, replyTo, method = 'send_message', fields = {}) => rpc(f, method, {
+  sessionId, text: 'synthetic task', ...(replyTo === undefined ? {} : { replyTo }), ...fields,
+});
+const stored = async f => JSON.parse(await readFile(join(f.root, 'storage', 'state.json'), 'utf8'));
+
+async function fixture(t) {
+  const f = makeHostFixture();
+  t.after(() => f.unload());
+  assert.equal((await post(f, '/toggle', { enabled: true })).status, 200);
+  return f;
+}
+
+function assertBinding(value, peer) {
+  assert.deepEqual({ ...value, boundAt: 0 }, { ...peer, boundAt: 0 });
+  assert.ok(Number.isFinite(value.boundAt) && value.boundAt > 0);
+}
+
+function conflict(error, peer = alpha) {
+  assert.equal(error.code, 'SESSION_BOUND_CONFLICT');
+  if (error.boundTo) assertBinding(error.boundTo, peer);
+  assert.match(error.message ?? error.error, new RegExp(peer.conversationId));
+  assert.match(error.message ?? error.error, new RegExp(peer.title));
+  return true;
+}
+
+test('owner UI binds only eligible authorized sessions and requires force to replace a binding', async t => {
+  const f = await fixture(t);
+  assert.equal((await bind(f)).status, 403);
+  assert.equal((await grant(f)).status, 200);
+  const admit = f.ctx.connection.admit;
+  for (const admission of [{ peer: { principal: { kind: 'guest' } } }, null]) {
+    f.ctx.connection.admit = () => admission;
+    for (const call of [() => bind(f), () => post(f, '/sessions/unbind', { sessionId }), () => grant(f, { bindTo: alpha })]) {
+      assert.ok([401, 403].includes((await call()).status));
+    }
+  }
+  f.ctx.connection.admit = admit;
+  assert.equal((await view(f)).boundTo, null);
+  const bound = await bind(f);
+  assert.equal(bound.status, 200);
+  const row = bound.data.authorizedSessions.find(row => row.sessionId === sessionId);
+  assertBinding(row.boundTo, alpha);
+  assert.deepEqual((await view(f)).boundTo, row.boundTo);
+  const stale = await bind(f, beta);
+  assert.equal(stale.status, 409);
+  conflict(stale.data);
+  assertBinding((await view(f)).boundTo, alpha);
+  assert.equal((await bind(f, beta, { force: true })).status, 200);
+  assertBinding((await view(f)).boundTo, beta);
+  assert.equal((await post(f, '/sessions/unbind', { sessionId })).status, 200);
+  assert.equal((await view(f)).boundTo, null);
+});
+
+test('explicit callers race for the same authorized session; only the winning address delivers', async t => {
+  const f = await fixture(t);
+  await assert.rejects(send(f, alpha));
+  assert.equal(f.agent1.steered.length, 0);
+  assert.equal((await grant(f)).status, 200);
+  const attempts = await Promise.allSettled([send(f, alpha), send(f, beta)]);
+  const winner = attempts.findIndex(row => row.status === 'fulfilled');
+  assert.ok(winner === 0 || winner === 1);
+  assert.equal(attempts.filter(row => row.status === 'fulfilled').length, 1);
+  const peer = [alpha, beta][winner];
+  conflict(attempts[1 - winner].reason, peer);
+  assert.equal(f.agent1.steered.length, 1);
+  const denied = await wireRpc(f, 'send_message', { sessionId, text: 'no reply address' });
+  assert.equal(denied.status, 409);
+  assertBinding(denied.body.error.boundTo, peer);
+  conflict(denied.body.error, peer);
+  assert.equal(f.agent1.steered.length, 1);
+  await send(f, peer);
+  assert.equal(f.agent1.steered.length, 2);
+  assertBinding((await view(f)).boundTo, peer);
+  const disk = await stored(f);
+  assertBinding(disk.bindings[sessionId], peer);
+  assert.doesNotMatch(JSON.stringify(disk), /synthetic task/);
+  f.liveAgents.delete(sessionId);
+  let resumes = 0;
+  f.ctx.sessionController.resolveAgent = async () => { resumes++; assert.fail('conflict must not resume a cold session'); };
+  await assert.rejects(send(f, [alpha, beta][1 - winner]), error => conflict(error, peer));
+  assert.equal(resumes, 0);
+});
+
+test('bound Team member sends and Lead sends share one admission key', async t => {
+  const f = await fixture(t);
+  const lead = f.agent1;
+  const member = { id: 'session-member', status: 'running', options: { subagentDepth: 1 },
+    session: { id: 'session-member', header: { id: 'session-member', parentSession: sessionId, origin: 'subagent', delegationDepth: 1 } } };
+  f.liveAgents.set(member.id, member);
+  f.ctx.sessionQuery.observeSession = async id => ({ source: 'live', header: f.liveAgents.get(id)?.session.header, [Symbol.dispose]() {} });
+  const sends = [];
+  const teams = {
+    tryMembership(agent) {
+      if (agent === lead) return { id: lead.id, root: lead, name: 'lead', role: 'lead' };
+      if (agent === member) return { id: lead.id, root: lead, name: 'worker', role: 'teammate' };
+    },
+    listMembers() { return [{ id: lead.id, name: 'lead', role: 'lead', status: 'running' }, { id: member.id, name: 'worker', role: 'teammate', status: 'running' }]; },
+    async sendMessage(caller, { target, content }) { sends.push({ caller, target, content }); return { messageId: 'synthetic-inbox' }; },
+  };
+  f.ctx.get = key => key === 'agentTeams' ? teams : undefined;
+  assert.equal((await grant(f)).status, 200);
+  const teamSend = peer => send(f, peer, 'team_send_member', { target: 'worker' });
+  await teamSend(alpha);
+  assert.equal(sends.length, 1);
+  assert.deepEqual(sends.map(({ caller, target }) => [caller.id, target]), [[sessionId, 'worker']]);
+  await assert.rejects(teamSend(beta), conflict);
+  await assert.rejects(send(f, beta), conflict);
+  await assert.rejects(teamSend(undefined), conflict);
+  assert.equal(sends.length, 1);
+  assert.deepEqual(lead.steered, []);
+  await send(f, alpha);
+  assert.equal(lead.steered.length, 1);
+  assertBinding((await view(f)).boundTo, alpha);
+  assert.deepEqual(Object.keys((await stored(f)).bindings), [sessionId]);
+});
+
+test('authorization-plus-binding is atomic, reloads, and cascades on revoke-all or archive', async t => {
+  const first = await fixture(t);
+  const malformed = await grant(first, { bindTo: { conversationId: 'not valid' } });
+  assert.equal(malformed.status, 400);
+  assert.equal((await view(first)).authorized, false);
+  assert.equal((await grant(first, { bindTo: alpha })).status, 200);
+  const persisted = (await view(first)).boundTo;
+  assertBinding(persisted, alpha);
+  await first.unload({ keepRoot: true });
+  const f = makeHostFixture({ root: first.root });
+  t.after(() => f.unload());
+  assert.deepEqual((await view(f)).boundTo, persisted);
+  assert.equal((await grant(f, { authorized: false })).status, 200);
+  assert.equal((await view(f)).boundTo, null);
+  assert.equal((await stored(f)).bindings?.[sessionId], undefined);
+  assert.equal((await grant(f, { bindTo: alpha })).status, 200);
+  assert.equal((await post(f, '/sessions/revoke-all', {})).status, 200);
+  assert.equal((await stored(f)).bindings?.[sessionId], undefined);
+  assert.equal((await grant(f, { bindTo: alpha })).status, 200);
+  f.ctx.workspaceRegistry.archivedSessionIds.push(sessionId);
+  for (const fn of f.listeners.get('domain/changed')) await fn({ domain: 'workspace', table: '', operation: 'put', value: { archivedSessionIds: [sessionId] } });
+  for (let i = 0; i < 60 && (await stored(f)).bindings?.[sessionId]; i++) await delay(10);
+  assert.equal((await stored(f)).bindings?.[sessionId], undefined);
+  assert.equal((await view(f)).boundTo, null);
+});
+
+test('private sync admits only bounded candidate metadata and has no MCP entry', async t => {
+  const f = await fixture(t);
+  assert.equal((await grant(f, { bindTo: alpha })).status, 200);
+  const candidate = { id: beta.conversationId, title: beta.title, surface: beta.surface, runState: 'running', updateTime: 1780000000000 };
+  const hidden = 'SYNTHETIC_NOT_A_CREDENTIAL';
+  let invalid;
+  try {
+    invalid = await rpc(f, 'agy_conversations_sync', { conversations: [{ ...candidate, body: hidden, token: hidden }] });
+  } catch (error) {
+    assert.doesNotMatch(String(error.message), new RegExp(hidden));
+  }
+  assert.doesNotMatch(JSON.stringify(invalid ?? {}), new RegExp(hidden));
+  await rpc(f, 'agy_conversations_sync', { conversations: [candidate, { ...candidate }, ...Array.from({ length: 80 }, (_, i) => ({ ...candidate, id: `AGY-extra-${i}`, updateTime: i + 1 }))] });
+  const status = (await f.uiCall(`${base}/status`)).data;
+  assert.ok(status.agyConversations.length <= 61, 'limit synced records, allowing the separate bound record');
+  assert.equal(new Set(status.agyConversations.map(row => row.id)).size, status.agyConversations.length);
+  assert.ok(status.agyConversations.some(row => row.id === alpha.conversationId));
+  assert.deepEqual(status.agyConversations.find(row => row.id === candidate.id), candidate);
+  assert.deepEqual((await view(f)).agyConversations, status.agyConversations);
+  assert.doesNotMatch(JSON.stringify([status, await stored(f)]), new RegExp(hidden));
+  assert.doesNotMatch(JSON.stringify(await stored(f)), /AGY-extra-/);
+  const mcp = createMcpHandler({ rpc: () => assert.fail('private RPC must not dispatch through MCP') });
+  const listing = await mcp({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+  assert.ok(!listing.result.tools.some(tool => tool.name === 'agy_conversations_sync'));
+  const denied = await mcp({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'agy_conversations_sync', arguments: { conversations: [candidate] } } });
+  assert.ok(denied.error || denied.result?.isError);
+});

@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { createBridgeCore } from '../core.js';
+import { createBridgeStore } from '../store.js';
 
 // Desktop's released codec is inside app.asar; ordinary Node tests do not need it.
 const codecPath = process.env.DSH_SESSION_V4_CODEC;
@@ -11,9 +15,11 @@ test('released V4 logs preserve Antigravity origin, message ID and exact envelop
   let message;
   const agent = { id, status: 'idle', session: { id, header: { id }, seq: 0 },
     steer(msg) { message = msg; }, followup() { assert.fail('unexpected followup'); } };
-  const core = createBridgeCore({ agents: new Map([[id, agent]]), workspaceRegistry: { archivedSessionIds: [] } }, {
-    isEnabled: () => true, isAuthorized: value => value === id, getAuthorization: () => ({ allowApproval: true }), recordAudit() {},
-  });
+  const directory = await mkdtemp(join(tmpdir(), 'bridge-native-codec-'));
+  const store = createBridgeStore({ directory });
+  await store.setEnabled(true);
+  await store.setSessionAuthorization(id, { authorized: true });
+  const core = createBridgeCore({ agents: new Map([[id, agent]]), workspaceRegistry: { archivedSessionIds: [] } }, store);
   try {
     const receipt = await core.sendMessage({ sessionId: id, text: 'Synthetic dispatch', requestId: 'synthetic-request',
       replyTo: { conversationId: 'synthetic-origin', title: 'Synthetic origin', surface: 'ide' } });
@@ -35,5 +41,5 @@ test('released V4 logs preserve Antigravity origin, message ID and exact envelop
     assert.deepEqual(decoded[0].data.inserted[0], expected);
     assert.deepEqual(decoded[1].data, expected);
     assert.equal(decoded[1].surfaceOp, 'append');
-  } finally { core.close(); }
+  } finally { core.close(); await rm(directory, { recursive: true, force: true }); }
 });

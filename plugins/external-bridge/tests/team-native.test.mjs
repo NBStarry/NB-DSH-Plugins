@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { createBridgeCore } from '../core.js';
 import { createReversePush } from '../reverse-push.js';
+import { createBridgeStore } from '../store.js';
 
 // Electron-as-Node reads the installed app.asar. No Host, model, CLI or real session is started.
 const codecPath = process.env.DSH_SESSION_V4_CODEC;
@@ -30,8 +31,10 @@ test('released Team admission and V4 log bind a cold-addressed teammate turn to 
       return { source: agents.has(id) ? 'live' : 'prepared', header: child.session.header, [Symbol.dispose]() {} };
     } } };
   const directory = await mkdtemp(join(tmpdir(), 'bridge-team-native-'));
-  const store = { directory, isEnabled: () => true, isAuthorized: value => value === lead.id, getAuthorization: value => value === lead.id ? { allowApproval: true, push: { mode: 'inherit' } } : null,
-    authorizedSessionIds: () => [lead.id], recordAudit() {}, getPushConfig: () => ({ enabled: true, mode: 'sidecar', events: { turnEnd: true }, agentapiPath: '/not-executed/agentapi' }) };
+  const store = createBridgeStore({ directory });
+  await store.setEnabled(true);
+  await store.setSessionAuthorization(lead.id, { authorized: true });
+  await store.setPushConfig({ enabled: true, mode: 'sidecar', events: { turnEnd: true }, agentapiPath: '/not-executed/agentapi' });
   const core = createBridgeCore(ctx, store), push = createReversePush(ctx, store, core);
   const nativeFixture = {
     roster: { membership: a => teams.tryMembership(a) }, journal: { state: () => ({ members: [{ id, name: target, phase: 'active' }] }) },

@@ -127,7 +127,8 @@ test('client.js loads cleanly in ModuleLoader and registers chat event, header c
   const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8');
   let registered = null;
   const sandbox = {
-    window: { __ModuleLoader__: { load(def) { registered = def; } } },
+    URLSearchParams,
+    window: { location: { hash: '' }, addEventListener() {}, removeEventListener() {}, __ModuleLoader__: { load(def) { registered = def; } } },
   };
   vm.runInNewContext(source, sandbox);
   assert.equal(registered.id, '@local/dsh-external-bridge');
@@ -142,6 +143,7 @@ test('client.js loads cleanly in ModuleLoader and registers chat event, header c
   plugin.apply({
     effect(fn) { return fn(); },
     locale: { register(ns, dicts) { locales = { ns, dicts }; return () => {}; }, bind: () => (k) => k },
+    uiWorkspace: { openSession() {}, startSession() {} },
     uiConversation: { events: { register(def) { eventDef = def; return () => {}; } } },
     slots: {
       inject(_name, fn) { fn(); },
@@ -151,6 +153,7 @@ test('client.js loads cleanly in ModuleLoader and registers chat event, header c
   assert.equal(locales.ns, 'local-external-bridge');
   assert.equal(eventDef.kind, 'external-bridge-input');
   assert.deepEqual(slots.map((s) => s.name), [
+    'sidebar.footer.action',
     'conversation.chat.user.before',
     'conversation.session.header.actions',
     'settings.section',

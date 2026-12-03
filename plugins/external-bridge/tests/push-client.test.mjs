@@ -14,8 +14,11 @@ const status = { ok: true, enabled: false, tokenConfigured: true, tokenPrefix: '
     recent: [{ at: 1670000000000, sessionId: 'allowed', type: 'approvalRequest', status: 'retry', body: 'PRIVATE_MESSAGE' }] } };
 
 // Exercise registered component callbacks in isolation, without a browser or a live bridge.
-function fixture(lang = 'en') {
-  const slots = {}, calls = [], copies = [];
+function fixture(lang = 'en', { hash = '', tab = new Map() } = {}) {
+  const slots = {}, calls = [], copies = [], options = {}, opened = [], replacements = [], subscriptions = new Map();
+  const location = { hash, pathname: '/workspace', search: '?keep=1' };
+  const effects = [];
+  let starts = 0;
   let mod, eventDef, dictionaries, tick, state, index, effect, nextResponse;
   const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) });
   const react = { createElement: h, Fragment: Symbol(),
@@ -24,19 +27,27 @@ function fixture(lang = 'en') {
       if (!(i in s)) s[i] = value;
       return [s[i], (v) => { s[i] = typeof v === 'function' ? v(s[i]) : v; }];
     },
-    useRef: (v) => react.useState({ current: v })[0], useEffect: (f) => { effect = f; },
-    useCallback: (f) => f, useSyncExternalStore() {},
+    useRef: (v) => react.useState({ current: v })[0], useEffect: (f) => { effects.push(f); effect = f; },
+    useLayoutEffect() {}, useId: () => 'test-control', useCallback: (f) => f, useSyncExternalStore: (_subscribe, get) => get?.(),
   };
-  vm.runInNewContext(client, {
-    window: { __ModuleLoader__: { load(m) { mod = m; } } }, document: { visibilityState: 'visible' },
+  const scope = {
+    window: { __ModuleLoader__: { load(m) { mod = m; } }, innerWidth: 800, innerHeight: 600,
+      location, history: { replaceState(_state, _title, url) {
+        replacements.push(url); location.hash = new URL(url, 'http://127.0.0.1').hash;
+      } },
+      sessionStorage: { getItem: key => tab.get(key), setItem: (key, value) => tab.set(key, value), removeItem: key => tab.delete(key) },
+      addEventListener: (event, fn) => subscriptions.set(event, fn), removeEventListener: event => subscriptions.delete(event),
+    }, document: { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} },
+    URLSearchParams, AbortController,
     navigator: { clipboard: { writeText: async (s) => { copies.push(s); } } },
     fetch: async (path, opts) => {
       calls.push({ path: path.replace('/api/external-bridge', ''), body: opts.body ? JSON.parse(opts.body) : null });
-      const data = await (nextResponse ?? status);
-      return { ok: data.ok, json: async () => data };
+      const data = await (typeof nextResponse === 'function' ? nextResponse(calls.at(-1)) : nextResponse ?? status);
+      return { ok: data.ok, status: data.status ?? (data.ok ? 200 : 400), json: async () => data };
     },
     setInterval: (f, ms) => { assert.equal(ms, 5000); tick = f; return 1; }, clearInterval() {},
-  });
+  };
+  vm.runInNewContext(client, scope);
   assert.equal(mod.id, '@local/dsh-external-bridge');
   mod.factory((name) => {
     if (name === 'react') return react;
@@ -44,17 +55,23 @@ function fixture(lang = 'en') {
     assert.fail(`Unexpected import: ${name}`);
   }).apply({
     effect: (f) => f(), uiConversation: { events: { register(def) { eventDef = def; } } },
-    slots: { inject: (_, f) => f(), register: (opts, component) => { slots[opts.name] = component; } },
-    locale: { register: (_, d) => { dictionaries = d; }, bind: () => (key) => {
+    uiWorkspace: { openSession: id => opened.push(id), startSession: () => { starts++; } },
+    slots: { inject: (_, f) => f(), register: (opts, component) => {
+      slots[opts.name] = component; options[opts.name] = opts;
+      return () => { delete slots[opts.name]; delete options[opts.name]; };
+    } },
+    locale: { register: (_, d) => { dictionaries = d; }, subscribe: () => () => {}, getSnapshot: () => lang, bind: () => (key) => {
       assert.ok(dictionaries[lang][key], `Missing ${lang} translation for ${key}`);
       return dictionaries[lang][key];
     } },
   });
-  const render = (element, cells) => { index = 0; state = cells; return element.type(element.props); };
+  const render = (element, cells) => { index = 0; state = cells; effects.length = 0; return element.type(element.props); };
   const panelElement = slots['settings.section']();
   const panelCells = [];
   return { render, panel: () => render(panelElement, panelCells), mount: () => effect(), tick: () => tick(),
-    respond: (v) => { nextResponse = v; }, calls, copies, dictionaries, eventDef, slots };
+    respond: (v) => { nextResponse = v; }, calls, copies, dictionaries, eventDef, slots, options, opened, tab, location, replacements,
+    mountAll() { return effects.map(fn => fn()); }, starts: () => starts,
+    setHash(value) { scope.window.location.hash = value; subscriptions.get('hashchange')?.(); } };
 }
 
 function* tree(n) {
@@ -68,6 +85,179 @@ const formComponent = (root, id) => node(root, (n) => n.type.name === 'PushForm'
 const words = (root) => [...tree(root)].filter((x) => typeof x === 'string').join('\n');
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 const submit = (form) => form.props.onSubmit({ preventDefault() {} });
+
+test('AGY focus is tab-local, rejects invalid or duplicate hash parameters, and opens only the authorized match', async () => {
+  const key = 'dsh.external-bridge.agyFocus';
+  const tab = new Map();
+  assert.equal(fixture('en', { tab }).slots['sidebar.workspaces'], undefined);
+  const f = fixture('en', { hash: '#agy=AGY-42', tab });
+  assert.equal(tab.get(key), 'AGY-42');
+  assert.equal(f.options['sidebar.workspaces'].priority, -1);
+  f.respond({ ...status, authorizedSessions: [{ ...authorized, boundTo: { conversationId: 'AGY-42' } }], agyConversations: [{ id: 'AGY-42' }] });
+  const component = f.slots['sidebar.workspaces']({ wide: true, useRemoteAccess: () => true });
+  const cells = [];
+  f.render(component, cells); f.mountAll(); await settle();
+  const rendered = f.render(component, cells);
+  const openEffectCleanup = f.mountAll();
+  assert.deepEqual(f.opened, ['allowed']);
+  assert.ok(words(rendered).includes(f.dictionaries.en.focusOpen));
+  assert.equal(fixture('en', { tab }).options['sidebar.workspaces'].priority, -1);
+  assert.equal(fixture().slots['sidebar.workspaces'], undefined);
+  assert.ok(f.calls.every(call => !call.body), 'entering focus must not authorize or bind');
+  for (const dispose of openEffectCleanup) dispose?.();
+  for (const hash of ['#agy=invalid%20space', '#agy=A&agy=B', `#agy=${'x'.repeat(129)}`]) {
+    f.setHash(hash);
+    assert.equal(tab.get(key), undefined);
+    assert.equal(f.slots['sidebar.workspaces'], undefined);
+  }
+});
+
+const button = (root, label) => node(root, n => n.type === 'button' && (words(n) === label || n.props['aria-label'] === label));
+const pick = (root, label) => node(root, n => n.type === 'select' && n.props['aria-label'] === label)
+  ?? node(root, n => n.type === 'label' && n.children.includes(label))?.children.find(n => n?.type === 'select');
+const change = (control, value) => control.props.onChange({ target: { value } });
+const writes = f => f.calls.filter(call => call.body);
+
+async function openHeader(f, sessionId) {
+  const element = f.slots['conversation.session.header.actions']({ sessionId });
+  const cells = [];
+  const render = () => f.render(element, cells);
+  const initial = render(); f.mountAll(); await settle();
+  const trigger = node(initial, n => n.type === 'button' && n.props['aria-haspopup'] === 'dialog');
+  trigger.props.ref.current = { getBoundingClientRect: () => ({ bottom: 20, right: 400 }) };
+  trigger.props.onClick();
+  render(); f.mountAll(); await settle();
+  return render;
+}
+
+test('AGY focus locks, switches, shows all temporarily, and exits without losing other fragment fields', async () => {
+  const f = fixture('en', { hash: '#other=keep&other=second' });
+  f.respond({ ...status, authorizedSessions: [], agyConversations: [{ id: 'AGY-42' }, { id: 'AGY-43' }] });
+  const footerCells = [];
+  const footer = () => f.render(f.slots['sidebar.footer.action']({ wide: true }), footerCells);
+  button(footer(), 'Lock to AGY conversation').props.onClick();
+  const chooser = node(footer(), n => n.props.close && n.props.focus);
+  const chooserCells = [];
+  const dialog = () => f.render(chooser, chooserCells);
+  change(node(dialog(), n => n.type === 'input'), 'AGY-42');
+  submit(node(dialog(), n => n.type === 'form'));
+  const params = () => new URLSearchParams(f.location.hash.slice(1));
+  assert.deepEqual(params().getAll('other'), ['keep', 'second']);
+  assert.deepEqual(params().getAll('agy'), ['AGY-42']);
+
+  const mountFocus = async () => {
+    const element = f.slots['sidebar.workspaces']({ wide: true, useRemoteAccess: () => true });
+    const cells = [];
+    const render = () => f.render(element, cells);
+    render(); f.mountAll(); await settle(); return render;
+  };
+  const focused = await mountFocus();
+  let view = focused();
+  const switchLabel = 'Switch AGY conversation';
+  const switcher = pick(view, switchLabel) ?? f.render(node(view, n => f.dictionaries.en[n.props.caption] === switchLabel), []).children[1];
+  change(switcher, 'AGY-43');
+  assert.deepEqual(params().getAll('agy'), ['AGY-43']);
+  const switched = await mountFocus();
+  button(switched(), 'Show all sessions').props.onClick();
+  assert.equal(f.slots['sidebar.workspaces'], undefined);
+  assert.deepEqual(params().getAll('agy'), ['AGY-43']);
+  button(footer(), 'Back to AGY focus').props.onClick();
+  assert.ok(f.slots['sidebar.workspaces']);
+  assert.deepEqual(params().getAll('agy'), ['AGY-43']);
+  view = (await mountFocus())();
+  button(view, 'Exit AGY lock').props.onClick();
+  assert.equal(f.slots['sidebar.workspaces'], undefined);
+  assert.deepEqual(params().getAll('agy'), []);
+  assert.deepEqual(params().getAll('other'), ['keep', 'second']);
+  assert.equal(f.replacements.length, 3);
+  assert.ok(f.replacements.every(url => url.startsWith('/workspace?keep=1#')));
+  assert.deepEqual(writes(f), []);
+});
+
+test('focused header defaults to the AGY conversation even without starting a new session', async () => {
+  const f = fixture('en', { hash: '#agy=AGY-42' });
+  const candidate = { id: 'AGY-42', title: 'Example conversation', surface: 'ide' };
+  f.respond({ ...status, enabled: true, authorized: false, eligible: true, agyConversations: [candidate] });
+  const header = await openHeader(f, 'existing-session');
+  const headerView = header();
+  assert.equal(f.starts(), 0);
+  assert.ok(words(headerView).includes(f.dictionaries.en.authorizeBtn));
+  const select = node(headerView, n => n.props.caption === 'focusAuthorizeBind');
+  assert.equal(select.props.selected, candidate.id);
+  assert.ok(f.calls.every(call => !call.body));
+  await node(headerView, n => n.type === 'button' && words(n) === f.dictionaries.en.authorizeBtn).props.onClick();
+  assert.deepEqual(f.calls.filter(call => call.body), [{ path: '/sessions/authorize', body: {
+    sessionId: 'existing-session', authorized: true, allowApproval: true,
+    bindTo: { conversationId: candidate.id, title: candidate.title, surface: candidate.surface },
+  } }]);
+});
+
+test('authorized header binds, identifies the old conversation before rebind, and unbinds without changing grants', async () => {
+  const sessionId = 'allowed';
+  const candidates = [{ id: 'AGY-42', title: 'First conversation', surface: 'ide' },
+    { id: 'AGY-43', title: 'Second conversation', surface: 'cli' }];
+  const f = fixture();
+  const payload = index => ({ sessionId, conversationId: candidates[index].id, title: candidates[index].title, surface: candidates[index].surface });
+  let boundTo = null;
+  f.respond(({ path, body }) => {
+    if (path === '/sessions/bind') {
+      if (boundTo && !body.force) return { ok: false, status: 409, code: 'SESSION_BOUND_CONFLICT', error: 'Synthetic conflict', boundTo };
+      const { sessionId: _id, force: _force, ...peer } = body;
+      boundTo = { ...peer, boundAt: 123 };
+    }
+    if (path === '/sessions/unbind') boundTo = null;
+    return { ...status, enabled: true, authorized: true, eligible: true, boundTo, agyConversations: candidates };
+  });
+  const header = await openHeader(f, sessionId);
+  function select(id) {
+    const view = header();
+    const control = node(view, n => f.dictionaries.en[n.props.caption] === 'AGY conversation');
+    change(pick(view, 'AGY conversation') ?? pick(f.render(control, []), 'AGY conversation'), id);
+  }
+  select(candidates[0].id);
+  assert.deepEqual(writes(f), []);
+  await button(header(), 'Bind').props.onClick(); await settle();
+  assert.deepEqual(writes(f), [{ path: '/sessions/bind', body: payload(0) }]);
+  assert.match(words(header()), /First conversation/);
+  select(candidates[1].id);
+  await button(header(), 'Rebind').props.onClick(); await settle();
+  assert.ok(!writes(f).some(call => call.body.force), 'no override before explicit confirmation');
+  const view = header();
+  const confirmation = node(view, n => typeof n.type === 'function' && n.props.confirm);
+  const prompt = confirmation ? f.render(confirmation, []) : view;
+  assert.match(words(prompt), /First conversation/);
+  await button(prompt, 'Confirm rebind').props.onClick(); await settle();
+  assert.deepEqual(writes(f).at(-1), { path: '/sessions/bind', body: { ...payload(1), force: true } });
+  await button(header(), 'Unbind').props.onClick(); await settle();
+  assert.deepEqual(writes(f).at(-1), { path: '/sessions/unbind', body: { sessionId } });
+  assert.ok(writes(f).every(call => call.path !== '/sessions/authorize'));
+});
+
+test('focused sidebar shows the occupant and sends no replacement until explicitly confirmed', async () => {
+  const f = fixture('en', { hash: '#agy=AGY-42' });
+  const boundTo = { conversationId: 'AGY-43', title: 'Current occupant', surface: 'cli' };
+  f.respond({ ...status, authorizedSessions: [{ ...authorized, boundTo }], agyConversations: [{ id: 'AGY-42', title: 'New destination', surface: 'ide' }] });
+  const cells = [];
+  const element = f.slots['sidebar.workspaces']({ wide: true, useRemoteAccess: () => true });
+  const render = () => f.render(element, cells);
+  render(); f.mountAll(); await settle();
+  const view = render();
+  const form = node(view, n => n.type === 'form');
+  assert.match(words(form), /Current occupant/);
+  change(node(form, n => n.type === 'select'), 'allowed');
+  const selected = () => node(render(), n => n.type === 'form');
+  assert.ok(button(selected(), 'Rebind'));
+  const confirm = () => f.render(node(render(), n => typeof n.type === 'function' && n.props.confirm), []);
+  submit(selected());
+  assert.match(words(confirm()), /Current occupant/);
+  assert.match(words(confirm()), /New destination/);
+  assert.deepEqual(writes(f), []);
+  button(confirm(), f.dictionaries.en.focusCancel).props.onClick();
+  assert.deepEqual(writes(f), []);
+  submit(selected());
+  button(confirm(), 'Confirm rebind').props.onClick(); await settle();
+  assert.deepEqual(writes(f), [{ path: '/sessions/bind', body: { sessionId: 'allowed', conversationId: 'AGY-42', title: 'New destination', surface: 'ide', force: true } }]);
+});
 
 const pluginKind = 'plugin:@local/dsh-external-bridge';
 const sender = { kind: pluginKind, senderConversationId: 'AGY:42', senderTitle: 'Review', senderSurface: 'cli', mode: 'followup' };

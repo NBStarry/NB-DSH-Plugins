@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "External session bridge",
-    "description": "Control explicitly authorized DSH sessions, see which AGY conversation sent a request, and optionally return results, approvals and questions to that conversation. Never creates sessions."
+    "description": "Control explicitly authorized DSH sessions, see which AGY conversation sent a request, and optionally return results, approvals and questions to that conversation. Focus the current tab on one AGY conversation; external clients cannot create DSH sessions."
   }
 }

@@ -39,6 +39,10 @@ async function fixture(t, custom = 'Original title', surface = 'app') {
   host = await startSocketServer({ socketPath, verifyToken: value => value === token, dispatchRpc(method, params, signal) {
     try {
       switch (method) {
+        case 'agy_conversations_sync':
+          f.synced ??= [];
+          f.synced.push(params);
+          return { accepted: true };
         case 'push_wait_state':
           assert.deepEqual(params, { surface });
           f.snapshots.push(f.snapshot);
@@ -87,6 +91,10 @@ async function fixture(t, custom = 'Original title', surface = 'app') {
         res.end(JSON.stringify({ id, annotations: f.custom === null ? {} : { title: f.custom }, state: { summary } }));
       };
       switch (req.url) {
+        case '/product.v1.ConversationService/ListConversations':
+          assert.deepEqual(data, { pageSize: 60 });
+          f.listReads = (f.listReads ?? 0) + 1;
+          res.end(JSON.stringify(f.conversations ?? empty)); return;
         case '/product.v1.ConversationService/GetConversation':
           assert.deepEqual(data, { conversationId: id });
           f.reads++;
@@ -132,6 +140,7 @@ async function fixture(t, custom = 'Original title', surface = 'app') {
     const child = spawn(process.execPath, [sidecar, '--surface', surface], { env, stdio: ['ignore', 'ignore', 'pipe'] });
     let status, stderr = '';
     child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+    f.stderr = () => stderr;
     const exited = once(child, 'close').then(value => { status = value; }, error => { errors.push(error); });
     workers.push({ child, exited });
     return async () => {
@@ -142,6 +151,40 @@ async function fixture(t, custom = 'Original title', surface = 'app') {
   };
   return f;
 }
+
+test('sidecar discovery sends one metadata page on the private socket and no credentials or content to logs', async t => {
+  const f = await fixture(t, null, 'ide');
+  f.snapshot = empty;
+  const hidden = 'SYNTHETIC_BODY_NOT_FOR_DSH';
+  const updateTime = '2026-01-02T03:04:05Z';
+  f.conversations = { nextPageToken: hidden, conversations: [
+    { id, surface: 'app', body: hidden, csrf, annotations: { title: 'Explicit title', body: hidden },
+      state: { summary: hidden, runState: 'RUN_STATE_RUNNING', updateTime, payload: hidden } },
+    { id, annotations: { title: 'Duplicate ignored' } },
+    { id: 'automatic', state: { summary, runState: 'RUN_STATE_IDLE' } },
+  ] };
+  const stop = f.start();
+  await f.until(() => f.synced?.length, 'metadata not synchronized');
+  await stop();
+  assert.equal(f.listReads, 1);
+  assert.deepEqual(f.synced, [{ conversations: [
+    { id, surface: 'ide', title: 'Explicit title', runState: 'RUN_STATE_RUNNING', updateTime },
+    { id: 'automatic', surface: 'ide', title: summary, runState: 'RUN_STATE_IDLE' },
+  ] }]);
+  assert.doesNotMatch(f.stderr(), /synthetic-title-csrf|synthetic-sidecar-title-token|SYNTHETIC_BODY_NOT_FOR_DSH/);
+});
+
+test('sidecar discovery discards malformed metadata without disabling the private push worker', async t => {
+  const f = await fixture(t);
+  f.snapshot = empty;
+  f.conversations = { conversations: [{ id, annotations: { title: 'Synthetic title' } },
+    { id: 'bad', state: { runState: 'SYNTHETIC_INVALID_STATE' } }] };
+  const stop = f.start();
+  await f.until(() => f.listReads === 1 && f.pulls === 1, 'worker did not proceed after discovery');
+  await stop();
+  assert.equal(f.synced, undefined);
+  assert.doesNotMatch(f.stderr(), /synthetic-title-csrf|synthetic-sidecar-title-token|SYNTHETIC_INVALID_STATE/);
+});
 
 test('App marks custom title, restores after restart, and saves only a 0600 journal', async t => {
   const f = await fixture(t);

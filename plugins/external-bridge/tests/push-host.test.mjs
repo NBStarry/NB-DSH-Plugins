@@ -266,6 +266,14 @@ async function dispatch(f, conversationId, { requestId, title, surface, mode = '
   return message;
 }
 
+// Persisted bridge events from before session binding can still contain multiple origins.
+function legacyDispatch(f, conversationId, { requestId, title, surface, mode = 'steer' } = {}) {
+  const message = { id: `legacy-${requestId}`, role: 'user', content: [{ type: 'text', text: 'SYNTHETIC_REQUEST_TEXT' }],
+    source: { kind: 'plugin:@local/dsh-external-bridge', senderConversationId: conversationId, senderTitle: title, senderSurface: surface, mode, requestId } };
+  append(f, 'agent/inbox/spliced', { target: mode === 'steer' ? 'next-step' : 'next-turn', start: 0, inserted: [message] });
+  return message;
+}
+
 async function listed(f) { return rpc(f, 'list_authorized_sessions'); }
 async function withSidecars(t, f, ...surfaces) {
   const stops = surfaces.map(surface => sidecar(f, surface));
@@ -280,7 +288,7 @@ async function waitForSent(f, count) {
   return sent(f);
 }
 
-test('multiple AGY callers: same-turn steer, separately admitted followup and exact surface, without a static destination', async t => {
+test('legacy multiple AGY origins: same-turn steer, separately admitted followup and exact surface, without a static destination', async t => {
   const f = await setup(t, 'sidecar'); await config(f, 'sidecar', { defaultConversationId: '' });
   await withSidecars(t, f, 'app', 'ide');
   assert.equal((await listed(f)).sessions[0].pushEnabled, true);
@@ -289,10 +297,10 @@ test('multiple AGY callers: same-turn steer, separately admitted followup and ex
   startTurn(f, 2);
   append(f, 'step/start', { turn: 2, step: 1 });
   append(f, 'user/message', a);
-  const follow = await dispatch(f, 'AGY-CLI', { requestId: 'cli-next', surface: 'cli', mode: 'followup' });
-  const discarded = await dispatch(f, 'AGY-Discarded', { requestId: 'never-admitted', mode: 'followup' });
+  const follow = legacyDispatch(f, 'AGY-CLI', { requestId: 'cli-next', surface: 'cli', mode: 'followup' });
+  const discarded = legacyDispatch(f, 'AGY-Discarded', { requestId: 'never-admitted', mode: 'followup' });
   append(f, 'agent/inbox/spliced', { target: 'next-turn', start: 1, removedCount: 1, inserted: [], outcome: 'canceled' });
-  const b = await dispatch(f, 'AGY-IDE', { requestId: 'ide-step-two', surface: 'ide' });
+  const b = legacyDispatch(f, 'AGY-IDE', { requestId: 'ide-step-two', surface: 'ide' });
   const a2 = await dispatch(f, 'AGY-App', { requestId: ' app-latest ' });
   append(f, 'user/message', discarded, { replace: 0 }); // Chat edits are not new inbox admissions.
   append(f, 'step/start', { turn: 2, step: 2 });
@@ -329,7 +337,7 @@ test('only the associated peers receive approval/question notices, without leaki
   await post(f, '/sessions/push', { sessionId: id, conversationId: 'STATIC-OVERRIDE' });
   await withSidecars(t, f, 'app', 'cli');
   const a = await dispatch(f, 'AGY-App', { requestId: 'correlate-app', surface: 'app' });
-  const b = await dispatch(f, 'AGY-CLI', { requestId: 'correlate-cli', surface: 'cli' });
+  const b = legacyDispatch(f, 'AGY-CLI', { requestId: 'correlate-cli', surface: 'cli' });
   startTurn(f, 8);
   append(f, 'user/message', a); append(f, 'user/message', b);
   const approve = pending(f, 'approvalRequest', 'SAMPLE_APPROVAL');
@@ -347,7 +355,7 @@ test('only the associated peers receive approval/question notices, without leaki
 test('limits a turn to eight callers and tracks only the five latest peers; no fallback when all IDs are blank', async t => {
   const f = await setup(t, 'sidecar'); await config(f, 'sidecar', { defaultConversationId: '' });
   startTurn(f, 2);
-  for (let i = 1; i <= 9; i++) append(f, 'user/message', await dispatch(f, 'AGY-' + i, { requestId: 'rq-' + i, surface: 'cli' }));
+  for (let i = 1; i <= 9; i++) append(f, 'user/message', legacyDispatch(f, 'AGY-' + i, { requestId: 'rq-' + i, surface: 'cli' }));
   const peersBeforeEnd = (await listed(f)).sessions[0].recentPeers;
   assert.deepEqual(peersBeforeEnd.map(p => p.conversationId), ['AGY-9', 'AGY-8', 'AGY-7', 'AGY-6', 'AGY-5']);
   assert.ok(peersBeforeEnd.every(p => Number.isFinite(p.lastAt) && !('requestId' in p)));
@@ -473,9 +481,9 @@ function addTeam(f, targets = ['worker']) {
   return { teams, children, members, lead };
 }
 
-async function memberSend(f, target, peer = 'AGY-Dispatch') {
-  return rpc(f, 'team_send_member', { sessionId: id, target, text: 'SYNTHETIC_MEMBER_PROMPT', requestId: 'rq-' + target,
-    replyTo: { conversationId: peer, surface: 'cli' } });
+async function memberSend(f, target, requestId = 'rq-' + target) {
+  return rpc(f, 'team_send_member', { sessionId: id, target, text: 'SYNTHETIC_MEMBER_PROMPT', requestId,
+    replyTo: { conversationId: 'AGY-Dispatch', surface: 'cli' } });
 }
 function memberStart(child, turn = 1, message = child.message) {
   child.append('turn/start', { turn });
@@ -558,7 +566,7 @@ test('disabling Lead approval drops member interactions but preserves terminal p
   const f = await setup(t, 'sidecar');
   const { children, teams } = addTeam(f), child = children.get('worker');
   await memberSend(f, 'worker'); memberStart(child); memberEnd(child);
-  await memberSend(f, 'worker', 'AGY-Next'); memberStart(child, 2);
+  await memberSend(f, 'worker', 'rq-next'); memberStart(child, 2);
   const approve = pending(f, 'approvalRequest', 'pending member approval', child.agent);
   const answer = pending(f, 'questionRequest', 'pending member question', child.agent);
   let releaseNative, entered;
@@ -574,7 +582,7 @@ test('disabling Lead approval drops member interactions but preserves terminal p
   const waiting = rpc(f, 'wait_turn', { sessionId: id, target: 'worker', sinceSeq: child.events.at(-1).seq,
     messageId: 'native-message-3', timeoutMs: 5000 });
   waiting.catch(() => {});
-  const sending = memberSend(f, 'worker', 'AGY-Last');
+  const sending = memberSend(f, 'worker', 'rq-last');
   sending.catch(() => {});
   try {
     const signal = await started;
@@ -594,9 +602,9 @@ test('disabling Lead approval drops member interactions but preserves terminal p
     const end = memberEnd(child, 2);
     assert.equal((await waiting).turnEnd.seq, end.seq);
     await withSidecars(t, f, 'cli');
-    const calls = await waitForSent(f, 3);
+    const calls = await waitForSent(f, 2);
     assert.deepEqual(calls.map(c => [c.args[3], payload(c).event, payload(c).turn]), [
-      ['AGY-Dispatch', 'turn/end', 1], ['AGY-Next', 'turn/end', 2], ['AGY-Last', 'turn/end', 2],
+      ['AGY-Dispatch', 'turn/end', 1], ['AGY-Dispatch', 'turn/end', 2],
     ]);
   } finally { releaseNative(); await approve(); await answer(); }
 });
@@ -605,7 +613,7 @@ for (const gate of ['revoke', 'bridge off', 'archive']) test('Team cascade: ' + 
   const f = await setup(t, 'sidecar');
   const { children } = addTeam(f), child = children.get('worker');
   await memberSend(f, 'worker'); memberStart(child); const first = memberEnd(child);
-  await memberSend(f, 'worker', 'AGY-Next'); memberStart(child, 2);
+  await memberSend(f, 'worker', 'rq-next'); memberStart(child, 2);
   const waiting = rpc(f, 'wait_turn', { sessionId: id, target: 'worker', sinceSeq: first.seq, messageId: 'never-admitted', timeoutMs: 5000 });
   const rejected = assert.rejects(waiting);
   const approve = pending(f, 'approvalRequest', 'pending member approval', child.agent);

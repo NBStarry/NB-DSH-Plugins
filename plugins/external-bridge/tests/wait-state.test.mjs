@@ -154,12 +154,12 @@ test('wait-state groups only exact-surface active dispatches; discard, failure a
   f.liveAgents.set(beta, other);
   await authorize(f, beta);
 
+  const local = await send(f); // A legacy sender is admitted before the session is bound.
   const app = await send(f, { replyTo: { conversationId: 'AGY-Shared' } });
   const app2 = await send(f, { replyTo: { conversationId: 'AGY-Shared', surface: 'app' } });
   const otherApp = await send(f, { sessionId: beta, replyTo: { conversationId: 'AGY-Shared', surface: 'app' } });
   const ide = await send(f, { replyTo: { conversationId: 'AGY-Shared', surface: 'ide' } });
-  const local = await send(f);
-  const [appMessage, app2Message, , localMessage] = f.agent1.steered;
+  const [localMessage, appMessage, app2Message] = f.agent1.steered;
   assert.equal((await getDispatch(f, app)).surface, 'app');
   assert.equal((await getDispatch(f, app)).relayOnline, 0);
   assert.deepEqual(await waitState(f, 'ide'), { conversations: [group('AGY-Shared', 'queued', [waitRow(ide, 'queued')])] });
@@ -207,7 +207,7 @@ test('wait-state groups only exact-surface active dispatches; discard, failure a
   assert.deepEqual(await waitState(f, 'app'), empty);
   assert.equal((await getDispatch(f, active)).pushEnabled, false);
   assert.equal((await getDispatch(f, active)).dispatchState, 'cancelled');
-  const initiallyOff = await send(f, { sessionId: beta, replyTo: { conversationId: 'AGY-Cold' } });
+  const initiallyOff = await send(f, { sessionId: beta, replyTo: { conversationId: 'AGY-Active' } });
   assert.equal(initiallyOff.dispatchState, 'push_disabled');
 });
 
@@ -215,7 +215,7 @@ test('native pending interactions only affect the admitted dispatch; clearQueue 
   const f = await setup(t);
   f.ctx.agents.turnBoundaryOf = () => ({ lastTurn: 2, openTurnStartSeq: 2 });
   const active = await send(f, { replyTo: { conversationId: 'AGY-Active' } });
-  const follow = await send(f, { mode: 'followup', replyTo: { conversationId: 'AGY-Queued' } });
+  const follow = await send(f, { mode: 'followup', replyTo: { conversationId: 'AGY-Active' } });
   const [admitted, notAdmitted] = f.agent1.steered;
   append(f, 'turn/start', { turn: 2 });
   append(f, 'user/message', admitted, 'append');
@@ -267,7 +267,7 @@ test('UI-only interactions remain visible without details or control, including 
   resolveApproval('allowed-once'); assert.equal(await started, 'allowed-once');
   assert.equal((await getDispatch(f, first)).dispatchState, 'waiting_question');
   append(f, 'turn/end', { turn, reason: { kind: 'aborted' } });
-  const second = await send(f, { replyTo: { conversationId: 'AGY-Next' } });
+  const second = await send(f, { replyTo: { conversationId: 'AGY-UI-Only' } });
   turn++; append(f, 'turn/start', { turn });
   append(f, 'user/message', f.agent1.steered.at(-1), 'append');
   const nextRequest = onApproval({ agent: f.agent1, toolName: 'PRIVATE_FIXTURE_NEXT' }, () => new Promise(r => { resolveNext = r; }));

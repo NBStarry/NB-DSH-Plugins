@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate as nextTick } from 'node:timers/promises';
 import { createBridgeCore } from '../core.js';
+import { assertCompatibleBinding } from '../store.js';
 
 // Two Teams reuse the same human-facing name; object identity, not a field on the Agent, proves membership.
 function fixture(t, { service = true } = {}) {
@@ -47,7 +48,16 @@ function fixture(t, { service = true } = {}) {
     },
     sessionController: { resolveAgent(id) { wakes.push(id); assert.fail('unexpected wake'); } },
   };
+  const bindings = new Map();
   const store = {
+    getBinding: id => bindings.get(id) ?? null,
+    async setSessionBinding(id, peer, { validate } = {}) {
+      await validate?.();
+      if (!grants.has(id)) throw Object.assign(new Error('Authorization required'), { code: 'FORBIDDEN', statusCode: 403 });
+      assertCompatibleBinding(bindings.get(id), peer);
+      if (peer && !bindings.has(id)) bindings.set(id, { ...peer, boundAt: 1 });
+      return bindings.get(id) ?? null;
+    },
     isEnabled: () => true, isAuthorized: id => grants.has(id), getAuthorization: id => grants.get(id),
     authorizedSessionIds: () => [...grants.keys()], isApprovalAllowed: id => grants.get(id)?.allowApproval === true,
     getPushConfig: () => ({ enabled: false, mode: 'direct' }), recordAudit(entry) { audit.push(entry); },

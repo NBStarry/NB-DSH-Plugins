@@ -190,12 +190,22 @@ test('replyTo is optional, validates only an existing address, and scopes idempo
     assert.deepEqual(s.steered[0].source, { kind: MESSAGE_SOURCE_KIND, mode: 'steer', requestId: 'same-key',
       senderConversationId: 'caller:A', senderTitle: 'Lab control', senderSurface: 'ide' });
     assert.match(s.steered[0].content[0].text, /^\[From Antigravity: caller:A\]\n\noriginal task$/);
-    const b = await h.core.sendMessage({ ...base, replyTo: { conversationId: 'caller:B' }, mode: 'followup' });
-    const legacy = await h.core.sendMessage(base);
+    const other = { ...base, replyTo: { conversationId: 'caller:B' }, mode: 'followup' };
+    await assert.rejects(h.core.sendMessage(other), { code: 'SESSION_BOUND_CONFLICT' });
+    await assert.rejects(h.core.sendMessage(base), { code: 'SESSION_BOUND_CONFLICT' });
+    assert.equal(s.steered.length, 1);
+    assert.equal(s.followups.length, 0);
+    const second = h.makeAgent('s-2'), unbound = h.makeAgent('s-3');
+    for (const agent of [second, unbound]) {
+      h.liveAgents.set(agent.id, agent);
+      await h.store.setSessionAuthorization(agent.id, { authorized: true });
+    }
+    const b = await h.core.sendMessage({ ...other, sessionId: second.id });
+    const legacy = await h.core.sendMessage({ ...base, sessionId: unbound.id });
     assert.equal(new Set([pair[0].messageId, b.messageId, legacy.messageId]).size, 3);
-    assert.equal(s.followups[0].source.senderConversationId, 'caller:B');
-    assert.equal(s.steered[1].source.senderConversationId, undefined);
-    assert.equal(s.steered[1].content[0].text, base.text);
+    assert.equal(second.followups[0].source.senderConversationId, 'caller:B');
+    assert.equal(unbound.steered[0].source.senderConversationId, undefined);
+    assert.equal(unbound.steered[0].content[0].text, base.text);
   } finally { h.cleanup(); }
 });
 

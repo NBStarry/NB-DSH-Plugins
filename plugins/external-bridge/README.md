@@ -32,6 +32,12 @@ Private local Unix-socket + Stdio MCP bridge enabling an external agent (such as
 
 3. Open the specific DSH session you want to delegate and authorize it from the session header button.
 
+## AGY binding and tab focus
+
+Open the existing native DSH Web UI in the AGY browser tab and add `#agy=<conversationId>` to that tab's URL. **Only bound** replaces the workspace list in that tab; **Show all** restores it. Without a lock, DSH keeps its native full list. Focus is a view preference, not an access boundary; it does not grant any new rights.
+
+One AGY conversation can bind multiple ordinary DSH sessions, but each DSH session can bind at most one AGY conversation. Only explicitly authorized sessions can bind. Authorizing from a locked tab also binds the session to that conversation. Use the DSH UI to unbind or explicitly confirm a rebind. Revocation and archive remove the binding. For `dsh_send` and `dsh_team_send_member`, an exact `replyTo.conversationId` can bind an authorized but unbound session. A different or missing `replyTo` on a bound session fails before delivery. The `conversationId` is a routing label supplied by an already-authorized bridge caller, not an identity credential.
+
 ## Team member control (0.4)
 
 Authorize the **existing ordinary root Team Lead** in the session header. No new Team switch or member grant is required. Without the optional Agent Teams service, Team calls return `TEAM_UNAVAILABLE` and ordinary bridge calls still work. A live session without a durable teammate or task record returns `NOT_A_TEAM`. A cold Lead reports `leadLive: false, isTeam: "unknown"`; read-only calls never wake it. No bridge tool creates sessions or teammates or changes roles or models.

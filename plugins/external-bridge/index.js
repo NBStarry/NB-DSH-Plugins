@@ -6,10 +6,11 @@
  */
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { createBridgeStore, defaultBridgeDir, dshHome, pushConfig, sessionPush } from './store.js';
-import { createBridgeCore } from './core.js';
+import { bindingAddress, createBridgeStore, defaultBridgeDir, dshHome, pushConfig, sessionPush } from './store.js';
+import { bridgeError, createBridgeCore } from './core.js';
 import { createReversePush } from './reverse-push.js';
 import { safeText } from './push-content.js';
+import { isRelaySurface } from './push-transport.js';
 import { resolveSocketPath, startSocketServer } from './socket-server.js';
 
 export const name = 'external-bridge';
@@ -18,7 +19,25 @@ export const inject = ['agents', 'sessionQuery', 'sessionController', 'workspace
 const API_PREFIX = '/api/external-bridge';
 const MAX_UI_BODY = 32 * 1024;
 const PACKAGE_DIR = dirname(fileURLToPath(import.meta.url));
-const INTERNAL_METHODS = new Set(['push_pull', 'push_watch', 'push_ack', 'push_wait_state']);
+const PUSH_METHODS = new Set(['push_pull', 'push_watch', 'push_ack', 'push_wait_state']);
+const AGY_LIMIT = 60;
+const RUN_STATES = ['unspecified', 'idle', 'running', 'cancelling'];
+const AGY_ROW_KEYS = new Set(['id', 'title', 'surface', 'runState', 'updateTime']);
+const plain = value => value && typeof value === 'object' && !Array.isArray(value);
+
+function agyMetadata(row) {
+  const invalid = () => bridgeError('INVALID_REQUEST', 'Invalid AGY conversation metadata');
+  if (!plain(row) || Object.keys(row).some(key => !AGY_ROW_KEYS.has(key))) throw invalid();
+  const { id, title, surface, runState, updateTime } = row;
+  if (!isRelaySurface(surface) || id === undefined) throw invalid();
+  const peer = bindingAddress({ conversationId: id, title, surface }, 'AGY conversation metadata');
+  const state = typeof runState === 'string' ? runState.replace(/^RUN_STATE_/, '').toLowerCase()
+    : Number.isInteger(runState) ? RUN_STATES[runState] : undefined;
+  if (runState !== undefined && !RUN_STATES.includes(state)) throw invalid();
+  const time = typeof updateTime === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/.test(updateTime) ? Date.parse(updateTime) : updateTime;
+  if (updateTime !== undefined && (!Number.isSafeInteger(time) || time < 0 || time > 8.64e15)) throw invalid();
+  return { id, title: peer.title ?? null, surface, runState: state ?? null, updateTime: time ?? null };
+}
 
 function jsonResponse(status, payload) {
   return new Response(JSON.stringify(payload), {
@@ -29,6 +48,11 @@ function jsonResponse(status, payload) {
       'x-content-type-options': 'nosniff',
     },
   });
+}
+
+function uiError(error) {
+  return jsonResponse(error?.statusCode ?? 500, { ok: false, error: String(error?.message ?? error),
+    ...(error?.code === 'SESSION_BOUND_CONFLICT' ? { code: error.code, boundTo: error.boundTo } : {}) });
 }
 
 async function readUiJson(request) {
@@ -64,6 +88,43 @@ export function apply(ctx, config = {}) {
   let serverError = null;
   let lifecycle = Promise.resolve();
   let disposed = false;
+  let sidecarRows = [];
+
+  function syncAgyConversations(params) {
+    if (!plain(params) || Object.keys(params).some(key => key !== 'conversations') || !Array.isArray(params.conversations)) {
+      throw bridgeError('INVALID_REQUEST', 'Expected AGY conversation metadata array');
+    }
+    const rows = params.conversations.map(agyMetadata);
+    const surfaces = new Set(rows.map(row => row.surface));
+    const perSurface = new Map();
+    for (const row of [...sidecarRows.filter(row => !surfaces.has(row.surface)), ...rows]) {
+      const key = JSON.stringify([row.surface, row.id]);
+      if (!perSurface.has(key) || (row.updateTime ?? 0) > (perSurface.get(key).updateTime ?? 0)) perSurface.set(key, row);
+    }
+    sidecarRows = [...perSurface.values()].sort((a, b) => (b.updateTime ?? 0) - (a.updateTime ?? 0)).slice(0, AGY_LIMIT);
+    return { accepted: true, count: sidecarRows.length };
+  }
+
+  function agyConversations() {
+    const candidates = new Map();
+    const merge = row => {
+      const prev = candidates.get(row.id);
+      const latest = (row.updateTime ?? 0) >= (prev?.updateTime ?? 0);
+      const first = latest ? row : prev, second = latest ? prev : row;
+      candidates.set(row.id, { id: row.id, title: first.title ?? second?.title ?? null,
+        surface: first.surface ?? second?.surface ?? 'app', runState: first.runState ?? second?.runState ?? null,
+        updateTime: first.updateTime ?? second?.updateTime ?? null });
+    };
+    for (const id of store.authorizedSessionIds()) {
+      if (core.isArchived(id)) continue;
+      const boundTo = store.getBinding(id);
+      if (boundTo) merge({ id: boundTo.conversationId, title: boundTo.title, surface: boundTo.surface, updateTime: boundTo.boundAt });
+      for (const peer of push.describe(id).recentPeers) merge({ id: peer.conversationId, title: peer.title,
+        surface: peer.surface, updateTime: peer.lastAt });
+    }
+    for (const row of sidecarRows) merge(row);
+    return [...candidates.values()].sort((a, b) => (b.updateTime ?? 0) - (a.updateTime ?? 0));
+  }
 
   const serializeLifecycle = (work) => {
     const next = lifecycle.then(work, work);
@@ -77,6 +138,7 @@ export function apply(ctx, config = {}) {
         const running = server;
         server = null;
         serverError = null;
+        sidecarRows = [];
         await push.stop();
         if (running) {
           await store.removeEndpoint();
@@ -91,8 +153,8 @@ export function apply(ctx, config = {}) {
         starting = await startSocketServer({
           socketPath,
           verifyToken: token => !!server && store.verifyToken(token),
-          dispatchRpc: (method, params, signal) => INTERNAL_METHODS.has(method)
-            ? push.rpc(method, params, signal) : core.dispatchRpc(method, params, signal),
+          dispatchRpc: (method, params, signal) => method === 'agy_conversations_sync' ? syncAgyConversations(params)
+            : PUSH_METHODS.has(method) ? push.rpc(method, params, signal) : core.dispatchRpc(method, params, signal),
           recordAudit: store.recordAudit,
         });
         // Attach live cursors before advertising readiness; otherwise a new
@@ -164,7 +226,9 @@ export function apply(ctx, config = {}) {
         command: 'node', args: [join(PACKAGE_DIR, 'push-sidecar.mjs')],
         env: { DSH_BRIDGE_ENDPOINT: snap.endpointPath }, restart_policy: 'always',
       },
-      authorizedSessions: sessions.filter(s => store.isAuthorized(s.sessionId)),
+      authorizedSessions: sessions.filter(s => store.isAuthorized(s.sessionId))
+        .map(s => ({ ...s, boundTo: core.isArchived(s.sessionId) ? null : store.getBinding(s.sessionId) })),
+      agyConversations: agyConversations(),
       pending: core.pendingSummary(),
       audit: snap.audit,
     };
@@ -184,13 +248,13 @@ export function apply(ctx, config = {}) {
     try {
       const sessionId = new URL(request.url).searchParams.get('sessionId') ?? '';
       if (!sessionId || sessionId.length > 256) return jsonResponse(400, { ok: false, error: 'Invalid sessionId' });
-      const auth = store.getAuthorization(sessionId);
       let eligible = true;
       try {
         await core.inspectSessionEligibility(sessionId, request.signal);
       } catch {
         eligible = false;
       }
+      const auth = store.getAuthorization(sessionId);
       return jsonResponse(200, {
         ok: true,
         enabled: store.isEnabled(),
@@ -201,6 +265,8 @@ export function apply(ctx, config = {}) {
         allowApproval: auth?.allowApproval ?? true,
         authorizedAt: auth?.authorizedAt ?? null,
         sessionPush: auth?.push ?? null,
+        boundTo: eligible && !core.isArchived(sessionId) ? store.getBinding(sessionId) : null,
+        agyConversations: agyConversations(),
         ...(eligible ? push.describe(sessionId) : { pushEnabled: false, recentPeers: [] }),
       });
     } catch (error) {
@@ -249,7 +315,11 @@ export function apply(ctx, config = {}) {
     if (request.method !== 'POST') return jsonResponse(405, { ok: false, error: 'Method not allowed' });
     try {
       const body = await readUiJson(request);
-      const { sessionId, authorized, allowApproval, requireAuthorized } = body;
+      const { sessionId, authorized, allowApproval, requireAuthorized, bindTo } = body;
+      if (bindTo !== undefined) {
+        if (authorized !== true) throw bridgeError('INVALID_REQUEST', 'bindTo requires authorized=true');
+        bindingAddress(bindTo, 'bindTo');
+      }
       if (typeof sessionId !== 'string' || !sessionId || typeof authorized !== 'boolean') {
         return jsonResponse(400, { ok: false, error: 'sessionId (string) and authorized (boolean) are required' });
       }
@@ -267,15 +337,42 @@ export function apply(ctx, config = {}) {
       try {
         await push.change(e => e.sessionId === sessionId && (changingGrant || (disablingApproval && e.type !== 'turnEnd')), async () => {
           if (authorized) await core.inspectSessionEligibility(sessionId, request.signal);
-          await store.setSessionAuthorization(sessionId, { authorized, allowApproval, requireAuthorized });
+          await store.setSessionAuthorization(sessionId, { authorized, allowApproval, requireAuthorized, bindTo,
+            validate: authorized ? () => checkActiveSession(sessionId, request.signal) : undefined,
+            onBindingChanged: next => core.cancelIncompatibleTeamSends(sessionId, next) });
           if (!authorized) { core.onSessionRevoked(sessionId); await push.forget(sessionId); }
           else if (disablingApproval) core.onApprovalDisabled(sessionId);
         });
       } finally { release?.(); }
       return jsonResponse(200, await buildUiStatus(request.signal));
     } catch (error) {
-      return jsonResponse(error?.statusCode ?? 500, { ok: false, error: String(error?.message ?? error) });
+      return uiError(error);
     }
+  };
+
+  function checkActiveSession(sessionId, signal) {
+    signal?.throwIfAborted();
+    if (core.isArchived(sessionId)) throw bridgeError('FORBIDDEN', 'Archived sessions cannot be bound or authorized', 403);
+  }
+
+  const sessionBindingRoute = unbind => async request => {
+    if (request.method !== 'POST') return jsonResponse(405, { ok: false, error: 'Method not allowed' });
+    try {
+      const { sessionId, force, ...address } = await readUiJson(request);
+      if (typeof sessionId !== 'string' || !sessionId || sessionId !== sessionId.trim() || sessionId.length > 256) {
+        throw bridgeError('INVALID_REQUEST', 'Invalid sessionId');
+      }
+      if (unbind ? force !== undefined || Object.keys(address).length !== 0 : force !== undefined && typeof force !== 'boolean') {
+        throw bridgeError('INVALID_REQUEST', 'Invalid binding parameters');
+      }
+      if (!unbind) bindingAddress(address);
+      if (!store.isAuthorized(sessionId)) throw bridgeError('FORBIDDEN', 'Explicit session authorization required', 403);
+      await core.inspectSessionEligibility(sessionId, request.signal);
+      await store.setSessionBinding(sessionId, unbind ? null : address, { force,
+        validate: () => checkActiveSession(sessionId, request.signal),
+        onBindingChanged: next => core.cancelIncompatibleTeamSends(sessionId, next) });
+      return jsonResponse(200, await buildUiStatus(request.signal));
+    } catch (error) { return uiError(error); }
   };
 
   const revokeAllRoute = async (request) => {
@@ -322,29 +419,45 @@ export function apply(ctx, config = {}) {
     }
   };
 
+  function ownerOnly(route) {
+    return async request => {
+      // Exact Fetch callbacks do not receive the admitted Peer; re-admit through Connection.
+      const admission = ctx.connection.admit?.({ headers: request.headers });
+      if (admission?.peer?.principal?.kind !== 'owner' || admission.peer.signal?.aborted) {
+        return jsonResponse(admission?.rejection ?? 403, { ok: false, error: 'Owner access required' });
+      }
+      return route(request);
+    };
+  }
+
   if (ctx.connection?.fetch?.register) {
+    for (const [path, unbind] of [['/sessions/bind', false], ['/sessions/unbind', true]]) {
+      ctx.effect(() => ctx.connection.fetch.register({
+        path: API_PREFIX + path, methods: ['POST'], requestBody: 'buffered', fetch: ownerOnly(sessionBindingRoute(unbind)),
+      }), 'external-bridge: ' + path);
+    }
     for (const [path, perSession] of [['/push/config', false], ['/sessions/push', true]]) {
       ctx.effect(() => ctx.connection.fetch.register({
-        path: API_PREFIX + path, methods: ['POST'], requestBody: 'buffered', fetch: pushRoute(perSession),
+        path: API_PREFIX + path, methods: ['POST'], requestBody: 'buffered', fetch: ownerOnly(pushRoute(perSession)),
       }), 'external-bridge: ' + path);
     }
     ctx.effect(() => ctx.connection.fetch.register({
-      path: `${API_PREFIX}/status`, methods: ['GET'], requestBody: 'buffered', fetch: statusRoute,
+      path: `${API_PREFIX}/status`, methods: ['GET'], requestBody: 'buffered', fetch: ownerOnly(statusRoute),
     }), 'external-bridge: status route');
     ctx.effect(() => ctx.connection.fetch.register({
-      path: `${API_PREFIX}/session`, methods: ['GET'], requestBody: 'buffered', fetch: sessionStateRoute,
+      path: `${API_PREFIX}/session`, methods: ['GET'], requestBody: 'buffered', fetch: ownerOnly(sessionStateRoute),
     }), 'external-bridge: session route');
     ctx.effect(() => ctx.connection.fetch.register({
-      path: `${API_PREFIX}/toggle`, methods: ['POST'], requestBody: 'buffered', fetch: toggleRoute,
+      path: `${API_PREFIX}/toggle`, methods: ['POST'], requestBody: 'buffered', fetch: ownerOnly(toggleRoute),
     }), 'external-bridge: toggle route');
     ctx.effect(() => ctx.connection.fetch.register({
-      path: `${API_PREFIX}/token/rotate`, methods: ['POST'], requestBody: 'buffered', fetch: rotateTokenRoute,
+      path: `${API_PREFIX}/token/rotate`, methods: ['POST'], requestBody: 'buffered', fetch: ownerOnly(rotateTokenRoute),
     }), 'external-bridge: rotate token route');
     ctx.effect(() => ctx.connection.fetch.register({
-      path: `${API_PREFIX}/sessions/authorize`, methods: ['POST'], requestBody: 'buffered', fetch: authorizeSessionRoute,
+      path: `${API_PREFIX}/sessions/authorize`, methods: ['POST'], requestBody: 'buffered', fetch: ownerOnly(authorizeSessionRoute),
     }), 'external-bridge: authorize route');
     ctx.effect(() => ctx.connection.fetch.register({
-      path: `${API_PREFIX}/sessions/revoke-all`, methods: ['POST'], requestBody: 'buffered', fetch: revokeAllRoute,
+      path: `${API_PREFIX}/sessions/revoke-all`, methods: ['POST'], requestBody: 'buffered', fetch: ownerOnly(revokeAllRoute),
     }), 'external-bridge: revoke-all route');
   }
 
@@ -363,11 +476,19 @@ export function apply(ctx, config = {}) {
   ctx.on('domain/changed', change => {
     if (change.domain === 'workspace' && change.table === '' && change.operation === 'put') {
       const ids = change.value?.archivedSessionIds;
-      if (Array.isArray(ids)) core.onArchived(ids);
+      if (Array.isArray(ids)) {
+        core.onArchived(ids);
+        clearArchivedBindings(ids);
+      }
       push.archived(ids);
     }
   });
 
+  function clearArchivedBindings(ids) {
+    void store.clearArchivedBindings(ids).catch(() => ctx.logger?.warn?.('external-bridge: failed to clear archived bindings'));
+  }
+  const archived = ctx.workspaceRegistry?.archivedSessionIds;
+  if (Array.isArray(archived) && archived.length) clearArchivedBindings(archived);
   void syncServer();
 
   ctx.effect(() => async () => {

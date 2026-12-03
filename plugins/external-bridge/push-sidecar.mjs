@@ -143,6 +143,36 @@ function startTitles(endpoint, surface, env, signal) {
   return () => void tick(true);
 }
 
+export function startConversationSync({ endpoint, surface, env, signal, intervalMs = 15_000 }) {
+  if (!isRelaySurface(surface) || signal.aborted) return;
+  let client;
+  try { client = conversationTitles(env.ANTIGRAVITY_LS_ADDRESS, env.ANTIGRAVITY_CSRF_TOKEN); } catch { return; }
+  let running = false, lastKey;
+  async function tick() {
+    if (signal.aborted || running) return;
+    running = true;
+    try {
+      const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(3000)]);
+      const conversations = await client.listConversations(surface, requestSignal);
+      if (!conversations.length) return; // An empty page cannot clear another surface's candidates.
+      requestSignal.throwIfAborted();
+      const target = sidecarTarget(endpoint);
+      const { dev, ino, birthtimeMs } = lstatSync(target.socketPath);
+      const ordered = [...conversations].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+      // A restarted Host has an empty in-memory cache, even if its socket path stayed the same.
+      const key = JSON.stringify([target.socketPath, dev, ino, birthtimeMs, ordered]);
+      if (key === lastKey) return;
+      await callBridgeRpc('agy_conversations_sync', { conversations }, { target, signal: requestSignal, timeoutMs: 3000 });
+      lastKey = key;
+    } catch { /* No logs or writes on discovery failure; push and title sync continue independently. */ }
+    finally { running = false; }
+  }
+  const timer = setInterval(() => void tick(), intervalMs);
+  timer.unref();
+  signal.addEventListener('abort', () => clearInterval(timer), { once: true });
+  void tick();
+}
+
 async function main() {
   const options = relayOptions(process.argv.slice(2), process.env);
   const endpoint = process.env.DSH_BRIDGE_ENDPOINT;
@@ -151,6 +181,7 @@ async function main() {
   const stop = () => lifecycle.abort();
   process.once('SIGINT', stop); process.once('SIGTERM', stop); process.once('SIGHUP', stop); process.once('exit', stop);
   const refreshTitles = startTitles(endpoint, options.surface, process.env, lifecycle.signal);
+  startConversationSync({ endpoint, surface: options.surface, env: process.env, signal: lifecycle.signal });
   while (!lifecycle.signal.aborted) {
     try { if (await processOne(sidecarTarget(endpoint), lifecycle.signal, options)) { refreshTitles(); continue; } }
     catch { /* Reopen the endpoint after restart/rotation; never replay a leased job. */ }

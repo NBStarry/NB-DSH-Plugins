@@ -17,8 +17,9 @@
 import { createTeamAccess, teamHeader, validTarget } from './team-access.js';
 import { createDispatchState } from './dispatch-state.js';
 import { randomUUID } from 'node:crypto';
-import { peerTitle, pendingEvent, safeText } from './push-content.js';
+import { pendingEvent, safeText } from './push-content.js';
 import { isRelaySurface, validConversationId } from './push-transport.js';
+import { assertCompatibleBinding, bindingAddress } from './store.js';
 
 export const MESSAGE_SOURCE_KIND = 'plugin:@local/dsh-external-bridge';
 const peerEnvelope = id => '[From Antigravity: ' + id + ']\n\n';
@@ -56,14 +57,7 @@ export function isOrdinaryLiveAgent(agent, id) {
 
 function replyAddress(value) {
   if (value === undefined) return null;
-  if (!value || typeof value !== 'object' || Array.isArray(value) || !validConversationId(value.conversationId) ||
-      Object.keys(value).some(key => !['conversationId', 'title', 'surface'].includes(key)) ||
-      (value.title !== undefined && (typeof value.title !== 'string' || value.title.length > 120)) ||
-      (value.surface !== undefined && !isRelaySurface(value.surface))) {
-    throw bridgeError('INVALID_REQUEST', 'replyTo must name an existing Antigravity conversation, with an optional title (max 120 chars) and surface app, cli or ide');
-  }
-  const title = peerTitle(value.title);
-  return { conversationId: value.conversationId, title, surface: value.surface };
+  return bindingAddress(value, 'replyTo (expected conversationId, optional title up to 120 chars and app/cli/ide surface)');
 }
 
 function truncateText(text, limit) {
@@ -378,6 +372,22 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     return store.getAuthorization(sessionId);
   }
 
+  function checkSendBinding(sessionId, peer, signal, claimed = false) {
+    assertAuthorized(sessionId);
+    if (held(sessionId)) throw bridgeError('FORBIDDEN', 'Session authorization changing', 403);
+    signal?.throwIfAborted();
+    const boundTo = store.getBinding(sessionId);
+    assertCompatibleBinding(boundTo, peer);
+    if (claimed && peer && !boundTo) throw bridgeError('CONFLICT', 'Session binding changed before delivery', 409);
+  }
+
+  function claimSendBinding(sessionId, peer, signal, validate) {
+    return store.setSessionBinding(sessionId, peer, { forSend: true, validate: () => {
+      checkSendBinding(sessionId, peer, signal);
+      validate?.();
+    }, onBindingChanged: next => cancelIncompatibleTeamSends(sessionId, next) });
+  }
+
   function chargeRate(sessionId) {
     const t = now();
     for (const [key, times] of rateLog) {
@@ -572,10 +582,10 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     assertEnabled();
     return { sessions: sessions.filter(row => store.isAuthorized(row.sessionId) && !isArchived(row.sessionId))
       .map(row => ({ ...row, ...(row.live && isOrdinaryLiveAgent(ctx.agents.get(row.sessionId), row.sessionId) ? { hasTeam: team.hasTeam(row.sessionId) } : {}),
-        ...(describePush?.(row.sessionId) ?? { pushEnabled: false, recentPeers: [] }) })), push: push() };
+        ...(describePush?.(row.sessionId) ?? { pushEnabled: false, recentPeers: [] }), boundTo: store.getBinding(row.sessionId) })), push: push() };
   }
 
-  async function resolveAuthorizedAgent(sessionId, signal, beforeResume) {
+  async function resolveAuthorizedAgent(sessionId, signal, peer) {
     assertAuthorized(sessionId);
     const existing = ctx.agents?.get?.(sessionId);
     if (existing) {
@@ -590,7 +600,9 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     if (!record || !isOrdinaryHeader(record.header, sessionId)) {
       throw bridgeError('NOT_FOUND', 'Authorized session no longer exists as an ordinary session', 404);
     }
-    beforeResume?.();
+    // The claim must win before cold restoration, not just before delivery.
+    await claimSendBinding(sessionId, peer, signal);
+    checkSendBinding(sessionId, peer, signal, true);
     const resolved = await ctx.sessionController.resolveAgent(sessionId);
     if (resolved?.error) {
       const detail = typeof resolved.error === 'string' ? resolved.error : resolved.error.message;
@@ -615,13 +627,13 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
       throw bridgeError('INVALID_REQUEST', 'mode must be "steer" or "followup"', 400);
     }
     const peer = replyAddress(replyTo);
+    checkSendBinding(sessionId, peer, signal);
     const key = JSON.stringify([sessionId, peer?.conversationId ?? null, requestId]);
     const duplicate = checkIdempotency(key, requestId);
     if (duplicate) return duplicateReceipt(sessionId, duplicate);
 
-    const target = await resolveAuthorizedAgent(sessionId, signal);
-    signal?.throwIfAborted();
-    assertAuthorized(sessionId);
+    const target = await resolveAuthorizedAgent(sessionId, signal, peer);
+    checkSendBinding(sessionId, peer, signal);
     const concurrent = checkIdempotency(key, requestId);
     if (concurrent) return duplicateReceipt(sessionId, concurrent);
     if (typeof target.steer !== 'function' || typeof target.followup !== 'function') {
@@ -629,8 +641,12 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     }
 
     const sessionTitle = safeText(await readTitleSafe(sessionId, signal), 128) || null;
-    signal?.throwIfAborted(); assertAuthorized(sessionId);
-    if (held(sessionId) || ctx.agents.get(sessionId) !== target) throw bridgeError('FORBIDDEN', 'Session identity changed', 403);
+    const validateTarget = () => {
+      if (ctx.agents.get(sessionId) !== target || !isOrdinaryLiveAgent(target, sessionId)) throw bridgeError('FORBIDDEN', 'Session identity changed', 403);
+    };
+    await claimSendBinding(sessionId, peer, signal, validateTarget);
+    checkSendBinding(sessionId, peer, signal, true);
+    validateTarget();
     const latest = checkIdempotency(key, requestId);
     if (latest) return duplicateReceipt(sessionId, latest);
     const beforeSeq = Number.isSafeInteger(target.session.seq) ? target.session.seq - 1 : target.session.snapshotEvents?.().at(-1)?.seq ?? -1;
@@ -1134,6 +1150,12 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
       memberSends.delete(marker); x.abort.abort();
     }
   }
+  function cancelIncompatibleTeamSends(sessionId, next) {
+    // Native Team delivery may await a cold member; cancel unaccepted stale sends at commit.
+    for (const x of memberSends.values()) {
+      if (!x.accepted && x.scope.sessionId === sessionId && x.origin?.senderConversationId !== next?.conversationId) x.abort.abort();
+    }
+  }
   function takeTeamOrigin(scope, data) {
     const src = data?.source, blocks = data?.content;
     if (!scope?.memberId || !checkTeamScope(scope) || !validRequestId(data?.id) || data.role !== 'user' ||
@@ -1160,6 +1182,14 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     return { text, requestId, peer: replyAddress(replyTo), mode };
   }
   async function sendMember({ text, requestId, peer, mode }, { scope, teams, lead, agent }, signal) {
+    const validateTarget = () => {
+      assertScope(scope);
+      if (ctx.agents.get(scope.sessionId) !== lead) throw bridgeError('FORBIDDEN', 'Team Lead changed', 403);
+    };
+    if (typeof teams.sendMessage !== 'function') throw bridgeError('TEAM_UNAVAILABLE', 'Native Team delivery unavailable', 503);
+    await claimSendBinding(scope.sessionId, peer, signal, validateTarget);
+    checkSendBinding(scope.sessionId, peer, signal, true);
+    validateTarget();
     const key = JSON.stringify(['team', scope.sessionId, scope.teamId, scope.memberId, scope.target, peer?.conversationId ?? null, requestId]);
     const duplicate = checkIdempotency(key, requestId);
     const unknown = () => bridgeError('DELIVERY_UNKNOWN', 'Team send not confirmed; inspect member before retrying', 502);
@@ -1170,10 +1200,7 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
       else if (requestId && x.key === key && !x.accepted) throw bridgeError('CONFLICT', 'Identical Team send is in progress', 409);
     }
     if (memberSends.size >= MAX_REQUEST_IDS) throw bridgeError('RATE_LIMITED', 'Too many outstanding member sends', 429);
-    assertScope(scope);
-    if (ctx.agents.get(scope.sessionId) !== lead) throw bridgeError('FORBIDDEN', 'Team Lead changed', 403);
-    if (typeof teams.sendMessage !== 'function') throw bridgeError('TEAM_UNAVAILABLE', 'Native Team delivery unavailable', 503);
-    signal?.throwIfAborted(); chargeRate(scope.sessionId);
+    chargeRate(scope.sessionId);
     const beforeSeq = Number.isSafeInteger(agent?.session?.seq) ? agent.session.seq - 1 : agent?.session?.snapshotEvents?.().at(-1)?.seq ?? -1;
     const marker = '[External bridge dispatch: ' + randomUUID() + ']';
     const origin = peer ? { kind: MESSAGE_SOURCE_KIND, senderConversationId: peer.conversationId,
@@ -1270,10 +1297,11 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
       admission();
       if (!validTarget(input.target)) throw bridgeError('INVALID_REQUEST', 'Invalid teammate target');
       const send = method === 'team_send_member' ? validateMemberSend(input) : null;
+      if (send) checkSendBinding(input.sessionId, send.peer, signal);
       if (send && !ctx.agents.get(input.sessionId)) {
         const teams = ctx.get ? ctx.get('agentTeams') : ctx.agentTeams;
         if (typeof teams?.sendMessage !== 'function') throw bridgeError('TEAM_UNAVAILABLE', 'Native Team service unavailable', 503);
-        await resolveAuthorizedAgent(input.sessionId, signal, admission);
+        await resolveAuthorizedAgent(input.sessionId, signal, send.peer);
       }
       const binding = await team.resolve(input.sessionId, input.target, signal, method === 'team_read_member' || method === 'wait_turn');
       const s = binding.scope;
@@ -1329,6 +1357,7 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
 
   return {
     teamScope, teamHeader, checkTeamScope, takeTeamOrigin, holdTeam, onTeamRosterChanged, onAgentCreated, onArchived, onAgentDisposed,
+    cancelIncompatibleTeamSends,
     dispatchAdmitted, dispatchTurnEnd, dispatchSettled, dispatchPolicy, dispatchDiscarded, waitState,
     inspectSessionEligibility,
     isArchived, isPending, readTitleSafe,

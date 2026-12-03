@@ -159,7 +159,8 @@ export async function startSocketServer({ socketPath, verifyToken, dispatchRpc, 
       const message = status === 500 && code === 'INTERNAL_ERROR'
         ? 'Internal bridge error'
         : String(error?.message ?? 'Bridge error');
-      sendJson(res, status, { ok: false, error: { code, message } });
+      sendJson(res, status, { ok: false, error: { code, message,
+        ...(code === 'SESSION_BOUND_CONFLICT' ? { boundTo: error.boundTo } : {}) } });
     }
   });
 
