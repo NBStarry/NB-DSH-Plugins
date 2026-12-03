@@ -8,17 +8,14 @@ type OverviewRequest = Omit<z.infer<typeof requests.updateOverview>, 'sessionId'
 type BoardState = { status: 'loading' | 'ready' | 'error' | 'unavailable'; snapshot: BoardSnapshot | null; lastError: Error | null; unreadCount: number }
 type Reply = { ok: true; value: unknown } | { ok: false; error: unknown }
 type Watch = AsyncIterable<unknown> & { dispose(): void }
-type BoardRemote = {
+export type BoardRemote = {
   watch(request: { sessionId: string }): Watch
   snapshot(request: { sessionId: string }): Promise<Reply>
   postUserMessage(request: PostRequest & { sessionId: string }): Promise<Reply>
   updateOverview(request: OverviewRequest & { sessionId: string }): Promise<Reply>
   interruptMember(request: { sessionId: string; target: string }): Promise<Reply>
 }
-type Mount = {
-  $mount?: (contribution: typeof remoteContribution) => Promise<() => void | Promise<void>>
-  readonly teamBoard?: BoardRemote
-}
+type Mount = (contribution: typeof remoteContribution) => Promise<{ api: BoardRemote; dispose: () => void | Promise<void> }>
 const INITIAL: BoardState = { status: 'loading', snapshot: null, lastError: null, unreadCount: 0 }
 const CONFLICT = 'team-board/revision-conflict'
 
@@ -54,10 +51,10 @@ interface Entry {
   teamId?: string
 }
 
-export function createBoardAdapter(remote: Mount | undefined) {
+export function createBoardAdapter(mount: Mount | undefined) {
   const entries = new Map<string, Entry>()
   const readCursors = new Map<string, { teamId?: string; seq: number }>()
-  let closed = false, mounting: Promise<void> | undefined, unmount: (() => void | Promise<void>) | undefined
+  let closed = false, mounting: ReturnType<Mount> | undefined
   const get = (id: string) => {
     let entry = entries.get(id)
     if (!entry) {
@@ -89,14 +86,11 @@ export function createBoardAdapter(remote: Mount | undefined) {
     set(entry, { ...entry.state, status: isUnavailable(lastError) ? 'unavailable' : 'error', lastError })
   }
   async function service() {
-    if (closed || !remote?.$mount) throw unavailable()
-    mounting ??= Promise.resolve().then(() => remote.$mount!(remoteContribution)).then(dispose => {
-      if (closed) return dispose()
-      unmount = dispose
-    }).catch(error => { mounting = undefined; throw error })
-    await mounting
-    if (closed || !remote.teamBoard) throw unavailable()
-    return remote.teamBoard
+    if (closed || !mount) throw unavailable()
+    mounting ??= Promise.resolve().then(() => mount(remoteContribution)).catch(error => { mounting = undefined; throw error })
+    const { api } = await mounting
+    if (closed) throw unavailable()
+    return api
   }
   function stop(entry: Entry) {
     ++entry.generation
@@ -214,8 +208,8 @@ export function createBoardAdapter(remote: Mount | undefined) {
       for (const entry of entries.values()) stop(entry)
       entries.clear()
       readCursors.clear()
-      await mounting?.catch(() => {})
-      await unmount?.()
+      const mounted = await mounting?.catch(() => undefined)
+      await mounted?.dispose()
     },
   }
 }

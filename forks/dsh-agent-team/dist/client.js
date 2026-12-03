@@ -166,10 +166,10 @@ function decode(reply) {
   if (!reply.ok) throw asError(reply.error);
   return snapshotSchema.parse(reply.value);
 }
-function createBoardAdapter(remote) {
+function createBoardAdapter(mount) {
   const entries = /* @__PURE__ */ new Map();
   const readCursors = /* @__PURE__ */ new Map();
-  let closed = false, mounting, unmount;
+  let closed = false, mounting;
   const get = (id2) => {
     let entry = entries.get(id2);
     if (!entry) {
@@ -211,17 +211,14 @@ function createBoardAdapter(remote) {
     set(entry, { ...entry.state, status: isUnavailable(lastError) ? "unavailable" : "error", lastError });
   }
   async function service() {
-    if (closed || !remote?.$mount) throw unavailable();
-    mounting ??= Promise.resolve().then(() => remote.$mount(remoteContribution)).then((dispose) => {
-      if (closed) return dispose();
-      unmount = dispose;
-    }).catch((error) => {
+    if (closed || !mount) throw unavailable();
+    mounting ??= Promise.resolve().then(() => mount(remoteContribution)).catch((error) => {
       mounting = void 0;
       throw error;
     });
-    await mounting;
-    if (closed || !remote.teamBoard) throw unavailable();
-    return remote.teamBoard;
+    const { api } = await mounting;
+    if (closed) throw unavailable();
+    return api;
   }
   function stop(entry) {
     ++entry.generation;
@@ -344,9 +341,8 @@ function createBoardAdapter(remote) {
       for (const entry of entries.values()) stop(entry);
       entries.clear();
       readCursors.clear();
-      await mounting?.catch(() => {
-      });
-      await unmount?.();
+      const mounted = await mounting?.catch(() => void 0);
+      await mounted?.dispose();
     }
   };
 }
@@ -2447,7 +2443,28 @@ function registerAgentTeamUi(ctx) {
   ctx.inject?.(["sidebarRight", "sidebarRightTabs"], (subCtx) => {
     const id2 = "@local/dsh-agent-team-fork/board", kind = "team-board";
     const t = subCtx.locale.bind(NS);
-    const adapter = createBoardAdapter(subCtx.remote);
+    const remote = subCtx.remote;
+    const adapter = createBoardAdapter(typeof remote?.$mount === "function" ? async (contribution) => {
+      const unmount = await remote.$mount(contribution);
+      let api;
+      try {
+        const binding = subCtx.inject(["remote.teamBoard"], (scope) => {
+          api = scope.remote.teamBoard;
+        });
+        await binding;
+        if (!api) throw new Error("Team Board Remote namespace did not activate.");
+        return { api, async dispose() {
+          try {
+            await binding.dispose();
+          } finally {
+            await unmount();
+          }
+        } };
+      } catch (error) {
+        await unmount();
+        throw error;
+      }
+    } : void 0);
     subCtx.effect(() => adapter.dispose);
     subCtx.on("connection/reset", adapter.reset);
     const list = sessions.list;

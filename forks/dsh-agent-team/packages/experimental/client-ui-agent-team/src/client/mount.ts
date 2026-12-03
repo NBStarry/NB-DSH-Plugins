@@ -12,7 +12,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import { createElement } from 'react'
-import { createBoardAdapter } from './board-adapter.ts'
+import { createBoardAdapter, type BoardRemote } from './board-adapter.ts'
 import { TeamBoardPane, TeamBoardShortcut, TeamBoardTitle } from './TeamBoardPane.tsx'
 import { PolicyConfig } from './management.js'
 import { TeamAction, type TeamActionInjected } from './TeamAction.tsx'
@@ -79,7 +79,22 @@ export function registerAgentTeamUi(ctx: ClientContext): void {
   ctx.inject?.(['sidebarRight', 'sidebarRightTabs'], subCtx => {
     const id = '@local/dsh-agent-team-fork/board', kind = 'team-board'
     const t = subCtx.locale.bind(NS)
-    const adapter = createBoardAdapter(subCtx.remote as unknown as Parameters<typeof createBoardAdapter>[0])
+    const remote = subCtx.remote
+    const adapter = createBoardAdapter(typeof remote?.$mount === 'function' ? async contribution => {
+      const unmount = await remote.$mount(contribution as Parameters<typeof remote.$mount>[0])
+      let api: BoardRemote | undefined
+      try {
+        const binding = subCtx.inject(['remote.teamBoard'], scope => {
+          api = (scope.remote as typeof remote & { teamBoard: BoardRemote }).teamBoard
+        })
+        await binding
+        if (!api) throw new Error('Team Board Remote namespace did not activate.')
+        return { api, async dispose() { try { await binding.dispose() } finally { await unmount() } } }
+      } catch (error) {
+        await unmount()
+        throw error
+      }
+    } : undefined)
     subCtx.effect(() => adapter.dispose)
     subCtx.on('connection/reset', adapter.reset)
     const list = sessions.list

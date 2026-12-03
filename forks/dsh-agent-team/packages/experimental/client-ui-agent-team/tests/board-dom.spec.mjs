@@ -84,7 +84,8 @@ function portal(onDispose) {
 function fixture(t, { start = sample, mountFailure = false, mountBarrier, legacyRemote = false, rejectPost = false } = {}) {
   const registrations = [], disposers = [], calls = [], portals = [], tabs = [];
   const events = new EventEmitter();
-  let dictionary, plugin, host = start, conflict, listed = { byId: {} };
+  let dictionary, plugin, host = start, conflict, listed = { byId: {} }, remoteMounted = false;
+  const namespaceScopes = new Set();
   const listListeners = new Set();
   const store = { getSnapshot: () => ({ openState: 'open', subagent: { address: { parentSessionId: 'wrong-binding-parent' } } }) };
   const retain = { getSnapshot: () => ({ retainedBy: { mainView: 1 } }) };
@@ -96,7 +97,9 @@ function fixture(t, { start = sample, mountFailure = false, mountBarrier, legacy
       calls.push({ method: 'mount', args: { package: contribution.package } });
       await mountBarrier;
       if (mountFailure) throw Object.assign(new Error('Host does not support Team Board'), { code: 'team-board/unavailable' });
-      return () => calls.push({ method: 'unmount' });
+      remoteMounted = true;
+      for (const activate of namespaceScopes) activate();
+      return () => { remoteMounted = false; calls.push({ method: 'unmount' }); };
     },
     teamBoard: {
       watch(args) {
@@ -127,6 +130,19 @@ function fixture(t, { start = sample, mountFailure = false, mountBarrier, legacy
     commands: { execute: async () => { throw new Error('Unexpected legacy management command'); } },
   };
   if (legacyRemote) delete remote.$mount;
+  // Cordis Remote namespaces are readable only from an explicitly injected Context.
+  const unscopedRemote = new Proxy(remote, {
+    get(target, key) {
+      if (key === 'teamBoard') throw new Error('cannot get property "remote.teamBoard" without inject');
+      return Reflect.get(target, key);
+    },
+  });
+  const scopedRemote = new Proxy(remote, {
+    get(target, key) {
+      if (key === 'teamBoard') assert.ok(remoteMounted, 'namespace is not provided before $mount');
+      return Reflect.get(target, key);
+    },
+  });
   const icon = () => h('svg', { 'aria-hidden': true });
   const primitives = {
     Tooltip: ({ children }) => children, Tag: ({ children }) => h('span', null, children), StateDot: icon,
@@ -147,12 +163,33 @@ function fixture(t, { start = sample, mountFailure = false, mountBarrier, legacy
     logger: { warn() {} },
     effect(fn) { const dispose = fn(); disposers.push(dispose); return dispose; },
     on(name, fn) { events.on(name, fn); return ctx.effect(() => () => events.off(name, fn)); },
-    inject(keys, fn) { if (keys.every(key => ctx[key])) fn(ctx); },
+    inject(keys, fn) {
+      if (!keys.includes('remote.teamBoard')) {
+        if (keys.every(key => ctx[key])) fn(ctx);
+        return () => {};
+      }
+      let active = false;
+      const activate = () => {
+        if (remoteMounted && keys.every(key => key === 'remote.teamBoard' || ctx[key])) {
+          namespaceScopes.delete(activate);
+          active = true;
+          calls.push({ method: 'injectNamespace' });
+          fn({ ...ctx, remote: scopedRemote });
+        }
+      };
+      namespaceScopes.add(activate);
+      activate();
+      return { dispose() {
+        namespaceScopes.delete(activate);
+        if (active) calls.push({ method: 'disposeNamespace' });
+        active = false;
+      } };
+    },
     sessions: { binding: () => ({ session: store }), retainInfo: () => retain, list },
     uiWorkspace: { openSession: args => transport('openSession', args) },
     sidebarRight: { openTabIn: (...args) => transport('openTabIn', args) },
     sidebarRightTabs: { register(info) { tabs.push(info); return () => {}; } },
-    remote,
+    remote: unscopedRemote,
     slots: { entriesOfSlot: () => [], inject: (_name, fn) => fn(), register },
   };
   plugin.apply(ctx);
@@ -348,7 +385,7 @@ test('a non-Team stream ends with an empty view and no write affordances', async
   assert.ok(await view.findByText('This session is not part of a Team.'));
   assert.equal(view.queryByRole('textbox', { name: 'Message' }), null);
   assert.equal(view.queryByRole('button', { name: 'Edit overview' }), null);
-  assert.deepEqual(f.calls.map(call => call.method), ['mount', 'watch', 'disposeWatch']);
+  assert.deepEqual(f.calls.map(call => call.method), ['mount', 'injectNamespace', 'watch', 'disposeWatch']);
   await f.startSession(sample);
   await loaded(view);
   assert.deepEqual(seen(f, 'watch').map(call => call.args), [{ sessionId }, { sessionId }]);
@@ -376,9 +413,11 @@ test('shared consumers wait for mounting; connection reset and session switches 
   const view = f.pane();
   await act(setImmediate);
   assert.equal(seen(f, 'mount').length, 1);
+  assert.equal(seen(f, 'injectNamespace').length, 0);
   assert.equal(seen(f, 'watch').length, 0);
   await act(async () => { finishMount(); });
   await loaded(view);
+  assert.deepEqual(f.calls.map(call => call.method), ['mount', 'injectNamespace', 'watch']);
   assert.deepEqual(seen(f, 'watch').map(call => call.args), [{ sessionId }]);
   const old = { ...sample, overview: { ...overview, revision: 99, goal: 'Stale source generation' } };
   f.portals[0].portal.stageInFlight(old);
@@ -397,7 +436,8 @@ test('shared consumers wait for mounting; connection reset and session switches 
   header.unmount();
   assert.equal(seen(f, 'disposeWatch').at(-1).args.sessionId, otherId);
   await f.dispose();
-  assert.equal(seen(f, 'unmount').length, 1);
+  assert.deepEqual(f.calls.slice(-2).map(call => call.method), ['disposeNamespace', 'unmount']);
+  assert.equal(seen(f, 'injectNamespace').length, 1);
   assert.equal(f.events.listenerCount('connection/reset'), 0);
 });
 
