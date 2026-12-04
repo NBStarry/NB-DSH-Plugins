@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { getEventListeners } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -309,6 +310,404 @@ test('interactive questions waterfall validates answers, and waitTurn wakes on t
     h.core.onSessionRevoked('s-1');
     await assert.rejects(() => waiting2, (err) => err.code === 'FORBIDDEN');
   } finally {
+    h.cleanup();
+  }
+});
+
+// Mirrors dsh-api-remotes (AsyncIterable queue) + dsh-api-gateway (deferred signal read,
+// projectRemoteEventRequest validation, and synchronous cancelRemoteEvent/finishRemoteEvent).
+function makeDeferredRemoteGateway(clients = ['desktop-1', 'web-2']) {
+  const buffer = [];
+  const pending = new Map();
+  const delivered = [];
+  const cancelled = [];
+  const timeline = [];
+  let waiter = null;
+  let closed = false;
+  let nextId = 1;
+  let drainWaiters = [];
+
+  const notifyDrain = () => {
+    if (buffer.length > 0) return;
+    for (const resolve of drainWaiters.splice(0)) resolve();
+  };
+
+  async function* iterate() {
+    while (!closed || buffer.length > 0) {
+      if (buffer.length === 0) {
+        notifyDrain();
+        await new Promise((resolve) => { waiter = resolve; });
+        waiter = null;
+        continue;
+      }
+      yield buffer.shift();
+    }
+    notifyDrain();
+  }
+
+  const consumer = (async () => {
+    for await (const dispatch of iterate()) {
+      const req = dispatch.request;
+      const proto = Object.getPrototypeOf(req);
+      assert.ok(proto === Object.prototype || proto === null, 'request must remain a plain record');
+      assert.equal(Object.getOwnPropertySymbols(req).length, 0, 'must not add symbol properties');
+      const signal = req.signal;
+      assert.ok(signal === undefined || signal instanceof AbortSignal, 'request.signal must be undefined or AbortSignal');
+      for (const key of Object.getOwnPropertyNames(req)) {
+        if (key === 'agent' || key === 'signal') continue;
+        assert.equal(Object.getOwnPropertyDescriptor(req, key).enumerable, true, `key ${key} must stay enumerable`);
+        assert.doesNotThrow(() => JSON.stringify(req[key]), `key ${key} must stay JSON-serializable`);
+      }
+
+      const id = `ev-${nextId++}`;
+      const entry = { id, dispatch, signal, clients: [], onAbort: null };
+      const finish = (pushCancel) => {
+        if (pending.get(id) !== entry) return false;
+        pending.delete(id);
+        if (entry.onAbort) signal.removeEventListener('abort', entry.onAbort);
+        if (pushCancel) {
+          for (const client of entry.clients) {
+            cancelled.push({ client, eventId: id });
+            timeline.push(`cancel:${client}:${id}`);
+          }
+        }
+        return true;
+      };
+      const abort = () => {
+        const reason = signal?.reason ?? new Error('aborted');
+        if (!finish(true)) return;
+        dispatch.reject(reason);
+      };
+      pending.set(id, entry);
+      if (signal) {
+        entry.onAbort = abort;
+        signal.addEventListener('abort', abort, { once: true });
+        if (signal.aborted) {
+          abort();
+          continue;
+        }
+      }
+      entry.clients = [...clients];
+      for (const client of entry.clients) {
+        delivered.push({ client, eventId: id });
+        timeline.push(`deliver:${client}:${id}`);
+      }
+    }
+  })();
+
+  return {
+    pending,
+    delivered,
+    cancelled,
+    timeline,
+    forward(request) {
+      // Never read request.signal synchronously here (mirrors dsh-api-remotes forwardWaterfall).
+      return new Promise((resolve, reject) => {
+        buffer.push({ request, resolve, reject });
+        waiter?.();
+      });
+    },
+    async waitConsumed() {
+      await Promise.resolve();
+      if (buffer.length > 0) {
+        await new Promise((resolve) => drainWaiters.push(resolve));
+      }
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    },
+    answerFromClient(eventId, value) {
+      const entry = pending.get(eventId);
+      assert.ok(entry, `pending event ${eventId} missing`);
+      pending.delete(eventId);
+      if (entry.onAbort) entry.signal.removeEventListener('abort', entry.onAbort);
+      entry.dispatch.resolve(value);
+    },
+    async close() {
+      closed = true;
+      waiter?.();
+      await consumer;
+    },
+  };
+}
+
+test('deferred gateway receives cancel before waterfall settles for approval and question requests', async () => {
+  const h = makeHarness();
+  const gw = makeDeferredRemoteGateway(['desktop-1', 'web-2']);
+  const unhandled = [];
+  const onUnhandled = (reason) => unhandled.push(reason);
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    await h.store.setEnabled(true);
+    const s1 = h.makeAgent('s-1', { status: 'running' });
+    h.liveAgents.set('s-1', s1);
+    await h.store.setSessionAuthorization('s-1', { authorized: true, allowApproval: true });
+
+    // 1. Approval: async gateway read -> MCP allow synchronously cancels all clients before resolution.
+    const ac1 = new AbortController();
+    const req1 = { agent: s1, toolName: 'bash', callId: 'c1', reason: 'run tests', signal: ac1.signal };
+    const p1 = h.core.handleApprovalRequest(req1, () => gw.forward(req1)).then((out) => {
+      gw.timeline.push('approval:resolved');
+      return out;
+    });
+    assert.notEqual(req1.signal, ac1.signal, 'combined signal must remain installed until downstream settles');
+    await gw.waitConsumed();
+    assert.equal(gw.pending.size, 1);
+    assert.equal(gw.delivered.length, 2);
+
+    const [{ approvalId: id1 }] = h.core.pendingSummary().approvals;
+    h.core.decideApproval({ sessionId: 's-1', approvalId: id1, decision: 'allow' });
+    // Cancel frames and pending cleanup occur synchronously inside decideApproval before p1 resolves.
+    assert.equal(gw.pending.size, 0);
+    assert.deepEqual(gw.cancelled, [
+      { client: 'desktop-1', eventId: 'ev-1' },
+      { client: 'web-2', eventId: 'ev-1' },
+    ]);
+    assert.equal(await p1, 'allowed-once');
+    assert.equal(ac1.signal.aborted, false);
+    assert.deepEqual(gw.timeline.slice(-3), ['cancel:desktop-1:ev-1', 'cancel:web-2:ev-1', 'approval:resolved']);
+    await gw.waitConsumed();
+    assert.equal(req1.signal, ac1.signal);
+    assert.deepEqual(Object.getOwnPropertyDescriptor(req1, 'signal'), {
+      value: ac1.signal, writable: true, enumerable: true, configurable: true,
+    });
+    assert.equal(getEventListeners(ac1.signal, 'abort').length, 0);
+
+    // 2. Approval same-tick race: MCP decides BEFORE gateway pops from async queue -> zero deliveries.
+    const ac2 = new AbortController();
+    const req2 = { agent: s1, toolName: 'bash', callId: 'c2', reason: 'fast', signal: ac2.signal };
+    const deliveredBefore = gw.delivered.length;
+    const p2 = h.core.handleApprovalRequest(req2, () => gw.forward(req2));
+    const [{ approvalId: id2 }] = h.core.pendingSummary().approvals;
+    h.core.decideApproval({ sessionId: 's-1', approvalId: id2, decision: 'reject' });
+    assert.equal(await p2, 'rejected');
+    await gw.waitConsumed();
+    assert.equal(gw.delivered.length, deliveredBefore, 'same-tick decided approval must never deliver to clients');
+    assert.equal(gw.pending.size, 0);
+    assert.equal(req2.signal, ac2.signal);
+    assert.equal(ac2.signal.aborted, false);
+
+    // 3. Untimed user-questions/request with intent.kind === 'approval' (e.g. CUA blocking prompt).
+    const ac3 = new AbortController();
+    const qReq1 = {
+      agent: s1,
+      intent: { kind: 'approval' },
+      questions: [{ id: 'q1', header: 'App', question: 'Allow app launch?', options: [{ label: 'Allow' }, { label: 'Deny' }] }],
+      signal: ac3.signal,
+    };
+    const qp1 = h.core.handleQuestionRequest(qReq1, () => gw.forward(qReq1)).then((res) => {
+      gw.timeline.push('question-approval:resolved');
+      return res;
+    });
+    await gw.waitConsumed();
+    assert.equal(gw.pending.size, 1);
+    const [{ questionRequestId: qid1 }] = h.core.pendingSummary().questions;
+    // Invalid answer must not abort Desktop UI popup.
+    assert.throws(() => h.core.answerQuestion({
+      sessionId: 's-1', questionRequestId: qid1, answers: [{ id: 'q1', selected: ['Invalid'] }],
+    }), { code: 'INVALID_REQUEST' });
+    assert.equal(gw.pending.size, 1);
+
+    h.core.answerQuestion({ sessionId: 's-1', questionRequestId: qid1, answers: [{ id: 'q1', selected: ['Allow'] }] });
+    assert.equal(gw.pending.size, 0);
+    assert.deepEqual(await qp1, { answers: [{ id: 'q1', selected: ['Allow'] }] });
+    assert.deepEqual(gw.timeline.slice(-3), ['cancel:desktop-1:ev-3', 'cancel:web-2:ev-3', 'question-approval:resolved']);
+    await gw.waitConsumed();
+    assert.equal(qReq1.signal, ac3.signal);
+    assert.equal(getEventListeners(ac3.signal, 'abort').length, 0);
+
+    // 4. Continued question with wait: { callId } (timeout: -1): cancel queued strictly before resolution.
+    const ac4 = new AbortController();
+    const qReq2 = {
+      agent: s1,
+      wait: { callId: 'call-42' },
+      questions: [{ id: 'q2', question: 'Continue?', options: [{ label: 'Yes' }] }],
+      signal: ac4.signal,
+    };
+    const qp2 = h.core.handleQuestionRequest(qReq2, () => gw.forward(qReq2)).then((res) => {
+      gw.timeline.push('tool/result');
+      return res;
+    });
+    await gw.waitConsumed();
+    const [{ questionRequestId: qid2 }] = h.core.pendingSummary().questions;
+    h.core.answerQuestion({ sessionId: 's-1', questionRequestId: qid2, answers: [{ id: 'q2', selected: ['Yes'] }] });
+    assert.deepEqual(await qp2, { answers: [{ id: 'q2', selected: ['Yes'] }] });
+    assert.deepEqual(gw.timeline.slice(-3), ['cancel:desktop-1:ev-4', 'cancel:web-2:ev-4', 'tool/result']);
+    await gw.waitConsumed();
+    assert.equal(qReq2.signal, ac4.signal);
+
+    // 5. Question same-tick race: answered before gateway pops -> zero deliveries, signal restored.
+    const ac5 = new AbortController();
+    const qReq3 = {
+      agent: s1,
+      questions: [{ id: 'q3', question: 'Fast?', options: [{ label: 'OK' }] }],
+      signal: ac5.signal,
+    };
+    const deliveredBeforeQ = gw.delivered.length;
+    const qp3 = h.core.handleQuestionRequest(qReq3, () => gw.forward(qReq3));
+    const [{ questionRequestId: qid3 }] = h.core.pendingSummary().questions;
+    h.core.answerQuestion({ sessionId: 's-1', questionRequestId: qid3, answers: [{ id: 'q3', selected: ['OK'] }] });
+    assert.deepEqual(await qp3, { answers: [{ id: 'q3', selected: ['OK'] }] });
+    await gw.waitConsumed();
+    assert.equal(gw.delivered.length, deliveredBeforeQ);
+    assert.equal(qReq3.signal, ac5.signal);
+
+    assert.deepEqual(unhandled, []);
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+    await gw.close();
+    h.cleanup();
+  }
+});
+
+test('signal swap preserves descriptors, handles frozen/sealed/non-writable requests, UI wins, abort wins, and detachExternal', async () => {
+  const h = makeHarness();
+  const gw = makeDeferredRemoteGateway(['desktop-1']);
+  const unhandled = [];
+  const onUnhandled = (reason) => unhandled.push(reason);
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    await h.store.setEnabled(true);
+    const s1 = h.makeAgent('s-1', { status: 'running' });
+    h.liveAgents.set('s-1', s1);
+    await h.store.setSessionAuthorization('s-1', { authorized: true, allowApproval: true });
+
+    // Absent own signal -> uses uiCancel.signal directly and deletes own key after settle.
+    const noSig = { agent: s1, toolName: 'bash', reason: 'no signal' };
+    const pNoSig = h.core.handleApprovalRequest(noSig, () => gw.forward(noSig));
+    assert.equal(noSig.signal instanceof AbortSignal, true);
+    await gw.waitConsumed();
+    h.core.decideApproval({ sessionId: 's-1', approvalId: h.core.pendingSummary().approvals[0].approvalId, decision: 'allow' });
+    assert.equal(await pNoSig, 'allowed-once');
+    await gw.waitConsumed();
+    assert.equal(Object.hasOwn(noSig, 'signal'), false);
+
+    // Explicit own { signal: undefined } -> preserved as own key after settle.
+    const undefSig = { agent: s1, toolName: 'bash', reason: 'undef', signal: undefined };
+    const pUndef = h.core.handleApprovalRequest(undefSig, () => gw.forward(undefSig));
+    await gw.waitConsumed();
+    h.core.decideApproval({ sessionId: 's-1', approvalId: h.core.pendingSummary().approvals[0].approvalId, decision: 'allow' });
+    assert.equal(await pUndef, 'allowed-once');
+    await gw.waitConsumed();
+    assert.equal(Object.hasOwn(undefSig, 'signal'), true);
+    assert.equal(undefSig.signal, undefined);
+
+    // Non-enumerable writable descriptor -> restored verbatim.
+    const origNonEnum = new AbortController().signal;
+    const nonEnumReq = { agent: s1, toolName: 'bash', reason: 'desc' };
+    Object.defineProperty(nonEnumReq, 'signal', { value: origNonEnum, writable: true, enumerable: false, configurable: true });
+    const pNonEnum = h.core.handleApprovalRequest(nonEnumReq, () => gw.forward(nonEnumReq));
+    await gw.waitConsumed();
+    h.core.decideApproval({ sessionId: 's-1', approvalId: h.core.pendingSummary().approvals[0].approvalId, decision: 'allow' });
+    assert.equal(await pNonEnum, 'allowed-once');
+    await gw.waitConsumed();
+    assert.deepEqual(Object.getOwnPropertyDescriptor(nonEnumReq, 'signal'), {
+      value: origNonEnum, writable: true, enumerable: false, configurable: true,
+    });
+
+    // Null-prototype request and sealed request with own writable signal.
+    const nullOrig = new AbortController().signal;
+    const nullReq = Object.assign(Object.create(null), { agent: s1, toolName: 'bash', reason: 'null proto', signal: nullOrig });
+    const pNull = h.core.handleApprovalRequest(nullReq, () => gw.forward(nullReq));
+    await gw.waitConsumed();
+    h.core.decideApproval({ sessionId: 's-1', approvalId: h.core.pendingSummary().approvals[0].approvalId, decision: 'allow' });
+    assert.equal(await pNull, 'allowed-once');
+    await gw.waitConsumed();
+    assert.equal(nullReq.signal, nullOrig);
+
+    const sealOrig = new AbortController().signal;
+    const sealedWithSig = Object.seal({ agent: s1, toolName: 'bash', reason: 'sealed', signal: sealOrig });
+    const pSealed = h.core.handleApprovalRequest(sealedWithSig, () => gw.forward(sealedWithSig));
+    await gw.waitConsumed();
+    h.core.decideApproval({ sessionId: 's-1', approvalId: h.core.pendingSummary().approvals[0].approvalId, decision: 'allow' });
+    assert.equal(await pSealed, 'allowed-once');
+    await gw.waitConsumed();
+    assert.equal(sealedWithSig.signal, sealOrig);
+
+    // Frozen, sealed-without-signal, and non-writable signal requests never throw.
+    const nonWritable = { agent: s1, toolName: 'bash', reason: 'ro' };
+    const roSig = new AbortController().signal;
+    Object.defineProperty(nonWritable, 'signal', { value: roSig, writable: false, configurable: true });
+    for (const req of [
+      Object.freeze({ agent: s1, toolName: 'bash', reason: 'frozen', signal: new AbortController().signal }),
+      Object.freeze({ agent: s1, toolName: 'bash', reason: 'frozen-nosig' }),
+      Object.seal({ agent: s1, toolName: 'bash', reason: 'sealed-nosig' }),
+      nonWritable,
+    ]) {
+      const p = h.core.handleApprovalRequest(req, () => new Promise(() => {}));
+      h.core.decideApproval({ sessionId: 's-1', approvalId: h.core.pendingSummary().approvals[0].approvalId, decision: 'allow' });
+      assert.equal(await p, 'allowed-once');
+    }
+    assert.equal(nonWritable.signal, roSig);
+
+    // Synchronous return and synchronous throw from next() restore signal immediately without unhandled rejections.
+    const syncOrig = new AbortController().signal;
+    const syncReq = { agent: s1, toolName: 'bash', reason: 'sync', signal: syncOrig };
+    const pSync = h.core.handleApprovalRequest(syncReq, () => 'allowed-once');
+    assert.equal(syncReq.signal, syncOrig);
+    assert.equal(await pSync, 'allowed-once');
+
+    const throwOrig = new AbortController().signal;
+    const throwReq = { agent: s1, toolName: 'bash', reason: 'throw', signal: throwOrig };
+    const pThrow = h.core.handleApprovalRequest(throwReq, () => { throw new Error('boom'); });
+    assert.equal(throwReq.signal, throwOrig);
+    h.core.decideApproval({ sessionId: 's-1', approvalId: h.core.pendingSummary().approvals[0].approvalId, decision: 'reject' });
+    assert.equal(await pThrow, 'rejected');
+
+    // UI-wins: restores signal immediately, emits zero cancel frames, removes origSignal listener.
+    const uiAc = new AbortController();
+    const uiReq = { agent: s1, toolName: 'bash', reason: 'ui wins', signal: uiAc.signal };
+    const cancelsBeforeUi = gw.cancelled.length;
+    const pUi = h.core.handleApprovalRequest(uiReq, () => gw.forward(uiReq));
+    await gw.waitConsumed();
+    const [uiEventId] = gw.pending.keys();
+    gw.answerFromClient(uiEventId, 'allowed-once');
+    assert.equal(await pUi, 'allowed-once');
+    assert.equal(uiReq.signal, uiAc.signal);
+    assert.equal(gw.cancelled.length, cancelsBeforeUi);
+    assert.equal(getEventListeners(uiAc.signal, 'abort').length, 0);
+
+    // origSignal abort-wins propagates to gateway and restores signal for both approval and question.
+    const abAc = new AbortController();
+    const abReq = { agent: s1, toolName: 'bash', reason: 'abort', signal: abAc.signal };
+    const pAb = h.core.handleApprovalRequest(abReq, () => gw.forward(abReq));
+    await gw.waitConsumed();
+    abAc.abort(new Error('turn cancelled'));
+    assert.equal(await pAb, 'cancelled');
+    assert.equal(gw.pending.size, 0);
+    await gw.waitConsumed();
+    assert.equal(abReq.signal, abAc.signal);
+
+    const qAbAc = new AbortController();
+    const qAbReq = { agent: s1, questions: [{ id: 'q', question: 'Q?', options: [{ label: 'Y' }] }], signal: qAbAc.signal };
+    const pqAb = h.core.handleQuestionRequest(qAbReq, () => gw.forward(qAbReq));
+    await gw.waitConsumed();
+    qAbAc.abort(new Error('turn cancelled'));
+    await assert.rejects(() => pqAb, { name: 'AbortError' });
+    assert.equal(gw.pending.size, 0);
+    await gw.waitConsumed();
+    assert.equal(qAbReq.signal, qAbAc.signal);
+
+    // Disabling allowApproval while Desktop UI popup is live keeps popup alive until human answers.
+    const detAc = new AbortController();
+    const detReq = { agent: s1, toolName: 'bash', reason: 'detach', signal: detAc.signal };
+    const cancelsBeforeDetach = gw.cancelled.length;
+    const pDet = h.core.handleApprovalRequest(detReq, () => gw.forward(detReq));
+    await gw.waitConsumed();
+    const [detEventId] = gw.pending.keys();
+    await h.store.setSessionAuthorization('s-1', { authorized: true, allowApproval: false });
+    h.core.onApprovalDisabled('s-1');
+    assert.equal(h.core.pendingSummary().approvals.length, 0);
+    assert.equal(gw.pending.size, 1);
+    assert.equal(gw.cancelled.length, cancelsBeforeDetach);
+    gw.answerFromClient(detEventId, 'rejected');
+    assert.equal(await pDet, 'rejected');
+    assert.equal(detReq.signal, detAc.signal);
+    assert.equal(getEventListeners(detAc.signal, 'abort').length, 0);
+
+    await gw.waitConsumed();
+    assert.deepEqual(unhandled, []);
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+    await gw.close();
     h.cleanup();
   }
 });
