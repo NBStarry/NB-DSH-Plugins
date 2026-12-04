@@ -348,6 +348,10 @@ window.__ModuleLoader__.load({
 .eb-focus-chooser{width:min(390px,calc(100% - 24px));max-height:calc(100dvh - 24px);box-sizing:border-box;overflow:auto;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);border-radius:12px}
 .eb-focus-chooser::backdrop{background:var(--dsw-alias-bg-overlay)}
 .eb-focus-entry{margin:4px;min-width:30px}
+.eb-focus-rail{display:grid;place-items:center;flex:none;width:32px;height:32px;margin:0 auto;padding:0;border:0;border-radius:8px;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer}
+.eb-focus-rail[data-locked]{color:var(--dsw-alias-brand-primary);background:color-mix(in srgb,var(--dsw-alias-brand-primary) 10%,transparent)}
+.eb-focus-rail:hover{background:var(--dsw-alias-bg-layer-2)}
+.eb-focus-rail:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
 .eb-focus-list{gap:6px}
 .eb-focus-list .eb-item{padding:8px}
 .eb-focus button:focus-visible,.eb-focus select:focus-visible,.eb-focus-chooser :is(button,input,select):focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
@@ -407,6 +411,7 @@ window.__ModuleLoader__.load({
     function createFocusState() {
       let locked = hashFocus() ?? storedFocus(FOCUS_KEY);
       let shown = Boolean(locked && storedFocus(SHOW_ALL_KEY) !== locked);
+      let revision = 0;
       const listeners = new Set();
       const bindingListeners = new Set();
       const update = (id, visible) => {
@@ -415,12 +420,14 @@ window.__ModuleLoader__.load({
         if (locked === id && shown === visible) return;
         locked = id;
         shown = visible;
+        ++revision;
         for (const listener of listeners) listener();
       };
       update(locked, shown);
       return {
         get: () => shown ? locked : '',
         getLocked: () => locked,
+        getRevision: () => revision,
         subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
         onHashChange() {
           const id = hashFocus() ?? '';
@@ -435,14 +442,37 @@ window.__ModuleLoader__.load({
         showAll() { update(locked, false); },
         resume() { if (locked) update(locked, true); },
         exit() { writeFocusHash(''); update('', false); },
-        bindingChanged() { for (const listener of bindingListeners) listener(); },
-        onBindingChanged(fn) { bindingListeners.add(fn); return () => bindingListeners.delete(fn); },
+        bindingChanged(origin) { for (const item of bindingListeners) if (item.owner !== origin) item.refresh(); },
+        onBindingChanged(owner, refresh) {
+          const item = { owner, refresh };
+          bindingListeners.add(item);
+          return () => bindingListeners.delete(item);
+        },
       };
     }
 
-    function agyLabel(row) {
-      const id = row?.id ?? row?.conversationId;
-      return row?.title && row.title !== id ? row.title + ' · ' + id : id;
+    const rowId = row => row?.id ?? row?.conversationId ?? '';
+    const rowTitle = row => row?.title && row.title !== rowId(row) ? row.title : '';
+
+    function agyLabel(row, peers = []) {
+      const id = rowId(row);
+      const title = rowTitle(row);
+      if (!title) return id;
+      const collisions = peers.filter(peer => rowId(peer) !== id && rowTitle(peer) === title);
+      if (!collisions.length) return title;
+      let length = Math.min(8, id.length);
+      while (length < id.length && collisions.some(peer => rowId(peer).slice(0, length) === id.slice(0, length))) ++length;
+      return title + ' · ' + id.slice(0, length);
+    }
+
+    function agyFullLabel(row) {
+      const id = rowId(row);
+      const title = rowTitle(row);
+      return title ? title + ' · ' + id : id;
+    }
+
+    function AgyLabel({ row, peers }) {
+      return h('span', { title: agyFullLabel(row) }, agyLabel(row, peers));
     }
 
     function bindingPayload(id, rows) {
@@ -454,40 +484,52 @@ window.__ModuleLoader__.load({
     function AgySelect({ rows, selected, setSelected, fallbackId, caption, empty, disabled, t }) {
       const byId = new Map((rows ?? []).filter(row => agyId(row.id)).map(row => [row.id, row]));
       if (fallbackId && !byId.has(fallbackId)) byId.set(fallbackId, { id: fallbackId });
+      const options = [...byId.values()];
       return h('label', { className: 'eb-field' }, t(caption), h('select', {
         value: selected, disabled, onChange: (event) => setSelected(event.target.value),
-      }, h('option', { value: '' }, t(empty)), [...byId.values()].map(row =>
-        h('option', { key: row.id, value: row.id }, agyLabel(row)))));
+        title: selected ? agyFullLabel(byId.get(selected)) : undefined,
+      }, h('option', { value: '' }, t(empty)), options.map(row =>
+        h('option', { key: row.id, value: row.id, title: agyFullLabel(row) }, agyLabel(row, options)))));
     }
 
-    function useBridgeStatus(focus, enabled = true) {
+    function useBridgeStatus(focus) {
       const [data, setData] = React.useState(null);
       const [error, setError] = React.useState('');
-      const [pending, setPending] = React.useState(enabled);
-      const current = React.useRef(null);
-      const reload = React.useCallback(() => current.current?.(), []);
+      const [pending, setPending] = React.useState(true);
+      const controller = React.useRef(null);
+      const sequence = React.useRef(0);
+      const owner = React.useRef(null);
+      const invalidate = React.useCallback(() => {
+        controller.current?.abort();
+        controller.current = null;
+        setPending(false);
+        return ++sequence.current;
+      }, []);
+      const accept = React.useCallback((next, expected) => {
+        if (sequence.current !== expected) return;
+        setData(next);
+        setError('');
+      }, []);
+      const reload = React.useCallback(async () => {
+        ++sequence.current;
+        controller.current?.abort();
+        const request = controller.current = new AbortController();
+        setPending(true);
+        try {
+          const next = await apiFetch('/status', { signal: request.signal });
+          if (!request.signal.aborted) { setData(next); setError(''); }
+        } catch (cause) {
+          if (!request.signal.aborted) setError(cause.message);
+        } finally {
+          if (!request.signal.aborted) { controller.current = null; setPending(false); }
+        }
+      }, []);
       React.useEffect(() => {
-        if (!enabled) return;
-        let controller;
-        const refresh = async () => {
-          controller?.abort();
-          const request = controller = new AbortController();
-          setPending(true);
-          try {
-            const next = await apiFetch('/status', { signal: request.signal });
-            if (!request.signal.aborted) { setData(next); setError(''); }
-          } catch (cause) {
-            if (!request.signal.aborted) setError(cause.message);
-          } finally {
-            if (!request.signal.aborted) setPending(false);
-          }
-        };
-        current.current = refresh;
-        const dispose = focus.onBindingChanged(refresh);
-        void refresh();
-        return () => { current.current = null; controller?.abort(); dispose(); };
-      }, [focus, enabled]);
-      return { data, error, pending, reload };
+        const dispose = focus.onBindingChanged(owner, reload);
+        void reload();
+        return () => { ++sequence.current; controller.current?.abort(); dispose(); };
+      }, [focus, reload]);
+      return { data, error, pending, reload, invalidate, accept, owner };
     }
 
     function FocusEntry({ wide, focus, t }) {
@@ -497,11 +539,15 @@ window.__ModuleLoader__.load({
       const trigger = React.useRef(null);
       const text = t(active ? 'focusAll' : locked ? 'focusResume' : 'focusLock');
       return h(React.Fragment, null,
-        h('style', null, css),
-        h('button', { type: 'button', className: 'eb-btn eb-focus-entry', ref: trigger, title: text, 'aria-label': text,
-          onClick: () => active ? focus.showAll() : locked ? focus.resume() : setOpen(true) }, wide ? text : 'AGY'),
-        locked && !active && h('button', { type: 'button', className: 'eb-btn eb-focus-entry', title: t('focusExit'), 'aria-label': t('focusExit'),
-          onClick: focus.exit }, wide ? t('focusExit') : '×'),
+        h('button', { type: 'button', className: wide ? 'eb-btn eb-focus-entry' : 'eb-focus-rail', ref: trigger, title: text, 'aria-label': text,
+          'data-locked': !wide && locked ? '' : undefined,
+          onClick: () => active ? focus.showAll() : locked ? focus.resume() : setOpen(true) }, wide ? text
+          : h('svg', { width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.75,
+            strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true, focusable: 'false' },
+            h('path', { d: 'M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3' }),
+            h('circle', { cx: 12, cy: 12, r: 3 }))),
+        wide && locked && !active && h('button', { type: 'button', className: 'eb-btn eb-focus-entry', title: t('focusExit'), 'aria-label': t('focusExit'),
+          onClick: focus.exit }, t('focusExit')),
         open && !locked && h(FocusChooser, { focus, trigger, t, close: () => setOpen(false) }));
     }
 
@@ -532,70 +578,68 @@ window.__ModuleLoader__.load({
             h('button', { type: 'button', className: 'eb-btn', onClick: close }, t('focusCancel')))));
     }
 
-    function FocusedSidebar({ focus, uiWorkspace, wide, expandSidebar, useSectionScroller, useRemoteAccess, t }) {
+    function FocusedSidebar({ focus, uiWorkspace, wide, useSectionScroller, useRemoteAccess, t }) {
       const id = React.useSyncExternalStore(focus.subscribe, focus.get);
       const scroller = (useSectionScroller ?? (() => null))();
       const canStart = (useRemoteAccess ?? (() => false))('session/create');
-      const { data, error, pending, reload } = useBridgeStatus(focus, Boolean(id));
-      const [selected, setSelected] = React.useState('');
-      const [operationError, setOperationError] = React.useState('');
-      const [conflict, setConflict] = React.useState(null);
-      const [busy, setBusy] = React.useState(false);
-      const opened = React.useRef(false);
+      const revision = React.useSyncExternalStore(focus.subscribe, focus.getRevision);
+      const { data, error, pending, reload, invalidate, accept, owner } = useBridgeStatus(focus);
+      const [operation, setOperation] = React.useState(null);
+      const { selected = '', error: operationError = '', conflict = null, busy = false } = operation?.revision === revision ? operation : {};
+      const current = () => focus.getRevision() === revision;
+      const change = patch => {
+        if (current()) setOperation(previous => ({ ...(previous?.revision === revision ? previous : {}), ...patch, revision }));
+      };
+      const opened = React.useRef(null);
       const resolution = React.useRef(null);
       const rows = data?.authorizedSessions ?? [];
       const matches = id ? rows.filter(row => row.boundTo?.conversationId === id) : [];
       const matchId = matches.length === 1 ? matches[0].sessionId : null;
-      const target = data?.agyConversations?.find(row => row.id === id) ?? { id };
       const openSession = (sessionId) => {
-        opened.current = true;
+        if (!current()) return;
+        opened.current = revision;
         try { uiWorkspace.openSession(sessionId); }
-        catch (cause) { setOperationError(cause.message); }
+        catch (cause) { change({ error: cause.message }); }
       };
       React.useEffect(() => {
-        if (opened.current || !matchId || error || pending) return;
-        opened.current = true;
-        try { uiWorkspace.openSession(matchId); }
-        catch (cause) { setOperationError(cause.message); }
-      }, [uiWorkspace, matchId, error, pending]);
+        if (opened.current === revision || !matchId || error || pending) return;
+        openSession(matchId);
+      }, [uiWorkspace, revision, matchId, error, pending]);
       React.useEffect(() => () => resolution.current?.abort(), []);
       async function mutate(path, payload) {
-        if (resolution.current) return;
+        if (!current() || resolution.current) return;
         const request = resolution.current = new AbortController();
-        setBusy(true);
-        setOperationError('');
-        setConflict(null);
+        const expected = invalidate();
+        change({ busy: true, error: '', conflict: null });
         try {
-          await apiFetch(path, { method: 'POST', body: JSON.stringify(payload), signal: request.signal });
+          const next = await apiFetch(path, { method: 'POST', body: JSON.stringify(payload), signal: request.signal });
           if (request.signal.aborted) return;
-          focus.bindingChanged();
-          setSelected('');
+          accept(next, expected);
+          change({ selected: '' });
+          focus.bindingChanged(owner);
         } catch (cause) {
-          if (request.signal.aborted) return;
+          if (request.signal.aborted || !current()) return;
           if (path === '/sessions/bind' && !payload.force && cause.status === 409 && agyId(cause.boundTo?.conversationId)) {
-            setConflict({ payload, previous: cause.boundTo });
-          } else setOperationError(cause.message);
+            change({ conflict: { payload, previous: cause.boundTo } });
+          } else change({ error: cause.message });
         } finally {
-          if (!request.signal.aborted) { resolution.current = null; setBusy(false); }
+          if (resolution.current === request) resolution.current = null;
+          if (!request.signal.aborted) change({ busy: false });
         }
       }
       const bindable = rows.filter(row => row.boundTo?.conversationId !== id);
       const selectedRow = bindable.find(row => row.sessionId === selected);
-      if (!id) return null;
-      if (!wide) return h('div', { className: 'eb-focus' }, h('style', null, css),
-        h('button', { className: 'eb-btn', type: 'button', onClick: expandSidebar, 'aria-label': t('focusTitle') }, 'AGY'));
+      if (!id || !wide) return null;
       return h('section', { className: 'eb-root eb-focus', ref: scroller?.bindScrollerRef, 'aria-label': t('focusTitle') },
-        h('style', null, css),
         h('h2', { className: 'eb-title' }, t('focusTitle')),
         h(AgySelect, { rows: data?.agyConversations, selected: id, setSelected: focus.set, fallbackId: id,
           caption: 'focusSwitch', empty: 'focusChoose', disabled: busy, t }),
-        h('p', { className: 'eb-muted' }, agyLabel(target)),
         h('p', { className: 'eb-muted' }, t('focusHint')),
         h('div', { className: 'eb-row eb-start' },
           h('button', { type: 'button', className: 'eb-btn', onClick: focus.showAll }, t('focusAll')),
           h('button', { type: 'button', className: 'eb-btn', onClick: focus.exit }, t('focusExit')),
           canStart && h('button', { type: 'button', className: 'eb-btn', onClick: () => {
-            opened.current = true;
+            opened.current = revision;
             uiWorkspace.startSession();
           } }, t('focusNew')),
           h('button', { type: 'button', className: 'eb-btn', disabled: pending || busy, onClick: reload }, t('refresh'))),
@@ -611,25 +655,25 @@ window.__ModuleLoader__.load({
                 onClick: () => void mutate('/sessions/unbind', { sessionId: row.sessionId }) }, t('focusUnbind')))))),
         bindable.length > 0 && h('form', { className: 'eb-form', onSubmit: event => {
           event.preventDefault();
-          if (!selectedRow || busy || conflict || error) return;
+          if (!current() || !selectedRow || busy || conflict || error) return;
           const payload = { sessionId: selected, ...bindingPayload(id, data?.agyConversations) };
-          if (selectedRow.boundTo) setConflict({ payload, previous: selectedRow.boundTo });
+          if (selectedRow.boundTo) change({ conflict: { payload, previous: selectedRow.boundTo } });
           else void mutate('/sessions/bind', payload);
         } },
           h('label', { className: 'eb-field' }, t('focusSession'), h('select', { value: selected, disabled: busy || Boolean(conflict),
-            onChange: event => setSelected(event.target.value) },
-          h('option', { value: '' }, t('focusSelectSession')), bindable.map(row => h('option', { key: row.sessionId, value: row.sessionId },
+            onChange: event => change({ selected: event.target.value, conflict: null, error: '' }) },
+          h('option', { value: '' }, t('focusSelectSession')), bindable.map(row => h('option', { key: row.sessionId, value: row.sessionId, title: row.boundTo ? agyFullLabel(row.boundTo) : row.sessionId },
             (row.title || row.sessionId) + (row.boundTo ? ' · ' + t('focusBound') + ': ' + agyLabel(row.boundTo) : ''))))),
           h('button', { type: 'submit', className: 'eb-btn eb-btn-primary', disabled: busy || Boolean(conflict || error) || !selectedRow },
             t(selectedRow?.boundTo ? 'focusRebind' : 'focusBind'))),
-        conflict && h(RebindConfirm, { conflict, t, cancel: () => setConflict(null),
+        conflict && h(RebindConfirm, { conflict, t, cancel: () => change({ conflict: null }),
           confirm: () => void mutate('/sessions/bind', { ...conflict.payload, force: true }) }));
     }
 
     function RebindConfirm({ conflict, t, cancel, confirm }) {
       return h('section', { className: 'eb-item', role: 'group', 'aria-label': t('focusForce') },
-        h('p', { role: 'alert', className: 'eb-alert' }, t('focusConflict'), ' ', agyLabel(conflict.previous)),
-        h('p', { className: 'eb-muted' }, t('focusReplaceWith'), ' ', agyLabel(conflict.payload)),
+        h('p', { role: 'alert', className: 'eb-alert' }, t('focusConflict'), ' ', h(AgyLabel, { row: conflict.previous, peers: [conflict.payload] })),
+        h('p', { className: 'eb-muted' }, t('focusReplaceWith'), ' ', h(AgyLabel, { row: conflict.payload, peers: [conflict.previous] })),
         h('p', { className: 'eb-muted' }, t('focusConfirmText')),
         h('div', { className: 'eb-row eb-start' },
           h('button', { type: 'button', className: 'eb-btn eb-btn-danger', onClick: confirm }, t('focusForce')),
@@ -661,7 +705,7 @@ window.__ModuleLoader__.load({
       return h('details', { style: { fontSize: 12, overflowWrap: 'anywhere' } },
         h('summary', null, `${t('recentPeers')} (${peers.length})`),
         peers.length === 0 ? h('p', null, t('noPeers')) : h('ul', null, peers.slice(0, 5).map(p =>
-          h('li', { key: p.conversationId }, [p.title, p.conversationId, surfaceName(p.surface, t),
+          h('li', { key: p.conversationId, title: agyFullLabel(p) }, [agyLabel(p), surfaceName(p.surface, t),
             Number.isFinite(p.lastAt) && new Date(p.lastAt).toLocaleString()].filter(Boolean).join(' · ')))));
     }
 
@@ -712,9 +756,14 @@ window.__ModuleLoader__.load({
 
     function SessionHeaderControl({ sessionId, t, focus }) {
       const target = React.useSyncExternalStore(focus.subscribe, focus.get);
-      const [bindSelection, setBindSelection] = React.useState(null);
+      const scopeRevision = React.useSyncExternalStore(focus.subscribe, focus.getRevision);
+      const isCurrentScope = () => focus.getRevision() === scopeRevision;
+      const [selection, saveSelection] = React.useState(null);
+      const bindSelection = selection?.revision === scopeRevision ? selection.value : null;
+      const setBindSelection = value => { if (isCurrentScope()) saveSelection({ revision: scopeRevision, value }); };
       const bindId = bindSelection ?? target;
-      const [conflict, setConflict] = React.useState(null);
+      const [pendingConflict, setConflict] = React.useState(null);
+      const conflict = pendingConflict?.revision === scopeRevision ? pendingConflict : null;
       const [open, setOpen] = React.useState(false);
       const [info, setInfo] = React.useState(null);
       const [busy, setBusy] = React.useState(false);
@@ -744,7 +793,7 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         aliveRef.current = true;
         void refresh();
-        const dispose = focus.onBindingChanged(refresh);
+        const dispose = focus.onBindingChanged(requestSeq, refresh);
         return () => { aliveRef.current = false; dispose(); };
       }, [focus, refresh]);
 
@@ -783,19 +832,27 @@ window.__ModuleLoader__.load({
       }, [open, refresh]);
 
       const mutate = async (payload, path = '/sessions/authorize') => {
-        if (busyRef.current || !sessionId) return;
+        if (busyRef.current || !sessionId || !isCurrentScope()) return;
+        const seq = ++requestSeq.current;
         busyRef.current = true;
         setBusy(true);
         setError('');
         setConflict(null);
         try {
-          await apiFetch(path, { method: 'POST', body: JSON.stringify({ sessionId, ...payload }) });
+          const next = await apiFetch(path, { method: 'POST', body: JSON.stringify({ sessionId, ...payload }) });
+          if (aliveRef.current && requestSeq.current === seq && Array.isArray(next.authorizedSessions)) {
+            const row = next.authorizedSessions.find(item => item.sessionId === sessionId);
+            setInfo(previous => previous && ({ ...previous, enabled: next.enabled, listening: next.listening,
+              authorized: Boolean(row), boundTo: row?.boundTo ?? null, allowApproval: row?.allowApproval ?? true,
+              authorizedAt: row?.authorizedAt ?? null, sessionPush: row?.push ?? null,
+              agyConversations: next.agyConversations, pushEnabled: row?.pushEnabled ?? false, recentPeers: row?.recentPeers ?? [] }));
+          }
           if (aliveRef.current && (path !== '/sessions/authorize' || !payload.requireAuthorized)) setBindSelection(null);
-          focus.bindingChanged();
+          focus.bindingChanged(requestSeq);
         } catch (err) {
-          if (aliveRef.current) {
+          if (aliveRef.current && isCurrentScope()) {
             if (path === '/sessions/bind' && !payload.force && err.status === 409 && agyId(err.boundTo?.conversationId)) {
-              setConflict({ payload, previous: err.boundTo });
+              setConflict({ revision: scopeRevision, payload, previous: err.boundTo });
             } else setError(err.message || t('error'));
           }
         } finally {
@@ -808,9 +865,9 @@ window.__ModuleLoader__.load({
       const bound = info?.boundTo;
       const editId = bindSelection ?? (target || bound?.conversationId || '');
       const changeBinding = () => {
-        if (!agyId(editId) || busyRef.current || conflict || editId === bound?.conversationId) return;
+        if (!isCurrentScope() || !agyId(editId) || busyRef.current || conflict || editId === bound?.conversationId) return;
         const payload = bindingPayload(editId, info.agyConversations);
-        if (bound) setConflict({ payload, previous: bound });
+        if (bound) setConflict({ revision: scopeRevision, payload, previous: bound });
         else void mutate(payload, '/sessions/bind');
       };
       return h(React.Fragment, null,
@@ -838,8 +895,8 @@ window.__ModuleLoader__.load({
         },
         h('span', { 'aria-hidden': true }, authorized ? '●' : '○'),
         h('span', null, t(authorized ? 'triggerOn' : 'triggerOff')),
-        info?.boundTo && h('span', { title: agyLabel(info.boundTo), style: { maxWidth: 'min(24vw, 9rem)', overflow: 'hidden', textOverflow: 'ellipsis' } },
-          t('focusBound'), ': ', info.boundTo.title || info.boundTo.conversationId)),
+        info?.boundTo && h('span', { title: agyFullLabel(info.boundTo), style: { maxWidth: 'min(24vw, 9rem)', overflow: 'hidden', textOverflow: 'ellipsis' } },
+          t('focusBound'), ': ', agyLabel(info.boundTo))),
         open && position && createPortal(
           h('section', {
             id: panelId,
@@ -868,9 +925,8 @@ window.__ModuleLoader__.load({
               boxShadow: '0 10px 28px rgba(0,0,0,.2)',
             },
           },
-          h('style', null, css),
           h('strong', null, t('panelTitle')),
-          info?.boundTo && h('p', { className: 'eb-muted' }, t('focusBound'), ': ', agyLabel(info.boundTo)),
+          info?.boundTo && h('p', { className: 'eb-muted' }, t('focusBound'), ': ', h(AgyLabel, { row: info.boundTo })),
           !info && !error && h('div', { style: { color: 'var(--dsw-alias-label-secondary)' } }, t('loading')),
           info && !info.enabled && h('div', { style: { color: 'var(--dsw-alias-state-warn-primary)', fontSize: 12 } }, t('bridgeOffHint')),
           info && !info.eligible && h('div', { style: { color: 'var(--dsw-alias-state-error-primary)', fontSize: 12 } }, t('ineligibleHint')),
@@ -1060,14 +1116,16 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         aliveRef.current = true;
         void load();
+        const dispose = focus.onBindingChanged(requestSeq, load);
         const timer = setInterval(() => {
           if (document.visibilityState !== 'hidden') void load();
         }, 5000);
         return () => {
           aliveRef.current = false;
           clearInterval(timer);
+          dispose();
         };
-      }, [load]);
+      }, [focus, load]);
 
       const post = async (path, body = {}) => {
         if (busyRef.current) return false;
@@ -1078,7 +1136,7 @@ window.__ModuleLoader__.load({
         try {
           const next = await apiFetch(path, { method: 'POST', body: JSON.stringify(body) });
           if (aliveRef.current) setData(next);
-          if (path === '/sessions/authorize' || path === '/sessions/revoke-all') focus.bindingChanged();
+          if (path === '/sessions/authorize' || path === '/sessions/revoke-all') focus.bindingChanged(requestSeq);
           return true;
         } catch (err) {
           if (aliveRef.current) setError(err.message || t('error'));
@@ -1092,7 +1150,6 @@ window.__ModuleLoader__.load({
       const tokenText = t(data?.tokenConfigured ? 'tokenSet' : 'tokenUnset');
 
       return h('div', { className: 'eb-root' },
-        h('style', null, css),
         h('div', { className: 'eb-row' },
           h('div', null,
             h('h2', { style: { margin: '0 0 4px', fontSize: 20, fontWeight: 600 } }, t('nav')),
@@ -1206,6 +1263,15 @@ window.__ModuleLoader__.load({
         const focus = createFocusState();
 
         ctx.effect(() => {
+          if (typeof document === 'undefined' || !document.head) return;
+          const style = document.createElement('style');
+          style.dataset.externalBridge = '';
+          style.textContent = css;
+          document.head.append(style);
+          return () => style.remove();
+        }, 'external-bridge: stylesheet');
+
+        ctx.effect(() => {
           window.addEventListener('hashchange', focus.onHashChange);
           return () => window.removeEventListener('hashchange', focus.onHashChange);
         }, 'external-bridge: tab focus');
@@ -1221,7 +1287,7 @@ window.__ModuleLoader__.load({
             if (!id) { dispose?.(); dispose = undefined; return; }
             // Shadow just the single render cell; the native occupant keeps its child declarations.
             dispose ??= ctx.slots.register({ name: 'sidebar.workspaces', priority: -1, locale: NS },
-              (props) => h(FocusedSidebar, { ...props, focus, uiWorkspace: ctx.uiWorkspace, t, key: focus.get() }));
+              (props) => h(FocusedSidebar, { ...props, focus, uiWorkspace: ctx.uiWorkspace, t }));
           };
           const unsubscribe = focus.subscribe(update);
           try { update(); } catch (cause) { unsubscribe(); throw cause; }
@@ -1234,11 +1300,11 @@ window.__ModuleLoader__.load({
           React.useSyncExternalStore((fn) => ctx.locale.subscribe(fn), () => ctx.locale.getSnapshot());
           const mode = matched?.mode === 'followup' ? 'followup' : 'steer';
           const id = senderId(matched);
-          const label = id ? [t('agyBadge'), matched.senderTitle || id, surfaceName(matched.senderSurface, t), mode].filter(Boolean).join(' · ')
+          const label = id ? [t('agyBadge'), agyLabel({ id, title: matched.senderTitle }), surfaceName(matched.senderSurface, t), mode].filter(Boolean).join(' · ')
             : t('badgePrefix') + ' · ' + mode;
           return h('div', {
             'data-external-bridge-source': mode,
-            title: id || undefined,
+            title: id ? agyFullLabel({ id, title: matched.senderTitle }) : undefined,
             style: {
               fontSize: '12px',
               lineHeight: '18px',

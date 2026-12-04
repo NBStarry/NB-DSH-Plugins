@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
+import { setImmediate as nextTick, setTimeout as delay } from 'node:timers/promises';
 import { callBridgeRpc, createMcpHandler } from '../mcp-server.mjs';
 import { makeHostFixture } from './host-fixture.mjs';
 
@@ -172,6 +172,92 @@ test('authorization-plus-binding is atomic, reloads, and cascades on revoke-all 
   for (let i = 0; i < 60 && (await stored(f)).bindings?.[sessionId]; i++) await delay(10);
   assert.equal((await stored(f)).bindings?.[sessionId], undefined);
   assert.equal((await view(f)).boundTo, null);
+});
+
+const getStatus = f => f.uiCall(base + '/status');
+const titleOf = (result, id = sessionId) => result.data.authorizedSessions.find(row => row.sessionId === id)?.title;
+
+test('status reads session titles concurrently and caches successes for exactly 15 seconds', async t => {
+  const f = await fixture(t);
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const otherId = 'session-beta';
+  f.liveAgents.set(otherId, { ...f.agent1, id: otherId, session: { ...f.agent1.session, id: otherId, header: { id: otherId, cwd: '/repo' } } });
+  f.ctx.sessionQuery.readTitle = async () => { throw new Error('not yet available'); };
+  assert.equal((await grant(f)).status, 200);
+  assert.equal((await grant(f, { sessionId: otherId })).status, 200);
+  const gate = Promise.withResolvers(), reads = [];
+  f.ctx.sessionQuery.readTitle = async (id, signal) => {
+    assert.ok(signal instanceof AbortSignal);
+    reads.push(id);
+    await gate.promise;
+    return { title: 'First title for ' + id };
+  };
+  const pending = getStatus(f);
+  await nextTick();
+  try { assert.deepEqual([...reads].sort(), [sessionId, otherId]); }
+  finally { gate.resolve(); await pending; }
+  assert.equal(titleOf(await pending), 'First title for ' + sessionId);
+  f.ctx.sessionQuery.readTitle = async id => { reads.push(id); return { title: 'New title for ' + id }; };
+  now += 14_999;
+  assert.equal(titleOf(await getStatus(f)), 'First title for ' + sessionId);
+  assert.equal(reads.length, 2);
+  now++;
+  assert.equal(titleOf(await getStatus(f)), 'New title for ' + sessionId);
+  assert.equal(reads.length, 4);
+});
+
+test('failed title reads are not cached and a cancelled read cannot populate the cache', async t => {
+  const f = await fixture(t);
+  const entered = Promise.withResolvers(), held = Promise.withResolvers();
+  let reads = 0;
+  f.ctx.sessionQuery.readTitle = async (_id, signal) => {
+    if (++reads === 1) throw new Error('synthetic read failed');
+    if (reads === 2) { entered.resolve(signal); return held.promise; }
+    return { title: 'Recovered' };
+  };
+  assert.equal(titleOf(await grant(f)), null);
+  const abort = new AbortController();
+  const request = new Request('http://127.0.0.1' + base + '/status', { signal: abort.signal });
+  const pending = f.routes.get(base + '/status').fetch(request);
+  const signal = await entered.promise;
+  try {
+    assert.equal(signal.aborted, false);
+    abort.abort();
+    assert.equal(signal.aborted, true);
+  } finally { held.resolve({ title: 'Cancelled title' }); }
+  await pending;
+  assert.equal(titleOf(await getStatus(f)), 'Recovered');
+  assert.equal(reads, 3);
+});
+
+for (const change of ['revoke', 'revoke-all', 'archive']) test('title cache invalidation prevents an old status refill: ' + change, async t => {
+  const f = await fixture(t);
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  f.ctx.sessionQuery.readTitle = async () => ({ title: 'First cached title' });
+  assert.equal(titleOf(await grant(f)), 'First cached title');
+  now += 15_000;
+  const held = Promise.withResolvers();
+  f.ctx.sessionQuery.readTitle = () => held.promise;
+  const stale = getStatus(f);
+  await nextTick();
+  try {
+    if (change === 'archive') {
+      f.ctx.workspaceRegistry.archivedSessionIds = [sessionId];
+      for (const fn of f.listeners.get('domain/changed')) await fn({ domain: 'workspace', table: '', operation: 'put', value: { archivedSessionIds: [sessionId] } });
+    } else if (change === 'revoke-all') assert.equal((await post(f, '/sessions/revoke-all', {})).status, 200);
+    else assert.equal((await grant(f, { authorized: false })).status, 200);
+  } finally { held.resolve({ title: 'Stale pending title' }); }
+  const staleStatus = await stale;
+  assert.equal(titleOf(staleStatus), change === 'archive' ? null : undefined);
+  if (change === 'archive') {
+    assert.equal(staleStatus.data.authorizedSessions.find(row => row.sessionId === sessionId).boundTo, null);
+    f.ctx.workspaceRegistry.archivedSessionIds = [];
+    for (const fn of f.listeners.get('domain/changed')) await fn({ domain: 'workspace', table: '', operation: 'put', value: { archivedSessionIds: [] } });
+  }
+  f.ctx.sessionQuery.readTitle = async () => ({ title: 'Fresh after invalidation' });
+  assert.equal(titleOf(await grant(f)), 'Fresh after invalidation');
 });
 
 test('private sync admits only bounded candidate metadata and has no MCP entry', async t => {
