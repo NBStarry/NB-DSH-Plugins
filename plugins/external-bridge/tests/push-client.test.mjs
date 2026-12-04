@@ -17,7 +17,7 @@ const status = { ok: true, enabled: false, tokenConfigured: true, tokenPrefix: '
 function fixture(lang = 'en', { hash = '', tab = new Map() } = {}) {
   const slots = {}, calls = [], copies = [], options = {}, opened = [], replacements = [], subscriptions = new Map();
   const location = { hash, pathname: '/workspace', search: '?keep=1' };
-  const effects = [], unload = [], styles = new Set();
+  const effects = [], unload = [], styles = new Set(), slotEvents = [];
   let starts = 0;
   let mod, eventDef, dictionaries, tick, state, index, effect, nextResponse;
   const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) });
@@ -27,7 +27,7 @@ function fixture(lang = 'en', { hash = '', tab = new Map() } = {}) {
       if (!(i in s)) s[i] = value;
       return [s[i], (v) => { s[i] = typeof v === 'function' ? v(s[i]) : v; }];
     },
-    useRef: (v) => react.useState({ current: v })[0], useEffect: (f) => { effects.push(f); effect = f; },
+    useRef: (v) => react.useState({ current: v })[0], useEffect: (f, deps) => { effects.push({ f, deps }); effect = f; },
     useLayoutEffect() {}, useId: () => 'test-control',
     useCallback(fn, deps) {
       const i = index++, prev = state[i];
@@ -66,8 +66,8 @@ function fixture(lang = 'en', { hash = '', tab = new Map() } = {}) {
     effect(f) { const dispose = f(); unload.push(dispose); return dispose; }, uiConversation: { events: { register(def) { eventDef = def; } } },
     uiWorkspace: { openSession: id => opened.push(id), startSession: () => { starts++; } },
     slots: { inject: (_, f) => f(), register: (opts, component) => {
-      slots[opts.name] = component; options[opts.name] = opts;
-      return () => { delete slots[opts.name]; delete options[opts.name]; };
+      slots[opts.name] = component; options[opts.name] = opts; slotEvents.push(['register', opts.name]);
+      return () => { delete slots[opts.name]; delete options[opts.name]; slotEvents.push(['dispose', opts.name]); };
     } },
     locale: { register: (_, d) => { dictionaries = d; }, subscribe: () => () => {}, getSnapshot: () => lang, bind: () => (key) => {
       assert.ok(dictionaries[lang][key], `Missing ${lang} translation for ${key}`);
@@ -78,8 +78,25 @@ function fixture(lang = 'en', { hash = '', tab = new Map() } = {}) {
   const panelElement = slots['settings.section']();
   const panelCells = [];
   return { render, panel: () => render(panelElement, panelCells), mount: () => effect(), tick: () => tick(),
-    respond: (v) => { nextResponse = v; }, calls, copies, dictionaries, eventDef, slots, options, opened, tab, location, replacements,
-    mountAll() { return effects.map(fn => fn()); }, starts: () => starts, styles,
+    respond: (v) => { nextResponse = v; }, calls, copies, dictionaries, eventDef, slots, options, opened, tab, location, replacements, slotEvents,
+    mountAll() { return effects.map(({ f }) => f()); }, starts: () => starts, styles,
+    instance(element) {
+      const cells = [], committed = [];
+      return {
+        render() { return render(element, cells); },
+        commit() {
+          const view = render(element, cells);
+          for (const [i, { f, deps }] of [...effects].entries()) {
+            const prev = committed[i];
+            if (deps && prev?.deps?.length === deps.length && deps.every((value, j) => Object.is(value, prev.deps[j]))) continue;
+            prev?.cleanup?.();
+            committed[i] = { deps, cleanup: f() };
+          }
+          return view;
+        },
+        unmount() { for (const item of committed.splice(0).reverse()) item.cleanup?.(); },
+      };
+    },
     unload() { for (const dispose of unload.reverse()) dispose?.(); },
     setHash(value) { scope.window.location.hash = value; subscriptions.get('hashchange')?.(); } };
 }
@@ -139,6 +156,114 @@ async function openHeader(f, sessionId) {
   render(); f.mountAll(); await settle();
   return render;
 }
+
+test('focused rows track mounted headers without touching the focus or status lifecycle', async () => {
+  const f = fixture('en', { hash: '#agy=AGY-42' });
+  const d = f.dictionaries.en;
+  const boundTo = { conversationId: 'AGY-42', title: 'Shared conversation' };
+  const rows = [{ ...authorized, sessionId: 'session-a', title: 'Alpha work', boundTo },
+    { ...authorized, sessionId: 'session-b', title: 'Beta work', boundTo },
+    { ...authorized, sessionId: 'session-other', title: 'Other work' },
+    { ...authorized, sessionId: 'session-untitled' }];
+  f.respond(({ path }) => path === '/status' ? { ...status, authorizedSessions: rows } : { ok: true, enabled: true, eligible: true,
+    authorized: rows.some(row => path.endsWith('=' + row.sessionId)), boundTo: rows.find(row => path.endsWith('=' + row.sessionId))?.boundTo });
+  const sidebar = f.instance(f.slots['sidebar.workspaces']({ wide: true }));
+  const session = id => f.instance(f.slots['conversation.session.header.actions']({ sessionId: id }));
+  const current = (view = sidebar.commit()) => [...tree(view)].filter(n => n?.type === 'li' && n.props['aria-current'] === 'true');
+  const lifecycle = f.slotEvents.slice();
+  sidebar.commit(); await settle();
+  assert.equal(current().length, 0);
+  const a = session('session-a'); a.commit();
+  const [active] = current();
+  assert.ok(active);
+  assert.equal(active.props['data-active'], 'true');
+  assert.ok(words(active).includes(d.focusCurrent));
+  assert.equal(button(active, d.focusCurrentSession).props.disabled, true);
+  assert.ok(!button(active, d.focusUnbind).props.disabled);
+  const otherRow = node(sidebar.render(), n => n.type === 'li' && words(n).includes('Beta work'));
+  assert.notEqual(otherRow.props['data-active'], 'true');
+  assert.notEqual(otherRow.props['aria-current'], 'true');
+  assert.ok(!button(otherRow, d.focusOpen).props.disabled);
+  button(otherRow, d.focusOpen).props.onClick();
+  assert.deepEqual(f.opened, ['session-b']);
+
+  const b = session('session-b'); b.commit();
+  assert.deepEqual(current().map(row => row.props.key), ['session-b']);
+  a.unmount();
+  assert.deepEqual(current().map(row => row.props.key), ['session-b']);
+  b.unmount();
+  assert.equal(current().length, 0);
+
+  const viewing = () => node(sidebar.commit(), n => n.type === 'p' && words(n).startsWith(d.focusViewingOther));
+  for (const [id, allowed, title] of [['session-other', true, 'Other work'], ['session-untitled', true], ['session-private-123', false]]) {
+    const header = session(id); header.commit(); await settle();
+    const tip = viewing();
+    assert.ok(tip);
+    assert.equal(words(tip).replace(/\n/g, ''), `${d.focusViewingOther}: ${allowed ? title ?? id : d.focusUnauthorizedSession}`);
+    assert.equal(tip.props.title, title ? `${title} · ${id}` : id);
+    assert.equal(current().length, 0);
+    header.unmount();
+    assert.equal(viewing(), undefined);
+  }
+  assert.deepEqual(f.slotEvents, lifecycle);
+  assert.deepEqual(f.calls.filter(call => call.path === '/status'), [{ path: '/status', body: null }]);
+  assert.deepEqual(f.opened, ['session-b'], 'only the explicit action opens a session');
+  assert.equal(f.location.hash, '#agy=AGY-42');
+  assert.deepEqual(f.replacements, []);
+  assert.deepEqual(writes(f), []);
+  sidebar.unmount();
+});
+
+test('native navigation keeps a pending rebind confirmation and does not auto-open the unique match again', async () => {
+  const f = fixture('en', { hash: '#agy=AGY-42' });
+  const d = f.dictionaries.en;
+  const rows = [{ ...authorized, boundTo: { conversationId: 'AGY-42' } },
+    { ...authorized, sessionId: 'elsewhere', boundTo: { conversationId: 'AGY-43', title: 'Earlier AGY' } }];
+  const payload = { ...status, authorizedSessions: rows };
+  f.respond(({ path }) => path === '/status' ? payload : { ok: true, enabled: true, eligible: true, authorized: false });
+  const sidebar = f.instance(f.slots['sidebar.workspaces']({ wide: true }));
+  sidebar.commit(); await settle(); sidebar.commit();
+  assert.deepEqual(f.opened, ['allowed']);
+  const form = () => node(sidebar.commit(), n => n.type === 'form');
+  change(node(form(), n => n.type === 'select'), 'elsewhere');
+  submit(form());
+  // The same confirmation must remain actionable; it would go stale if the focus revision changed.
+  const confirmation = node(sidebar.commit(), n => typeof n.type === 'function' && n.props.confirm);
+  const openElsewhere = f.instance(f.slots['conversation.session.header.actions']({ sessionId: 'unrelated-native' }));
+  openElsewhere.commit(); await settle(); sidebar.commit();
+  assert.deepEqual(f.opened, ['allowed']);
+  assert.equal(f.calls.filter(call => call.path === '/status').length, 1);
+  assert.ok(node(sidebar.render(), n => typeof n.type === 'function' && n.props.confirm));
+  button(f.render(confirmation, []), d.focusForce).props.onClick(); await settle();
+  assert.deepEqual(writes(f), [{ path: '/sessions/bind', body: { sessionId: 'elsewhere', conversationId: 'AGY-42', force: true } }]);
+  openElsewhere.unmount(); sidebar.unmount();
+});
+
+test('session header keeps the AGY binding in its tooltip and dialog, not inline', async () => {
+  const f = fixture();
+  const d = f.dictionaries.en;
+  const boundTo = { conversationId: 'AGY-tooltip-id', title: 'AGY tooltip title' };
+  f.respond(({ path }) => ({ ...status, enabled: true, eligible: true, authorized: path.endsWith('=bound'),
+    boundTo: path.endsWith('=bound') ? boundTo : null }));
+  const bound = await openHeader(f, 'bound');
+  const trigger = view => node(view, n => n.type === 'button' && n.props['aria-haspopup'] === 'dialog');
+  const displayed = bound();
+  assert.equal(trigger(displayed).props.title, `${d.triggerOn} · ${d.focusBound}: ${boundTo.title} · ${boundTo.conversationId}`);
+  assert.ok(words(trigger(displayed)).includes(d.triggerOn));
+  assert.doesNotMatch(words(trigger(displayed)), /AGY tooltip title|AGY-tooltip-id/);
+  const dialog = node(displayed, n => n.props.role === 'dialog');
+  const label = f.render(node(dialog, n => n.props.row?.conversationId === boundTo.conversationId), []);
+  assert.equal(words(label), boundTo.title);
+  assert.ok(label.props.title.includes(boundTo.conversationId));
+  const unbound = await openHeader(f, 'unbound');
+  assert.equal(trigger(unbound()).props.title, d.triggerOff);
+  assert.deepEqual(Object.keys(f.dictionaries.en).sort(), Object.keys(f.dictionaries.zh).sort());
+  for (const [key, en, zh] of [['focusCurrent', 'Current', '当前'], ['focusCurrentSession', 'Current session', '当前会话'],
+    ['focusViewingOther', 'Viewing', '当前打开'], ['focusUnauthorizedSession', 'Unauthorized session', '未授权会话']]) {
+    assert.equal(f.dictionaries.en[key], en);
+    assert.equal(f.dictionaries.zh[key], zh);
+  }
+});
 
 test('AGY focus locks, switches, shows all temporarily, and exits without losing other fragment fields', async () => {
   const f = fixture('en', { hash: '#other=keep&other=second' });
@@ -294,7 +419,10 @@ test('authorized header binds, identifies the old conversation before rebind, an
   assert.deepEqual(writes(f), []);
   await button(header(), 'Bind').props.onClick(); await settle();
   assert.deepEqual(writes(f), [{ path: '/sessions/bind', body: payload(0) }]);
-  assert.match(words(header()), /First conversation/);
+  const boundView = header();
+  const boundDialog = node(boundView, n => n.props.role === 'dialog');
+  const boundLabel = node(boundDialog, n => n.props.row?.conversationId === candidates[0].id);
+  assert.equal(words(f.render(boundLabel, [])), candidates[0].title);
   select(candidates[1].id);
   await button(header(), 'Rebind').props.onClick(); await settle();
   assert.ok(!writes(f).some(call => call.body.force), 'no override before explicit confirmation');

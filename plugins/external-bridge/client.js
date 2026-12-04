@@ -26,6 +26,10 @@ window.__ModuleLoader__.load({
         focusManual: 'AGY 会话 ID',
         focusEmpty: '没有绑定到此 AGY 会话的 DSH 会话。可以新建会话，再从其顶栏授权并绑定。',
         focusOpen: '打开会话',
+        focusCurrent: '当前',
+        focusCurrentSession: '当前会话',
+        focusViewingOther: '当前打开',
+        focusUnauthorizedSession: '未授权会话',
         focusNew: '新建会话',
         focusSession: '已授权的 DSH 会话',
         focusSelectSession: '请选择要绑定的 DSH 会话',
@@ -177,6 +181,10 @@ window.__ModuleLoader__.load({
         focusManual: 'AGY conversation ID',
         focusEmpty: 'No DSH sessions are bound to this AGY conversation. Start a new session, then authorize and bind it from its header.',
         focusOpen: 'Open session',
+        focusCurrent: 'Current',
+        focusCurrentSession: 'Current session',
+        focusViewingOther: 'Viewing',
+        focusUnauthorizedSession: 'Unauthorized session',
         focusNew: 'New session',
         focusSession: 'Authorized DSH session',
         focusSelectSession: 'Choose a DSH session to bind',
@@ -354,6 +362,8 @@ window.__ModuleLoader__.load({
 .eb-focus-rail:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
 .eb-focus-list{gap:6px}
 .eb-focus-list .eb-item{padding:8px}
+.eb-focus-list .eb-item[data-active=true]{border-color:var(--dsw-alias-brand-primary);box-shadow:inset 3px 0 0 var(--dsw-alias-brand-primary);background:color-mix(in srgb,var(--dsw-alias-brand-primary) 8%,transparent)}
+.eb-pill[data-active=true]{color:var(--dsw-alias-brand-primary);border-color:var(--dsw-alias-brand-primary);background:color-mix(in srgb,var(--dsw-alias-brand-primary) 10%,transparent)}
 .eb-focus button:focus-visible,.eb-focus select:focus-visible,.eb-focus-chooser :is(button,input,select):focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
 @media(pointer:coarse){.eb-focus .eb-btn,.eb-focus-entry,.eb-focus-chooser .eb-btn{min-height:44px}}
 `;
@@ -406,6 +416,27 @@ window.__ModuleLoader__.load({
       if (id) fields.push('agy=' + encodeURIComponent(id));
       const next = window.location.pathname + window.location.search + (fields.length ? '#' + fields.join('&') : '');
       window.history.replaceState(window.history.state, '', next);
+    }
+
+    function createActiveSession() {
+      let current = null;
+      const listeners = new Set();
+      const publish = () => { for (const listener of listeners) listener(); };
+      return {
+        get: () => current?.sessionId ?? null,
+        subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+        enter(sessionId) {
+          const previous = current?.sessionId;
+          const entry = current = { sessionId };
+          if (previous !== sessionId) publish();
+          return () => {
+            // A replaced header can unmount after its successor has mounted.
+            if (current !== entry) return;
+            current = null;
+            publish();
+          };
+        },
+      };
     }
 
     function createFocusState() {
@@ -578,8 +609,9 @@ window.__ModuleLoader__.load({
             h('button', { type: 'button', className: 'eb-btn', onClick: close }, t('focusCancel')))));
     }
 
-    function FocusedSidebar({ focus, uiWorkspace, wide, useSectionScroller, useRemoteAccess, t }) {
+    function FocusedSidebar({ focus, activeSession, uiWorkspace, wide, useSectionScroller, useRemoteAccess, t }) {
       const id = React.useSyncExternalStore(focus.subscribe, focus.get);
+      const activeSessionId = React.useSyncExternalStore(activeSession.subscribe, activeSession.get);
       const scroller = (useSectionScroller ?? (() => null))();
       const canStart = (useRemoteAccess ?? (() => false))('session/create');
       const revision = React.useSyncExternalStore(focus.subscribe, focus.getRevision);
@@ -595,6 +627,9 @@ window.__ModuleLoader__.load({
       const rows = data?.authorizedSessions ?? [];
       const matches = id ? rows.filter(row => row.boundTo?.conversationId === id) : [];
       const matchId = matches.length === 1 ? matches[0].sessionId : null;
+      const viewingOutsideFocus = data && activeSessionId && !matches.some(row => row.sessionId === activeSessionId);
+      const viewingRow = viewingOutsideFocus ? rows.find(row => row.sessionId === activeSessionId) : undefined;
+      const viewingTitle = viewingRow?.title;
       const openSession = (sessionId) => {
         if (!current()) return;
         opened.current = revision;
@@ -646,13 +681,22 @@ window.__ModuleLoader__.load({
         (error || operationError) && h('p', { role: 'alert', className: 'eb-alert' }, operationError || error),
         !data && !error && h('p', { role: 'status', className: 'eb-muted' }, t('loading')),
         data && !pending && !error && matches.length === 0 && h('p', { className: 'eb-muted' }, t('focusEmpty')),
-        matches.length > 0 && h('ul', { className: 'eb-list eb-focus-list' }, matches.map(row =>
-          h('li', { key: row.sessionId, className: 'eb-item' },
+        viewingOutsideFocus && h('p', { className: 'eb-muted',
+          title: viewingTitle ? viewingTitle + ' · ' + activeSessionId : activeSessionId },
+          t('focusViewingOther'), ': ', viewingRow ? viewingTitle || activeSessionId : t('focusUnauthorizedSession')),
+        matches.length > 0 && h('ul', { className: 'eb-list eb-focus-list' }, matches.map(row => {
+          const active = Boolean(activeSessionId && row.sessionId === activeSessionId);
+          return h('li', { key: row.sessionId, className: 'eb-item', 'data-active': active ? 'true' : undefined,
+            'aria-current': active ? 'true' : undefined },
+          h('div', { className: 'eb-row' },
             h('strong', null, row.title || row.sessionId),
-            h('div', { className: 'eb-row eb-start' },
-              h('button', { type: 'button', className: 'eb-btn', title: row.title || row.sessionId, onClick: () => openSession(row.sessionId) }, t('focusOpen')),
-              h('button', { type: 'button', className: 'eb-btn', disabled: busy || Boolean(error),
-                onClick: () => void mutate('/sessions/unbind', { sessionId: row.sessionId }) }, t('focusUnbind')))))),
+            active && h('span', { className: 'eb-pill', 'data-active': 'true' }, t('focusCurrent'))),
+          h('div', { className: 'eb-row eb-start' },
+            h('button', { type: 'button', className: 'eb-btn', title: row.title || row.sessionId, disabled: active,
+              onClick: () => { if (activeSession.get() !== row.sessionId) openSession(row.sessionId); } }, t(active ? 'focusCurrentSession' : 'focusOpen')),
+            h('button', { type: 'button', className: 'eb-btn', disabled: busy || Boolean(error),
+              onClick: () => void mutate('/sessions/unbind', { sessionId: row.sessionId }) }, t('focusUnbind'))));
+        })),
         bindable.length > 0 && h('form', { className: 'eb-form', onSubmit: event => {
           event.preventDefault();
           if (!current() || !selectedRow || busy || conflict || error) return;
@@ -754,7 +798,8 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function SessionHeaderControl({ sessionId, t, focus }) {
+    function SessionHeaderControl({ sessionId, t, focus, activeSession }) {
+      React.useEffect(() => sessionId ? activeSession.enter(sessionId) : undefined, [activeSession, sessionId]);
       const target = React.useSyncExternalStore(focus.subscribe, focus.get);
       const scopeRevision = React.useSyncExternalStore(focus.subscribe, focus.getRevision);
       const isCurrentScope = () => focus.getRevision() === scopeRevision;
@@ -863,6 +908,7 @@ window.__ModuleLoader__.load({
 
       const authorized = info?.authorized === true;
       const bound = info?.boundTo;
+      const triggerLabel = t(authorized ? 'triggerOn' : 'triggerOff');
       const editId = bindSelection ?? (target || bound?.conversationId || '');
       const changeBinding = () => {
         if (!isCurrentScope() || !agyId(editId) || busyRef.current || conflict || editId === bound?.conversationId) return;
@@ -877,6 +923,7 @@ window.__ModuleLoader__.load({
           'aria-expanded': open,
           'aria-controls': panelId,
           'aria-haspopup': 'dialog',
+          title: bound ? triggerLabel + ' · ' + t('focusBound') + ': ' + agyFullLabel(bound) : triggerLabel,
           onClick: () => setOpen((v) => !v),
           style: {
             display: 'inline-flex',
@@ -894,9 +941,7 @@ window.__ModuleLoader__.load({
           },
         },
         h('span', { 'aria-hidden': true }, authorized ? '●' : '○'),
-        h('span', null, t(authorized ? 'triggerOn' : 'triggerOff')),
-        info?.boundTo && h('span', { title: agyFullLabel(info.boundTo), style: { maxWidth: 'min(24vw, 9rem)', overflow: 'hidden', textOverflow: 'ellipsis' } },
-          t('focusBound'), ': ', agyLabel(info.boundTo))),
+        h('span', null, triggerLabel)),
         open && position && createPortal(
           h('section', {
             id: panelId,
@@ -1261,6 +1306,7 @@ window.__ModuleLoader__.load({
         ctx.effect(() => ctx.locale.register(NS, dictionaries), 'external-bridge: locale');
         const t = ctx.locale.bind(NS);
         const focus = createFocusState();
+        const activeSession = createActiveSession();
 
         ctx.effect(() => {
           if (typeof document === 'undefined' || !document.head) return;
@@ -1287,7 +1333,7 @@ window.__ModuleLoader__.load({
             if (!id) { dispose?.(); dispose = undefined; return; }
             // Shadow just the single render cell; the native occupant keeps its child declarations.
             dispose ??= ctx.slots.register({ name: 'sidebar.workspaces', priority: -1, locale: NS },
-              (props) => h(FocusedSidebar, { ...props, focus, uiWorkspace: ctx.uiWorkspace, t }));
+              (props) => h(FocusedSidebar, { ...props, focus, activeSession, uiWorkspace: ctx.uiWorkspace, t }));
           };
           const unsubscribe = focus.subscribe(update);
           try { update(); } catch (cause) { unsubscribe(); throw cause; }
@@ -1325,7 +1371,7 @@ window.__ModuleLoader__.load({
           id: 'external-bridge-session-auth',
           order: 18,
           locale: NS,
-        }, (props) => h(SessionHeaderControl, { ...props, focus, t, key: props.sessionId })));
+        }, (props) => h(SessionHeaderControl, { ...props, focus, activeSession, t, key: props.sessionId })));
 
         ctx.slots.inject('settings.section', () => ctx.slots.register({
           name: 'settings.section',
