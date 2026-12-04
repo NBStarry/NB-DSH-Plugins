@@ -833,6 +833,49 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     });
   }
 
+  function callNextWithSignal(request, next, origSignal, uiSignal) {
+    // dsh-api-remotes queues the raw request and dsh-api-gateway reads request.signal
+    // on a later microtask, so keep the combined signal installed until next() settles.
+    const origDesc = Object.getOwnPropertyDescriptor(request, 'signal');
+    const canSwap = origDesc
+      ? Object.hasOwn(origDesc, 'value') && origDesc.writable === true
+      : Object.isExtensible(request);
+    let combined;
+    let swapped = false;
+    const restore = () => {
+      if (!swapped) return;
+      swapped = false;
+      try {
+        if (request.signal !== combined) return;
+        if (origDesc) Object.defineProperty(request, 'signal', origDesc);
+        else delete request.signal;
+      } catch { /* ignore if downstream froze request */ }
+    };
+    if (canSwap) {
+      combined = origSignal ? AbortSignal.any([origSignal, uiSignal]) : uiSignal;
+      try {
+        if (origDesc) Object.defineProperty(request, 'signal', { ...origDesc, value: combined });
+        else Object.defineProperty(request, 'signal', { value: combined, writable: true, enumerable: true, configurable: true });
+        swapped = true;
+      } catch { /* leave request untouched if non-writable via proxy */ }
+    }
+    try {
+      const raw = next();
+      if (raw && (typeof raw === 'object' || typeof raw === 'function') && typeof raw.then === 'function') {
+        const uiPromise = Promise.resolve(raw);
+        uiPromise.then(restore, restore);
+        return uiPromise;
+      }
+      restore();
+      return Promise.resolve(raw);
+    } catch (err) {
+      restore();
+      const rejected = Promise.reject(err);
+      rejected.catch(() => {});
+      return rejected;
+    }
+  }
+
   const handleApprovalRequest = (request, next) => observeInteraction(request, 'approvalWaits', () => runApprovalRequest(request, next));
   function runApprovalRequest(request, next) {
     const agent = request?.agent;
@@ -843,29 +886,13 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     const approvalId = randomUUID();
     const uiCancel = new AbortController();
     const origSignal = request.signal;
-    const canSwapSignal = !Object.isFrozen(request);
-    let uiPromise;
-    if (canSwapSignal) {
-      request.signal = origSignal ? AbortSignal.any([origSignal, uiCancel.signal]) : uiCancel.signal;
-      try {
-        uiPromise = Promise.resolve(next());
-      } catch (err) {
-        uiPromise = Promise.reject(err);
-      } finally {
-        request.signal = origSignal;
-      }
-    } else {
-      try {
-        uiPromise = Promise.resolve(next());
-      } catch (err) {
-        uiPromise = Promise.reject(err);
-      }
-    }
+    const uiPromise = callNextWithSignal(request, next, origSignal, uiCancel.signal);
 
     // A synchronous UI provider can change permissions inside next().
     if (scope.memberId && !exact(interactionScope(agent) ?? {}, scope)) return uiPromise;
     let resolveExternal;
     let externalActive = true;
+    let externalSettled = false;
     let uiUnavailable = false;
     const externalPromise = new Promise((resolve) => {
       resolveExternal = resolve;
@@ -882,6 +909,7 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
       decide(outcome) {
         if (!externalActive) return false;
         externalActive = false;
+        externalSettled = true;
         removePending(pendingApprovals, 'approvalRequest', approvalId);
         uiCancel.abort(new Error('Decided by external bridge'));
         resolveExternal({ source: 'external', outcome });
@@ -908,6 +936,7 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     const uiRace = new Promise((resolve) => {
       uiPromise.then(
         (outcome) => {
+          if (externalSettled) return;
           if (outcome === 'unavailable') {
             uiUnavailable = true;
             if (!externalActive) resolve({ source: 'ui', outcome: 'unavailable' });
@@ -916,21 +945,27 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
           resolve({ source: 'ui', outcome });
         },
         () => {
+          if (externalSettled) return;
           uiUnavailable = true;
           if (!externalActive) resolve({ source: 'ui', outcome: 'unavailable' });
         },
       );
     });
+    let onOrigAbort;
     const abortRace = origSignal
       ? new Promise((resolve) => {
           if (origSignal.aborted) resolve({ source: 'abort', outcome: 'cancelled' });
-          else origSignal.addEventListener('abort', () => resolve({ source: 'abort', outcome: 'cancelled' }), { once: true });
+          else {
+            onOrigAbort = () => resolve({ source: 'abort', outcome: 'cancelled' });
+            origSignal.addEventListener('abort', onOrigAbort, { once: true });
+          }
         })
       : null;
 
     const racers = [externalPromise, uiRace, ...(abortRace ? [abortRace] : [])];
     return Promise.race(racers).then((winner) => {
       externalActive = false;
+      if (onOrigAbort) origSignal.removeEventListener('abort', onOrigAbort);
       removePending(pendingApprovals, 'approvalRequest', approvalId);
       if (winner.source !== 'ui') {
         uiCancel.abort();
@@ -978,29 +1013,13 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     const questionRequestId = randomUUID();
     const uiCancel = new AbortController();
     const origSignal = request.signal;
-    const canSwapSignal = !Object.isFrozen(request);
-    let uiPromise;
-    if (canSwapSignal) {
-      request.signal = origSignal ? AbortSignal.any([origSignal, uiCancel.signal]) : uiCancel.signal;
-      try {
-        uiPromise = Promise.resolve(next());
-      } catch (err) {
-        uiPromise = Promise.reject(err);
-      } finally {
-        request.signal = origSignal;
-      }
-    } else {
-      try {
-        uiPromise = Promise.resolve(next());
-      } catch (err) {
-        uiPromise = Promise.reject(err);
-      }
-    }
+    const uiPromise = callNextWithSignal(request, next, origSignal, uiCancel.signal);
 
     // A synchronous UI provider can change permissions inside next().
     if (scope.memberId && !exact(interactionScope(agent) ?? {}, scope)) return uiPromise;
     let resolveExternal;
     let externalActive = true;
+    let externalSettled = false;
     let uiNoProvider = null;
     const externalPromise = new Promise((resolve) => {
       resolveExternal = resolve;
@@ -1024,6 +1043,7 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
         if (!externalActive) return false;
         const normalized = defaultValidateQuestionAnswers(sanitizedQuestions, answers);
         externalActive = false;
+        externalSettled = true;
         removePending(pendingQuestions, 'questionRequest', questionRequestId);
         uiCancel.abort(new Error('Answered by external bridge'));
         resolveExternal({ source: 'external', result: { answers: normalized } });
@@ -1047,8 +1067,12 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
 
     const uiRace = new Promise((resolve) => {
       uiPromise.then(
-        (result) => resolve({ source: 'ui', result }),
+        (result) => {
+          if (externalSettled) return;
+          resolve({ source: 'ui', result });
+        },
         (error) => {
+          if (externalSettled) return;
           if (error?.code === 'NO_PROVIDER') {
             uiNoProvider = error;
             if (!externalActive) resolve({ source: 'ui', error });
@@ -1058,17 +1082,22 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
         },
       );
     });
+    let onOrigAbort;
     const abortRace = origSignal
       ? new Promise((resolve) => {
           const makeAbort = () => resolve({ source: 'abort', error: Object.assign(new Error('Question aborted'), { name: 'AbortError' }) });
           if (origSignal.aborted) makeAbort();
-          else origSignal.addEventListener('abort', makeAbort, { once: true });
+          else {
+            onOrigAbort = makeAbort;
+            origSignal.addEventListener('abort', onOrigAbort, { once: true });
+          }
         })
       : null;
 
     const racers = [externalPromise, uiRace, ...(abortRace ? [abortRace] : [])];
     return Promise.race(racers).then((winner) => {
       externalActive = false;
+      if (onOrigAbort) origSignal.removeEventListener('abort', onOrigAbort);
       removePending(pendingQuestions, 'questionRequest', questionRequestId);
       if (winner.source !== 'ui') uiCancel.abort();
       if (winner.error) throw winner.error;

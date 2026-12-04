@@ -409,3 +409,28 @@ test('only the target turn/end wakes its waiter; revoking the Lead detaches memb
   await assert.rejects(h.rpc('decide_approval', { target: 'helper', approvalId, decision: 'allow' }), denied);
   finishUI('rejected'); assert.equal(await ui, 'rejected');
 });
+
+test('deciding a Team member approval cancels deferred remote UI signal and restores request.signal on settle', async t => {
+  const h = fixture(t); h.grant(h.lead);
+  const orig = new AbortController().signal;
+  const req = { agent: h.worker, toolName: 'bash', reason: 'member check', signal: orig };
+  let aborted = false, settleReady;
+  const ready = new Promise(resolve => { settleReady = resolve; });
+  const pending = h.core.handleApprovalRequest(req, () => new Promise((_, reject) => {
+    // Mirrors dsh-api-remotes -> dsh-api-gateway reading req.signal on a later microtask.
+    queueMicrotask(() => {
+      const sig = req.signal;
+      sig.addEventListener('abort', () => { aborted = true; reject(sig.reason); }, { once: true });
+      settleReady();
+    });
+  }));
+  await ready;
+  const [{ approvalId }] = (await h.rpc('team_read_member', { target: 'worker' })).pendingApprovals;
+  const res = await h.rpc('decide_approval', { target: 'worker', approvalId, decision: 'allow' });
+  assert.equal(res.outcome, 'allowed-once');
+  assert.equal(aborted, true);
+  assert.equal(await pending, 'allowed-once');
+  await nextTick();
+  assert.equal(req.signal, orig);
+  assert.equal(orig.aborted, false);
+});
