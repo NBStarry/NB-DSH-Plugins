@@ -17,7 +17,7 @@ const status = { ok: true, enabled: false, tokenConfigured: true, tokenPrefix: '
 function fixture(lang = 'en', { hash = '', tab = new Map() } = {}) {
   const slots = {}, calls = [], copies = [], options = {}, opened = [], replacements = [], subscriptions = new Map();
   const location = { hash, pathname: '/workspace', search: '?keep=1' };
-  const effects = [];
+  const effects = [], unload = [], styles = new Set();
   let starts = 0;
   let mod, eventDef, dictionaries, tick, state, index, effect, nextResponse;
   const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) });
@@ -28,7 +28,13 @@ function fixture(lang = 'en', { hash = '', tab = new Map() } = {}) {
       return [s[i], (v) => { s[i] = typeof v === 'function' ? v(s[i]) : v; }];
     },
     useRef: (v) => react.useState({ current: v })[0], useEffect: (f) => { effects.push(f); effect = f; },
-    useLayoutEffect() {}, useId: () => 'test-control', useCallback: (f) => f, useSyncExternalStore: (_subscribe, get) => get?.(),
+    useLayoutEffect() {}, useId: () => 'test-control',
+    useCallback(fn, deps) {
+      const i = index++, prev = state[i];
+      if (deps && prev?.deps?.length === deps.length && deps.every((value, j) => Object.is(value, prev.deps[j]))) return prev.fn;
+      state[i] = { fn, deps }; return fn;
+    },
+    useSyncExternalStore: (_subscribe, get) => get?.(),
   };
   const scope = {
     window: { __ModuleLoader__: { load(m) { mod = m; } }, innerWidth: 800, innerHeight: 600,
@@ -37,7 +43,10 @@ function fixture(lang = 'en', { hash = '', tab = new Map() } = {}) {
       } },
       sessionStorage: { getItem: key => tab.get(key), setItem: (key, value) => tab.set(key, value), removeItem: key => tab.delete(key) },
       addEventListener: (event, fn) => subscriptions.set(event, fn), removeEventListener: event => subscriptions.delete(event),
-    }, document: { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} },
+    }, document: { visibilityState: 'visible', addEventListener() {}, removeEventListener() {},
+      createElement(tag) { assert.equal(tag, 'style'); return { dataset: {}, remove() { styles.delete(this); } }; },
+      head: { append: style => styles.add(style) },
+    },
     URLSearchParams, AbortController,
     navigator: { clipboard: { writeText: async (s) => { copies.push(s); } } },
     fetch: async (path, opts) => {
@@ -54,7 +63,7 @@ function fixture(lang = 'en', { hash = '', tab = new Map() } = {}) {
     if (name === 'react-dom') return { createPortal: (x) => x };
     assert.fail(`Unexpected import: ${name}`);
   }).apply({
-    effect: (f) => f(), uiConversation: { events: { register(def) { eventDef = def; } } },
+    effect(f) { const dispose = f(); unload.push(dispose); return dispose; }, uiConversation: { events: { register(def) { eventDef = def; } } },
     uiWorkspace: { openSession: id => opened.push(id), startSession: () => { starts++; } },
     slots: { inject: (_, f) => f(), register: (opts, component) => {
       slots[opts.name] = component; options[opts.name] = opts;
@@ -70,7 +79,8 @@ function fixture(lang = 'en', { hash = '', tab = new Map() } = {}) {
   const panelCells = [];
   return { render, panel: () => render(panelElement, panelCells), mount: () => effect(), tick: () => tick(),
     respond: (v) => { nextResponse = v; }, calls, copies, dictionaries, eventDef, slots, options, opened, tab, location, replacements,
-    mountAll() { return effects.map(fn => fn()); }, starts: () => starts,
+    mountAll() { return effects.map(fn => fn()); }, starts: () => starts, styles,
+    unload() { for (const dispose of unload.reverse()) dispose?.(); },
     setHash(value) { scope.window.location.hash = value; subscriptions.get('hashchange')?.(); } };
 }
 
@@ -155,10 +165,17 @@ test('AGY focus locks, switches, shows all temporarily, and exits without losing
   let view = focused();
   const switchLabel = 'Switch AGY conversation';
   const switcher = pick(view, switchLabel) ?? f.render(node(view, n => f.dictionaries.en[n.props.caption] === switchLabel), []).children[1];
+  const registration = f.slots['sidebar.workspaces'];
+  const focusKey = registration({ wide: true }).props.key;
+  const beforeSwitch = f.calls.length;
   change(switcher, 'AGY-43');
+  await settle();
   assert.deepEqual(params().getAll('agy'), ['AGY-43']);
-  const switched = await mountFocus();
-  button(switched(), 'Show all sessions').props.onClick();
+  const switchedElement = f.slots['sidebar.workspaces']({ wide: true });
+  assert.equal(switchedElement.props.key, focusKey, 'a positive-to-positive switch must preserve component identity');
+  assert.equal(f.slots['sidebar.workspaces'], registration, 'switching must not re-register the native slot');
+  assert.equal(f.calls.length, beforeSwitch, 'switching must not request or reload status');
+  button(focused(), 'Show all sessions').props.onClick();
   assert.equal(f.slots['sidebar.workspaces'], undefined);
   assert.deepEqual(params().getAll('agy'), ['AGY-43']);
   button(footer(), 'Back to AGY focus').props.onClick();
@@ -172,6 +189,64 @@ test('AGY focus locks, switches, shows all temporarily, and exits without losing
   assert.equal(f.replacements.length, 3);
   assert.ok(f.replacements.every(url => url.startsWith('/workspace?keep=1#')));
   assert.deepEqual(writes(f), []);
+});
+
+test('collapsed sidebar has just one accessible SVG action while focused or paused', () => {
+  const f = fixture('en', { hash: '#agy=AGY-42' });
+  const focused = f.slots['sidebar.workspaces']({ wide: false });
+  assert.equal(f.render(focused, []), null);
+  const element = f.slots['sidebar.footer.action']({ wide: false });
+  const cells = [];
+  function action(name) {
+    const rendered = f.render(element, cells);
+    const buttons = [...tree(rendered)].filter(n => n?.type === 'button');
+    assert.equal(buttons.length, 1);
+    assert.equal(buttons[0].props['aria-label'], name);
+    assert.equal(buttons[0].props.title, name);
+    assert.equal(node(buttons[0], n => n.type === 'svg').props['aria-hidden'], true);
+    assert.equal(buttons[0].props['data-locked'], '');
+    assert.equal(words(buttons[0]), '', 'compact action uses only the decorative icon');
+    const rule = [...f.styles][0].textContent.match(/\.eb-focus-rail\{([^}]+)\}/)[1];
+    for (const property of ['place-items:center', 'width:32px', 'height:32px', 'border:0']) assert.ok(rule.includes(property));
+    return buttons[0];
+  }
+  action('Show all sessions').props.onClick();
+  assert.equal(f.slots['sidebar.workspaces'], undefined);
+  assert.equal(new URLSearchParams(f.location.hash.slice(1)).get('agy'), 'AGY-42');
+  action('Back to AGY focus').props.onClick();
+  assert.ok(f.slots['sidebar.workspaces']);
+  assert.deepEqual(writes(f), []);
+});
+
+test('AGY picker displays plain titles, collision-only ID suffixes, and full ID fallback', async () => {
+  const rows = [
+    { id: 'some-unique-full-id', title: 'Unique title' },
+    { id: 'duplicate-a-1234567890', title: 'Shared title' },
+    { id: 'duplicate-b-1234567890', title: 'Shared title' },
+    { id: 'full-id-for-an-untitled-conversation' },
+  ];
+  const f = fixture('en', { hash: '#agy=' + rows[0].id });
+  f.respond({ ...status, authorizedSessions: [], agyConversations: rows });
+  const element = f.slots['sidebar.workspaces']({ wide: true });
+  const cells = [];
+  f.render(element, cells); f.mountAll(); await settle();
+  const sidebar = f.render(element, cells);
+  assert.doesNotMatch(words(sidebar), /Unique title|some-unique-full-id/, 'no repeated label below switch control');
+  const picker = f.render(node(sidebar, n => n.props.caption === 'focusSwitch'), []);
+  const option = id => node(picker, n => n.type === 'option' && n.props.value === id);
+  assert.equal(words(option(rows[0].id)), 'Unique title');
+  assert.equal(words(option(rows[3].id)), rows[3].id);
+  const dup = rows.slice(1, 3).map(row => words(option(row.id)));
+  assert.notEqual(dup[0], dup[1]);
+  for (const [i, label] of dup.entries()) {
+    assert.match(label, /^Shared title · /);
+    assert.ok(rows[i + 1].id.startsWith(label.split(' · ')[1]) && !label.includes(rows[i + 1].id));
+  }
+  for (const row of rows) assert.ok(option(row.id).props.title.includes(row.id));
+  assert.equal(f.styles.size, 1);
+  assert.equal(node(sidebar, n => n.type === 'style'), undefined);
+  f.unload();
+  assert.equal(f.styles.size, 0);
 });
 
 test('focused header defaults to the AGY conversation even without starting a new session', async () => {
@@ -206,7 +281,8 @@ test('authorized header binds, identifies the old conversation before rebind, an
       boundTo = { ...peer, boundAt: 123 };
     }
     if (path === '/sessions/unbind') boundTo = null;
-    return { ...status, enabled: true, authorized: true, eligible: true, boundTo, agyConversations: candidates };
+    return { ...status, enabled: true, authorized: true, eligible: true, boundTo,
+      authorizedSessions: [{ ...authorized, boundTo }], agyConversations: candidates };
   });
   const header = await openHeader(f, sessionId);
   function select(id) {
@@ -225,12 +301,78 @@ test('authorized header binds, identifies the old conversation before rebind, an
   const view = header();
   const confirmation = node(view, n => typeof n.type === 'function' && n.props.confirm);
   const prompt = confirmation ? f.render(confirmation, []) : view;
-  assert.match(words(prompt), /First conversation/);
+  const old = f.render(node(prompt, n => n.props.row?.conversationId === candidates[0].id), []);
+  assert.equal(words(old), candidates[0].title);
+  assert.ok(old.props.title.includes(candidates[0].id));
   await button(prompt, 'Confirm rebind').props.onClick(); await settle();
   assert.deepEqual(writes(f).at(-1), { path: '/sessions/bind', body: { ...payload(1), force: true } });
   await button(header(), 'Unbind').props.onClick(); await settle();
   assert.deepEqual(writes(f).at(-1), { path: '/sessions/unbind', body: { sessionId } });
   assert.ok(writes(f).every(call => call.path !== '/sessions/authorize'));
+});
+
+test('focused writes reuse POST status, notify other readers, and reject stale confirmations', async () => {
+  const f = fixture('en', { hash: '#agy=AGY-42' });
+  const other = { conversationId: 'AGY-44', title: 'Prior occupant' };
+  const rows = [{ id: 'AGY-42' }, { id: 'AGY-43' }];
+  const prior = { ...status, authorizedSessions: [{ ...authorized, boundTo: other }], agyConversations: rows };
+  f.respond(prior);
+  const element = f.slots['sidebar.workspaces']({ wide: true });
+  const cells = [];
+  const render = () => f.render(element, cells);
+  render(); f.mountAll(); await settle();
+  const form = () => node(render(), n => n.type === 'form');
+  const select = () => change(node(form(), n => n.type === 'select'), 'allowed');
+  const confirm = () => node(render(), n => typeof n.type === 'function' && n.props.confirm);
+  select(); submit(form());
+  const staleConfirm = button(f.render(confirm(), []), 'Confirm rebind').props.onClick;
+  f.setHash('#agy=AGY-43');
+  assert.equal(confirm(), undefined);
+  assert.equal(node(form(), n => n.type === 'select').props.value, '');
+  staleConfirm();
+  assert.deepEqual(writes(f), []);
+  assert.equal(f.calls.length, 1);
+
+  // A slow GET ignored by the transport after cancellation must not overwrite POST status.
+  const slow = Promise.withResolvers();
+  const bound = { ...prior, authorizedSessions: [{ ...authorized, title: 'POST result', boundTo: { conversationId: 'AGY-43' } }] };
+  const unbound = { ...prior, authorizedSessions: [authorized] };
+  f.respond(({ path }) => path === '/status' ? slow.promise : path === '/sessions/bind' ? bound : unbound);
+  button(render(), f.dictionaries.en.refresh).props.onClick();
+  select(); submit(form());
+  button(f.render(confirm(), []), 'Confirm rebind').props.onClick();
+  await settle();
+  assert.ok(button(render(), 'Open session'));
+  assert.match(words(render()), /POST result/);
+  slow.resolve(prior); await settle();
+  assert.ok(button(render(), 'Open session'), 'late GET cannot replace the newer bound result');
+  button(render(), 'Unbind').props.onClick(); await settle();
+  assert.equal(button(render(), 'Open session'), undefined);
+  assert.equal(f.calls.filter(call => call.path === '/status').length, 2, 'no self-refresh after bind or unbind');
+  assert.deepEqual(writes(f).map(call => call.path), ['/sessions/bind', '/sessions/unbind']);
+});
+
+test('in-flight bind still publishes its whole snapshot after a hash switch, unless a newer read wins', async () => {
+  for (const newerRead of [false, true]) {
+    const f = fixture('en', { hash: '#agy=AGY-42' });
+    const rows = title => ({ ...status, authorizedSessions: [{ ...authorized, title, boundTo: { conversationId: 'AGY-43' } }] });
+    f.respond({ ...status, authorizedSessions: [authorized] });
+    const element = f.slots['sidebar.workspaces']({ wide: true });
+    const cells = [];
+    const render = () => f.render(element, cells);
+    render(); f.mountAll(); await settle();
+    const postReply = Promise.withResolvers();
+    f.respond(({ body }) => body ? postReply.promise : rows('Newer GET'));
+    const form = () => node(render(), n => n.type === 'form');
+    change(node(form(), n => n.type === 'select'), 'allowed');
+    submit(form());
+    assert.equal(writes(f).length, 1);
+    f.setHash('#agy=AGY-43');
+    if (newerRead) { button(render(), f.dictionaries.en.refresh).props.onClick(); await settle(); }
+    postReply.resolve(rows('Bind reply')); await settle();
+    assert.match(words(render()), newerRead ? /Newer GET/ : /Bind reply/);
+    assert.equal(f.calls.filter(call => call.path === '/status').length, newerRead ? 2 : 1);
+  }
 });
 
 test('focused sidebar shows the occupant and sends no replacement until explicitly confirmed', async () => {
@@ -249,8 +391,13 @@ test('focused sidebar shows the occupant and sends no replacement until explicit
   assert.ok(button(selected(), 'Rebind'));
   const confirm = () => f.render(node(render(), n => typeof n.type === 'function' && n.props.confirm), []);
   submit(selected());
-  assert.match(words(confirm()), /Current occupant/);
-  assert.match(words(confirm()), /New destination/);
+  const prompt = confirm();
+  for (const [id, title] of [['AGY-43', 'Current occupant'], ['AGY-42', 'New destination']]) {
+    const label = node(prompt, n => n.props.row?.conversationId === id);
+    const text = f.render(label, []);
+    assert.equal(words(text), title);
+    assert.ok(text.props.title.includes(id));
+  }
   assert.deepEqual(writes(f), []);
   button(confirm(), f.dictionaries.en.focusCancel).props.onClick();
   assert.deepEqual(writes(f), []);
@@ -290,7 +437,7 @@ for (const lang of ['en', 'zh']) {
     const f = fixture(lang), d = f.dictionaries[lang];
     const badge = (matched) => f.slots['conversation.chat.user.before']({ matched });
     assert.equal(words(badge(sender)), [d.agyBadge, 'Review', d.surface_cli, 'followup'].join(' · '));
-    assert.equal(badge(sender).props.title, sender.senderConversationId);
+    assert.ok(badge(sender).props.title.includes(sender.senderConversationId));
     assert.ok(words(badge({ ...sender, senderTitle: undefined })).includes(sender.senderConversationId));
     assert.equal(words(badge({ kind: pluginKind, mode: 'steer' })), d.badgePrefix + ' · steer');
     const peers = [{ conversationId: 'AGY:2', title: 'Newest', surface: 'ide', lastAt: 1900000000000, token: 'HIDDEN' }, {conversationId: 'AGY:1'}];
@@ -299,7 +446,10 @@ for (const lang of ['en', 'zh']) {
     const panel = f.panel();
     assert.ok(words(panel).includes('replyTo'));
     const summary = f.render(node(panel, n => n.props.peers === peers), []);
-    assert.deepEqual([...tree(summary)].filter(n => n?.type === 'li').map(words), ['Newest · AGY:2 · ' + d.surface_ide + ' · ' + new Date(peers[0].lastAt).toLocaleString(), 'AGY:1']);
+    const items = [...tree(summary)].filter(n => n?.type === 'li');
+    assert.deepEqual(items.map(words), ['Newest · ' + d.surface_ide + ' · ' + new Date(peers[0].lastAt).toLocaleString(), 'AGY:1']);
+    assert.ok(items[0].props.title.includes('AGY:2'));
+    assert.equal(items[1].props.title, 'AGY:1');
     const statusView = () => words(f.render(node(f.panel(), n => n.type.name === 'PushStatus'), []));
     assert.ok(statusView().includes(d.noRelays));
     f.respond({ ...status, pushStatus: {...status.pushStatus, pausedChannels: ['ide'], relays: [{surface:'app',count:2}, {surface:'cli',count:1}, {surface:'HIDDEN',count:99}]} });
