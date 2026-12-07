@@ -76,14 +76,12 @@ function pending(f, type, text, agent = f.agent1) {
 }
 
 test('private sidecar: authorized turn → explicit override → ACK; no replay, ambient chat or content in audit/cursors', async t => {
-  const realNow = Date.now;
-  let clockOffset = 0;
-  t.mock.method(Date, 'now', () => realNow() + clockOffset);
   const f = await setup(t, 'sidecar');
   await post(f, '/sessions/push', { sessionId: id, mode: 'inherit', conversationId: 'AGY-Override' });
   const titlePrefix = 'Release notes: '.repeat(7);
   const titleJwt = `eyJ${'abc'.repeat(80)}.fixture.signature`;
   f.ctx.sessionQuery.readTitle = async () => ({ title: titlePrefix + titleJwt });
+  append(f, 'session/title', { title: titlePrefix + titleJwt });
   let listReads = 0, resolutions = 0;
   f.ctx.sessionQuery.listSessions = async () => { listReads++; return []; };
   f.ctx.sessionController.resolveAgent = async () => { resolutions++; throw new Error('no waking or creating'); };
@@ -102,7 +100,6 @@ test('private sidecar: authorized turn → explicit override → ACK; no replay,
     assert.equal(JSON.parse(args[4].split('\n').at(-1)).title, redactedTitle);
     assert.equal(resolutions, 0); assert.equal(listReads, 0);
     assert.equal(TOOLS.length, 10); assert.ok(!TOOLS.some(t => /create|push/i.test(t.name)));
-    clockOffset = 15_000; // Expire the title populated by the earlier settings requests.
     const s = await status(f);
     assert.equal(s.authorizedSessions.find(row => row.sessionId === id).title, redactedTitle);
     assert.doesNotMatch(JSON.stringify([s.pushStatus, s.audit, s.sidecarConfigSnippet]), /VISIBLE_result|PRIVATE_USER_INPUT|PRIVATE_THOUGHT/);

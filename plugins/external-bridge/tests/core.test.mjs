@@ -7,7 +7,7 @@ import test from 'node:test';
 import { createBridgeStore } from '../store.js';
 import { createBridgeCore, MESSAGE_SOURCE_KIND } from '../core.js';
 
-function makeHarness() {
+function makeHarness(options) {
   const dir = mkdtempSync(join(tmpdir(), 'eb-core-test-'));
   const store = createBridgeStore({ directory: dir });
   const liveAgents = new Map();
@@ -70,7 +70,7 @@ function makeHarness() {
     },
   };
 
-  const core = createBridgeCore(ctx, store);
+  const core = createBridgeCore(ctx, store, options);
   return {
     dir, store, core, ctx, liveAgents, persisted, archived, titles, makeAgent,
     cleanup() { core.close(); rmSync(dir, { recursive: true, force: true }); },
@@ -119,6 +119,53 @@ test('enforces explicit authorization, hides unauthorized sessions, blocks subag
   } finally {
     h.cleanup();
   }
+});
+
+test('session list is shared for 30 seconds and eligibility refreshes a cached miss once', async t => {
+  let now = 1000;
+  const h = makeHarness({ now: () => now }); t.after(() => h.cleanup());
+  const row = id => ({ header: { id, cwd: '/synthetic' }, live: false });
+  let records = [row('old')], reads = 0;
+  const first = Promise.withResolvers();
+  h.ctx.sessionQuery.listSessions = async () => { if (++reads === 1) await first.promise; return records; };
+  await h.store.setEnabled(true);
+  await h.store.setSessionAuthorization('old', { authorized: true });
+  const one = h.core.listAuthorizedSessions(), two = h.core.inspectSessionEligibility('old');
+  first.resolve();
+  assert.equal((await one).sessions[0].sessionId, 'old');
+  assert.equal((await two).sessionId, 'old');
+  assert.equal(reads, 1);
+  now += 29_999;
+  await h.core.listAuthorizedSessions();
+  assert.equal(reads, 1);
+  now++;
+  await h.core.listAuthorizedSessions();
+  assert.equal(reads, 2);
+  records = [row('old'), row('new')];
+  assert.equal((await h.core.inspectSessionEligibility('new')).sessionId, 'new');
+  assert.equal(reads, 3);
+  await assert.rejects(h.core.inspectSessionEligibility('missing'), { code: 'FORBIDDEN' });
+  assert.equal(reads, 4, 'cached miss forces only one scan');
+  now += 30_000;
+  await assert.rejects(h.core.inspectSessionEligibility('missing'), { code: 'FORBIDDEN' });
+  assert.equal(reads, 5, 'fresh scan miss is not repeated');
+});
+
+test('cold send verifies a fresh directory even when a cached listing still has the session', async t => {
+  const h = makeHarness({ now: () => 1000 }); t.after(() => h.cleanup());
+  const id = 'cold';
+  await h.store.setEnabled(true);
+  await h.store.setSessionAuthorization(id, { authorized: true });
+  h.persisted.set(id, { header: { id, cwd: '/synthetic' }, events: [] });
+  let reads = 0, wakes = 0;
+  const original = h.ctx.sessionQuery.listSessions;
+  h.ctx.sessionQuery.listSessions = (...args) => { reads++; return original(...args); };
+  assert.equal((await h.core.listAuthorizedSessions()).sessions[0].sessionId, id);
+  h.persisted.delete(id);
+  h.ctx.sessionController.resolveAgent = async () => { wakes++; assert.fail('must not resume deleted session'); };
+  await assert.rejects(h.core.sendMessage({ sessionId: id, text: 'synthetic message' }), { code: 'NOT_FOUND' });
+  assert.equal(reads, 2);
+  assert.equal(wakes, 0);
 });
 
 test('send defaults to steer, supports followup and idempotency, wakes cold authorized sessions, and cancels runaway turns', async () => {

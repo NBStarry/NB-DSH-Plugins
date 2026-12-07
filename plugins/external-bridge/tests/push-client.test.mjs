@@ -439,6 +439,47 @@ test('authorized header binds, identifies the old conversation before rebind, an
   assert.ok(writes(f).every(call => call.path !== '/sessions/authorize'));
 });
 
+test('sidebar, header and settings share successful mutation snapshots without new GETs', async () => {
+  const f = fixture('en', { hash: '#agy=AGY-42' });
+  const d = f.dictionaries.en;
+  const peer = { conversationId: 'AGY-42', title: 'Shared AGY title', surface: 'ide' };
+  const candidates = [{ id: peer.conversationId, title: peer.title, surface: peer.surface }];
+  let row = { ...authorized, boundTo: null, allowApproval: true };
+  f.respond(({ path }) => {
+    if (path === '/sessions/bind') row = { ...row, boundTo: peer };
+    if (path === '/sessions/unbind') row = { ...row, boundTo: null };
+    if (path === '/sessions/revoke-all') row = null;
+    return { ...status, enabled: true, eligible: true, authorized: !!row, allowApproval: row?.allowApproval,
+      boundTo: row?.boundTo ?? null, authorizedSessions: row ? [row] : [], agyConversations: candidates };
+  });
+  const sidebar = f.instance(f.slots['sidebar.workspaces']({ wide: true }));
+  const settings = f.instance(f.slots['settings.section']());
+  sidebar.commit(); settings.commit(); await settle();
+  const header = await openHeader(f, 'allowed');
+  const trigger = () => node(header(), n => n.type === 'button' && n.props['aria-haspopup'] === 'dialog');
+  const reads = () => f.calls.filter(call => !call.body).length;
+  const baseline = reads();
+  const form = node(sidebar.render(), n => n.type === 'form');
+  change(node(form, n => n.type === 'select'), 'allowed');
+  submit(node(sidebar.render(), n => n.type === 'form')); await settle();
+  assert.match(trigger().props.title, /Shared AGY title/);
+  assert.ok(button(sidebar.render(), d.focusCurrentSession));
+  assert.equal(reads(), baseline);
+
+  await button(header(), d.focusUnbind).props.onClick(); await settle();
+  assert.equal(button(sidebar.render(), d.focusOpen), undefined);
+  assert.equal(trigger().props.title, d.triggerOn);
+  assert.equal(reads(), baseline);
+
+  await button(settings.render(), d.revokeAll).props.onClick(); await settle();
+  assert.equal(trigger().props.title, d.triggerOff);
+  assert.equal(formComponent(settings.render(), 'allowed'), undefined);
+  assert.equal(node(sidebar.render(), n => n.type === 'form'), undefined);
+  assert.equal(reads(), baseline);
+  assert.deepEqual(writes(f).map(call => call.path), ['/sessions/bind', '/sessions/unbind', '/sessions/revoke-all']);
+  sidebar.unmount(); settings.unmount();
+});
+
 test('focused writes reuse POST status, notify other readers, and reject stale confirmations', async () => {
   const f = fixture('en', { hash: '#agy=AGY-42' });
   const other = { conversationId: 'AGY-44', title: 'Prior occupant' };

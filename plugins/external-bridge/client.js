@@ -439,6 +439,19 @@ window.__ModuleLoader__.load({
       };
     }
 
+    function isBridgeSnapshot(next) {
+      return next?.ok === true && Array.isArray(next.authorizedSessions) && Array.isArray(next.agyConversations);
+    }
+
+    function mergeSessionInfo(previous, next, sessionId) {
+      const row = next.authorizedSessions.find(item => item.sessionId === sessionId);
+      return { ...previous, enabled: next.enabled ?? previous.enabled, listening: next.listening ?? previous.listening,
+        authorized: Boolean(row), allowApproval: row?.allowApproval ?? true, authorizedAt: row?.authorizedAt ?? null,
+        boundTo: previous.eligible ? row?.boundTo ?? null : null, sessionPush: row?.push ?? null,
+        live: row?.live ?? null, status: row?.status ?? null, agyConversations: next.agyConversations,
+        pushEnabled: previous.eligible && row?.pushEnabled === true, recentPeers: previous.eligible ? row?.recentPeers ?? [] : [] };
+    }
+
     function createFocusState() {
       let locked = hashFocus() ?? storedFocus(FOCUS_KEY);
       let shown = Boolean(locked && storedFocus(SHOW_ALL_KEY) !== locked);
@@ -473,7 +486,10 @@ window.__ModuleLoader__.load({
         showAll() { update(locked, false); },
         resume() { if (locked) update(locked, true); },
         exit() { writeFocusHash(''); update('', false); },
-        bindingChanged(origin) { for (const item of bindingListeners) if (item.owner !== origin) item.refresh(); },
+        bindingChanged(origin, snapshot) {
+          const next = isBridgeSnapshot(snapshot) ? snapshot : undefined;
+          for (const item of bindingListeners) if (item.owner !== origin) item.refresh(next);
+        },
         onBindingChanged(owner, refresh) {
           const item = { owner, refresh };
           bindingListeners.add(item);
@@ -556,10 +572,13 @@ window.__ModuleLoader__.load({
         }
       }, []);
       React.useEffect(() => {
-        const dispose = focus.onBindingChanged(owner, reload);
+        const dispose = focus.onBindingChanged(owner, next => {
+          if (next) accept(next, invalidate());
+          else void reload();
+        });
         void reload();
         return () => { ++sequence.current; controller.current?.abort(); dispose(); };
-      }, [focus, reload]);
+      }, [focus, reload, accept, invalidate]);
       return { data, error, pending, reload, invalidate, accept, owner };
     }
 
@@ -651,7 +670,7 @@ window.__ModuleLoader__.load({
           if (request.signal.aborted) return;
           accept(next, expected);
           change({ selected: '' });
-          focus.bindingChanged(owner);
+          focus.bindingChanged(owner, next);
         } catch (cause) {
           if (request.signal.aborted || !current()) return;
           if (path === '/sessions/bind' && !payload.force && cause.status === 409 && agyId(cause.boundTo?.conversationId)) {
@@ -819,14 +838,18 @@ window.__ModuleLoader__.load({
       const aliveRef = React.useRef(true);
       const busyRef = React.useRef(false);
       const requestSeq = React.useRef(0);
+      const hasInfo = React.useRef(false);
+      const refreshAfterWrite = React.useRef(false);
       const panelId = React.useId();
 
       const refresh = React.useCallback(async () => {
         if (!sessionId) return;
+        if (busyRef.current) { refreshAfterWrite.current = true; return; }
         const seq = ++requestSeq.current;
         try {
           const data = await apiFetch(`/session?sessionId=${encodeURIComponent(sessionId)}`);
           if (aliveRef.current && requestSeq.current === seq) {
+            hasInfo.current = true;
             setInfo(data);
             setError('');
           }
@@ -838,9 +861,18 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         aliveRef.current = true;
         void refresh();
-        const dispose = focus.onBindingChanged(requestSeq, refresh);
-        return () => { aliveRef.current = false; dispose(); };
-      }, [focus, refresh]);
+        const dispose = focus.onBindingChanged(requestSeq, next => {
+          if (busyRef.current) {
+            ++requestSeq.current;
+            refreshAfterWrite.current = true;
+          } else if (next && hasInfo.current) {
+            ++requestSeq.current; // A pending GET cannot overwrite this snapshot.
+            setInfo(previous => mergeSessionInfo(previous, next, sessionId));
+            setError('');
+          } else void refresh();
+        });
+        return () => { aliveRef.current = false; ++requestSeq.current; dispose(); };
+      }, [focus, refresh, sessionId]);
 
       React.useEffect(() => {
         if (!open) return;
@@ -885,15 +917,12 @@ window.__ModuleLoader__.load({
         setConflict(null);
         try {
           const next = await apiFetch(path, { method: 'POST', body: JSON.stringify({ sessionId, ...payload }) });
-          if (aliveRef.current && requestSeq.current === seq && Array.isArray(next.authorizedSessions)) {
-            const row = next.authorizedSessions.find(item => item.sessionId === sessionId);
-            setInfo(previous => previous && ({ ...previous, enabled: next.enabled, listening: next.listening,
-              authorized: Boolean(row), boundTo: row?.boundTo ?? null, allowApproval: row?.allowApproval ?? true,
-              authorizedAt: row?.authorizedAt ?? null, sessionPush: row?.push ?? null,
-              agyConversations: next.agyConversations, pushEnabled: row?.pushEnabled ?? false, recentPeers: row?.recentPeers ?? [] }));
+          if (aliveRef.current && requestSeq.current === seq) {
+            if (isBridgeSnapshot(next) && hasInfo.current) setInfo(previous => mergeSessionInfo(previous, next, sessionId));
+            else refreshAfterWrite.current = true;
           }
           if (aliveRef.current && (path !== '/sessions/authorize' || !payload.requireAuthorized)) setBindSelection(null);
-          focus.bindingChanged(requestSeq);
+          focus.bindingChanged(requestSeq, next);
         } catch (err) {
           if (aliveRef.current && isCurrentScope()) {
             if (path === '/sessions/bind' && !payload.force && err.status === 409 && agyId(err.boundTo?.conversationId)) {
@@ -902,7 +931,10 @@ window.__ModuleLoader__.load({
           }
         } finally {
           busyRef.current = false;
-          if (aliveRef.current) setBusy(false);
+          if (aliveRef.current) {
+            setBusy(false);
+            if (refreshAfterWrite.current) { refreshAfterWrite.current = false; void refresh(); }
+          }
         }
       };
 
@@ -1144,6 +1176,7 @@ window.__ModuleLoader__.load({
       const aliveRef = React.useRef(true);
       const busyRef = React.useRef(false);
 
+      const refreshAfterWrite = React.useRef(false);
       const load = React.useCallback(async () => {
         if (busyRef.current) return;
         const seq = ++requestSeq.current;
@@ -1161,7 +1194,16 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         aliveRef.current = true;
         void load();
-        const dispose = focus.onBindingChanged(requestSeq, load);
+        const dispose = focus.onBindingChanged(requestSeq, next => {
+          if (busyRef.current) {
+            ++requestSeq.current;
+            refreshAfterWrite.current = true;
+          } else if (next) {
+            ++requestSeq.current; // Ignore a poll started before this broadcast.
+            setData(next);
+            setError('');
+          } else void load();
+        });
         const timer = setInterval(() => {
           if (document.visibilityState !== 'hidden') void load();
         }, 5000);
@@ -1174,21 +1216,24 @@ window.__ModuleLoader__.load({
 
       const post = async (path, body = {}) => {
         if (busyRef.current) return false;
-        ++requestSeq.current; // Ignore a status poll started before this mutation.
+        const seq = ++requestSeq.current; // Ignore a status poll started before this mutation.
         busyRef.current = true;
         setBusy(true);
         setError('');
         try {
           const next = await apiFetch(path, { method: 'POST', body: JSON.stringify(body) });
-          if (aliveRef.current) setData(next);
-          if (path === '/sessions/authorize' || path === '/sessions/revoke-all') focus.bindingChanged(requestSeq);
+          if (aliveRef.current && requestSeq.current === seq) setData(next);
+          if (path === '/sessions/authorize' || path === '/sessions/revoke-all') focus.bindingChanged(requestSeq, next);
           return true;
         } catch (err) {
           if (aliveRef.current) setError(err.message || t('error'));
           return false;
         } finally {
           busyRef.current = false;
-          if (aliveRef.current) setBusy(false);
+          if (aliveRef.current) {
+            setBusy(false);
+            if (refreshAfterWrite.current) { refreshAfterWrite.current = false; void load(); }
+          }
         }
       };
 

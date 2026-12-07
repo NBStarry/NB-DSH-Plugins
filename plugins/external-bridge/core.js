@@ -31,6 +31,45 @@ const REQUEST_ID_TTL_MS = 10 * 60_000;
 const MAX_REQUEST_IDS = 500;
 const DEFAULT_WAIT_MS = 60_000;
 const MAX_WAIT_MS = 300_000;
+const SESSION_LIST_TTL_MS = 30_000;
+const SESSION_LIST_KEY = Symbol('session directory');
+
+// An underlying read belongs to all remaining consumers, not to the first request.
+function sharedRead(reads, key, signal, load, commit) {
+  signal?.throwIfAborted();
+  let job = reads.get(key);
+  if (!job) {
+    const controller = new AbortController();
+    job = { controller, users: 0 };
+    reads.set(key, job);
+    job.done = Promise.resolve().then(() => {
+      controller.signal.throwIfAborted();
+      return load(controller.signal);
+    }).then(value => {
+      controller.signal.throwIfAborted();
+      if (reads.get(key) === job) commit(value);
+      return value;
+    }).finally(() => { if (reads.get(key) === job) reads.delete(key); });
+  }
+  job.users++;
+  const controller = job.controller;
+  const waitSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+  return new Promise((resolve, reject) => {
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      waitSignal.removeEventListener('abort', abort);
+      if (--job.users === 0 && reads.get(key) === job) {
+        reads.delete(key);
+        controller.abort();
+      }
+    };
+    const abort = () => { release(); reject(waitSignal.reason); };
+    waitSignal.addEventListener('abort', abort, { once: true });
+    job.done.then(value => { release(); resolve(value); }, error => { release(); reject(error); });
+  });
+}
 
 export function bridgeError(code, message, statusCode = 400) {
   const err = new Error(message);
@@ -214,6 +253,19 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
   const pendingQuestions = new Map(); // questionRequestId -> entry
   const waiters = new Map(); // sessionId -> Set<waiter>
   let closed = false;
+  const titles = new Map();
+  const reads = new Map();
+  let sessionList;
+
+  function invalidateRead(key) {
+    const job = reads.get(key);
+    reads.delete(key);
+    job?.controller.abort();
+  }
+  function forgetTitle(id) {
+    titles.delete(id);
+    invalidateRead(id);
+  }
   const dispatches = createDispatchState({ now });
   const pushMeta = row => dispatchPush?.(row.sessionId, row.peer) ?? { pushEnabled: false, relayOnline: 0 };
   const receiptMeta = (row, fallback) => {
@@ -511,22 +563,68 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
       }
       return { sessionId, live: true, header: live.session.header };
     }
-    const records = await ctx.sessionQuery.listSessions(signal);
-    const match = records.find((r) => r?.header?.id === sessionId);
-    if (!match || !isOrdinaryHeader(match.header, sessionId)) {
+    const cached = freshSessionList();
+    let match = (cached ?? await readSessionList(signal)).get(sessionId);
+    if (cached && !match) match = (await readSessionList(signal, true)).get(sessionId);
+    signal?.throwIfAborted();
+    if (isArchived(sessionId) || !match || !isOrdinaryHeader(match.header, sessionId)) {
       throw bridgeError('FORBIDDEN', 'Session not found or is not an ordinary session', 403);
     }
-    return { sessionId, live: Boolean(match.live), header: match.header };
+    const current = ctx.agents?.get?.(sessionId);
+    if (current && !isOrdinaryLiveAgent(current, sessionId)) {
+      throw bridgeError('FORBIDDEN', 'Only ordinary root sessions can be authorized', 403);
+    }
+    return { sessionId, live: Boolean(current ?? match.live), header: current?.session.header ?? match.header };
   }
 
-  async function readTitleSafe(sessionId, signal) {
-    if (typeof ctx.sessionQuery?.readTitle !== 'function') return null;
+  function freshSessionList() {
+    const age = now() - sessionList?.at;
+    return age >= 0 && age < SESSION_LIST_TTL_MS ? sessionList.records : undefined;
+  }
+
+  function readSessionList(signal, refresh = false) {
+    signal?.throwIfAborted();
+    if (closed) throw bridgeError('BRIDGE_DISABLED', 'External session bridge is disabled', 503);
+    const cached = !refresh && freshSessionList();
+    if (cached) return cached;
+    return sharedRead(reads, SESSION_LIST_KEY, signal, async readSignal => {
+      const byId = new Map();
+      for (const record of await ctx.sessionQuery.listSessions(readSignal)) {
+        const id = record?.header?.id;
+        if (typeof id !== 'string' || !id) continue;
+        const prev = byId.get(id);
+        if (!prev || (record.live && !prev.live)) byId.set(id, { header: record.header, live: record.live });
+      }
+      return byId;
+    }, records => { sessionList = { at: now(), records }; });
+  }
+
+  function titleEligible(id) {
+    const live = ctx.agents?.get?.(id);
+    return !closed && store.isAuthorized(id) && !isArchived(id) && (!live || isOrdinaryLiveAgent(live, id));
+  }
+
+  // Redact before bounding either presentation; the notification limit has its own secret lookahead.
+  const titleViews = value => ({ display: safeText(value, 200) || null, notice: safeText(value, 128) || null });
+  function cachedTitle(id) {
+    return titleEligible(id) ? titles.get(id)?.display ?? null : null;
+  }
+
+  async function readTitleSafe(id, signal) {
+    signal?.throwIfAborted();
+    if (!titleEligible(id) || typeof ctx.sessionQuery?.readTitle !== 'function') return null;
+    if (titles.has(id)) return titles.get(id)?.notice ?? null;
+    const wasCold = !ctx.agents?.get?.(id);
     try {
-      const res = await ctx.sessionQuery.readTitle(sessionId, signal);
-      return typeof res?.title === 'string' ? res.title.trim() || null : null;
-    } catch {
-      return null;
-    }
+      await sharedRead(reads, id, signal, async readSignal => {
+        const result = await ctx.sessionQuery.readTitle(id, readSignal);
+        return titleViews(typeof result?.title === 'string' ? result.title.trim() : null);
+      }, title => {
+        if (titleEligible(id) && (title.display || (wasCold && !ctx.agents?.get?.(id)))) titles.set(id, title);
+      });
+    } catch { signal?.throwIfAborted(); }
+    signal?.throwIfAborted();
+    return titleEligible(id) ? titles.get(id)?.notice ?? null : null;
   }
 
   function sessionStatusOf(sessionId, liveAgent, scope) {
@@ -541,26 +639,22 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     const ids = store.authorizedSessionIds();
     const push = () => pushSummary?.() ?? { enabled: store.getPushConfig().enabled, mode: store.getPushConfig().mode, relays: [] };
     if (ids.length === 0) return { sessions: [], push: push() };
-    const records = await ctx.sessionQuery.listSessions(signal);
-    const byId = new Map();
-    for (const record of records) {
-      const id = record?.header?.id;
-      if (typeof id !== 'string' || !id) continue;
-      const prev = byId.get(id);
-      if (!prev || (record.live && !prev.live)) byId.set(id, record);
-    }
+    const byId = await readSessionList(signal);
+    const eligible = id => {
+      const live = ctx.agents?.get?.(id);
+      return titleEligible(id) && (live || isOrdinaryHeader(byId.get(id)?.header, id));
+    };
+    assertEnabled();
+    await Promise.all(ids.filter(eligible).map(id => readTitleSafe(id, signal)));
+    signal?.throwIfAborted();
+    assertEnabled();
     const sessions = [];
     for (const sessionId of ids) {
-      if (isArchived(sessionId)) continue;
+      if (!eligible(sessionId)) continue;
       const auth = store.getAuthorization(sessionId);
       const liveAgent = ctx.agents?.get?.(sessionId);
       const record = byId.get(sessionId);
-      if (liveAgent) {
-        if (!isOrdinaryLiveAgent(liveAgent, sessionId)) continue;
-      } else if (!record || !isOrdinaryHeader(record.header, sessionId)) {
-        continue;
-      }
-      const title = await readTitleSafe(sessionId, signal);
+      const title = cachedTitle(sessionId);
       const header = liveAgent?.session?.header ?? record?.header;
       const events = typeof liveAgent?.session?.snapshotEvents === 'function'
         ? liveAgent.session.snapshotEvents()
@@ -640,7 +734,7 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
       throw bridgeError('UNAVAILABLE', 'Target agent does not expose steer/followup', 502);
     }
 
-    const sessionTitle = safeText(await readTitleSafe(sessionId, signal), 128) || null;
+    await readTitleSafe(sessionId, signal);
     const validateTarget = () => {
       if (ctx.agents.get(sessionId) !== target || !isOrdinaryLiveAgent(target, sessionId)) throw bridgeError('FORBIDDEN', 'Session identity changed', 403);
     };
@@ -650,6 +744,7 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     const latest = checkIdempotency(key, requestId);
     if (latest) return duplicateReceipt(sessionId, latest);
     const beforeSeq = Number.isSafeInteger(target.session.seq) ? target.session.seq - 1 : target.session.snapshotEvents?.().at(-1)?.seq ?? -1;
+    const sessionTitle = titles.get(sessionId)?.notice ?? null;
 
     chargeRate(sessionId);
     const message = createUserMessage({
@@ -1149,6 +1244,14 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
   function onSessionEvent(session, event) {
     const id = session?.id;
     const live = id && ctx.agents?.get?.(id);
+    if (event?.type === 'session/title' && typeof event.data?.title === 'string' && id &&
+        titleEligible(id) && (live ? live.session === session : isOrdinaryHeader(session.header, id))) {
+      const title = titleViews(event.data.title.trim());
+      if (title.display) {
+        titles.set(id, title);
+        invalidateRead(id);
+      } else forgetTitle(id);
+    }
     const scope = live?.session === session ? team.scope(live) : null;
     if (!scope && (!id || !store.isAuthorized(id) || isArchived(id))) return;
     const sessionId = scope?.sessionId ?? id;
@@ -1267,7 +1370,7 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     }
     clearMemberSends(id);
   }
-  const onSessionRevoked = id => { dispatches.clear(id); release(id, true, 'Session authorization was revoked'); };
+  const onSessionRevoked = id => { forgetTitle(id); dispatches.clear(id); release(id, true, 'Session authorization was revoked'); };
   const onApprovalDisabled = id => releaseInteractions(id);
   function onTeamRosterChanged(id) {
     const scopes = [...memberSends.values()].map(x => x.scope);
@@ -1276,12 +1379,17 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     for (const s of scopes) if (s.memberId && (!id || s.sessionId === id) && !checkTeamScope(s)) release(s.memberId, true, 'Team identity changed');
   }
   const onAgentCreated = agent => {
+    forgetTitle(agent.id);
     for (const x of memberSends.values()) if (x.scope.memberId === agent.id && !exact(teamScope(agent) ?? {}, x.scope)) release(agent.id, true, 'Invalid restored member');
   };
-  const onArchived = ids => { for (const id of ids) { dispatches.clear(id); releaseMembers(id, 'Session was archived'); } };
+  const onArchived = ids => { for (const id of ids) { forgetTitle(id); dispatches.clear(id); releaseMembers(id, 'Session was archived'); } };
   const onAgentDisposed = a => { if (a?.id) { dispatchDisposed(a); releaseMembers(a.id, 'Agent disposed'); } };
 
-  function onRevokeAll() {
+  function onRevokeAll({ preserveTitles = false } = {}) {
+    if (!preserveTitles) {
+      titles.clear();
+      for (const key of reads.keys()) if (key !== SESSION_LIST_KEY) invalidateRead(key);
+    }
     dispatches.clear();
     releaseMembers(undefined, 'All external authorizations were revoked');
     for (const id of [...waiters.keys()]) releaseWaitersForSession(id, 'All external authorizations were revoked');
@@ -1293,6 +1401,8 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
 
   function close() {
     closed = true;
+    sessionList = undefined;
+    invalidateRead(SESSION_LIST_KEY);
     onRevokeAll();
   }
 
@@ -1389,7 +1499,7 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     cancelIncompatibleTeamSends,
     dispatchAdmitted, dispatchTurnEnd, dispatchSettled, dispatchPolicy, dispatchDiscarded, waitState,
     inspectSessionEligibility,
-    isArchived, isPending, readTitleSafe,
+    isArchived, isPending, cachedTitle, readTitleSafe,
     listAuthorizedSessions,
     sendMessage,
     cancelTurn,

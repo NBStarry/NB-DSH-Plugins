@@ -9,7 +9,6 @@ import { dirname, join } from 'node:path';
 import { bindingAddress, createBridgeStore, defaultBridgeDir, dshHome, pushConfig, sessionPush } from './store.js';
 import { bridgeError, createBridgeCore } from './core.js';
 import { createReversePush } from './reverse-push.js';
-import { safeText } from './push-content.js';
 import { isRelaySurface } from './push-transport.js';
 import { resolveSocketPath, startSocketServer } from './socket-server.js';
 
@@ -18,7 +17,6 @@ export const inject = ['agents', 'sessionQuery', 'sessionController', 'workspace
 
 const API_PREFIX = '/api/external-bridge';
 const MAX_UI_BODY = 32 * 1024;
-const TITLE_TTL_MS = 15_000;
 const PACKAGE_DIR = dirname(fileURLToPath(import.meta.url));
 const PUSH_METHODS = new Set(['push_pull', 'push_watch', 'push_ack', 'push_wait_state']);
 const AGY_LIMIT = 60;
@@ -90,8 +88,6 @@ export function apply(ctx, config = {}) {
   let lifecycle = Promise.resolve();
   let disposed = false;
   let sidecarRows = [];
-  const titleCache = new Map(); // One slot per authorized, unarchived session (bounded by the store).
-  const titleLifetime = new AbortController();
 
   function syncAgyConversations(params) {
     if (!plain(params) || Object.keys(params).some(key => key !== 'conversations') || !Array.isArray(params.conversations)) {
@@ -179,44 +175,7 @@ export function apply(ctx, config = {}) {
     });
   }
 
-  function freshTitle(entry) {
-    const age = Date.now() - entry?.cached?.at;
-    return age >= 0 && age < TITLE_TTL_MS ? entry.cached.title : null;
-  }
-
-  async function loadUiTitle(sessionId, signal) {
-    signal.throwIfAborted();
-    if (typeof ctx.sessionQuery?.readTitle !== 'function') return null;
-    let entry = titleCache.get(sessionId);
-    if (!entry) titleCache.set(sessionId, entry = { serial: 0 });
-    if (freshTitle(entry)) return null;
-
-    const serial = ++entry.serial;
-    try {
-      const result = await ctx.sessionQuery.readTitle(sessionId, signal);
-      signal.throwIfAborted();
-      const title = safeText(typeof result?.title === 'string' ? result.title.trim() : null, 200);
-      return title ? { sessionId, entry, title, at: Date.now(), serial } : null;
-    } catch {
-      signal.throwIfAborted();
-      return null;
-    }
-  }
-
-  async function buildUiStatus(requestSignal) {
-    const signal = requestSignal ? AbortSignal.any([requestSignal, titleLifetime.signal]) : titleLifetime.signal;
-    signal.throwIfAborted();
-    const titles = await Promise.all(store.authorizedSessionIds().filter(id => !core.isArchived(id))
-      .map(id => loadUiTitle(id, signal)));
-    signal.throwIfAborted();
-    // Detached entries cannot be filled after revoke, archive or unload.
-    for (const read of titles) {
-      if (!read) continue;
-      const { sessionId, entry, ...cached } = read;
-      if (titleCache.get(sessionId) === entry && store.isAuthorized(sessionId) && !core.isArchived(sessionId) &&
-          cached.serial > (entry.cached?.serial ?? 0)) entry.cached = cached;
-    }
-
+  function buildUiStatus() {
     // Authorization, bindings and runtime state may all have changed while reading titles.
     const snap = store.snapshot();
     const sessions = [];
@@ -225,7 +184,7 @@ export function apply(ctx, config = {}) {
       const live = ctx.agents?.get?.(sessionId);
       sessions.push({
         sessionId,
-        title: archived ? null : freshTitle(titleCache.get(sessionId)),
+        title: core.cachedTitle(sessionId),
         push: auth.push,
         ...push.describe(sessionId),
         live: Boolean(live),
@@ -272,7 +231,10 @@ export function apply(ctx, config = {}) {
   const statusRoute = async (request) => {
     if (request.method !== 'GET') return jsonResponse(405, { ok: false, error: 'Method not allowed' });
     try {
-      return jsonResponse(200, await buildUiStatus(request.signal));
+      request.signal.throwIfAborted();
+      await Promise.all(store.authorizedSessionIds().map(id => core.readTitleSafe(id, request.signal)));
+      request.signal.throwIfAborted();
+      return jsonResponse(200, buildUiStatus());
     } catch (error) {
       return jsonResponse(500, { ok: false, error: String(error?.message ?? error) });
     }
@@ -320,11 +282,11 @@ export function apply(ctx, config = {}) {
       try {
         await push.change(() => true, async () => {
           await store.setEnabled(body.enabled);
-          if (!body.enabled) core.onRevokeAll();
+          if (!body.enabled) core.onRevokeAll({ preserveTitles: true });
           await syncServer();
         }, true);
       } finally { release?.(); }
-      return jsonResponse(200, await buildUiStatus(request.signal));
+      return jsonResponse(200, buildUiStatus());
     } catch (error) {
       return jsonResponse(error?.statusCode ?? 500, { ok: false, error: String(error?.message ?? error) });
     }
@@ -340,7 +302,7 @@ export function apply(ctx, config = {}) {
           await store.writeEndpoint({ socketPath: server.socketPath });
         }
       });
-      return jsonResponse(200, await buildUiStatus(request.signal));
+      return jsonResponse(200, buildUiStatus());
     } catch (error) {
       return jsonResponse(error?.statusCode ?? 500, { ok: false, error: String(error?.message ?? error) });
     }
@@ -376,13 +338,13 @@ export function apply(ctx, config = {}) {
             validate: authorized ? () => checkActiveSession(sessionId, request.signal) : undefined,
             onBindingChanged: next => core.cancelIncompatibleTeamSends(sessionId, next) });
           if (!authorized) {
-            titleCache.delete(sessionId);
             core.onSessionRevoked(sessionId);
             await push.forget(sessionId);
           } else if (disablingApproval) core.onApprovalDisabled(sessionId);
         });
       } finally { release?.(); }
-      return jsonResponse(200, await buildUiStatus(request.signal));
+      if (authorized) await core.readTitleSafe(sessionId, request.signal);
+      return jsonResponse(200, buildUiStatus());
     } catch (error) {
       return uiError(error);
     }
@@ -409,7 +371,7 @@ export function apply(ctx, config = {}) {
       await store.setSessionBinding(sessionId, unbind ? null : address, { force,
         validate: () => checkActiveSession(sessionId, request.signal),
         onBindingChanged: next => core.cancelIncompatibleTeamSends(sessionId, next) });
-      return jsonResponse(200, await buildUiStatus(request.signal));
+      return jsonResponse(200, buildUiStatus());
     } catch (error) { return uiError(error); }
   };
 
@@ -421,12 +383,11 @@ export function apply(ctx, config = {}) {
         await push.change(() => true, async () => {
           const ids = store.authorizedSessionIds();
           await store.revokeAllSessions();
-          titleCache.clear();
           core.onRevokeAll();
           await Promise.all(ids.map(id => push.forget(id)));
         });
       } finally { release(); }
-      return jsonResponse(200, await buildUiStatus(request.signal));
+      return jsonResponse(200, buildUiStatus());
     } catch (error) {
       return jsonResponse(error?.statusCode ?? 500, { ok: false, error: String(error?.message ?? error) });
     }
@@ -452,7 +413,7 @@ export function apply(ctx, config = {}) {
           (Object.hasOwn(body, 'defaultConversationId') && !e.peer && !store.getAuthorization(e.sessionId)?.push.conversationId);
         await push.change(affects, () => store.setPushConfig(body), true);
       }
-      return jsonResponse(200, await buildUiStatus(request.signal));
+      return jsonResponse(200, buildUiStatus());
     } catch (error) {
       return jsonResponse(error?.statusCode ?? 500, { ok: false, error: String(error?.message ?? 'Could not save push settings') });
     }
@@ -516,7 +477,6 @@ export function apply(ctx, config = {}) {
     if (change.domain === 'workspace' && change.table === '' && change.operation === 'put') {
       const ids = change.value?.archivedSessionIds;
       if (Array.isArray(ids)) {
-        for (const id of ids) titleCache.delete(id);
         core.onArchived(ids);
         clearArchivedBindings(ids);
       }
@@ -533,8 +493,6 @@ export function apply(ctx, config = {}) {
 
   ctx.effect(() => async () => {
     disposed = true;
-    titleCache.clear();
-    titleLifetime.abort();
     core.close();
     await push.stop();
     await syncServer();
