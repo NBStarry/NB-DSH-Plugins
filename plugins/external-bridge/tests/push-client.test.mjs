@@ -14,7 +14,7 @@ const status = { ok: true, enabled: false, tokenConfigured: true, tokenPrefix: '
     recent: [{ at: 1670000000000, sessionId: 'allowed', type: 'approvalRequest', status: 'retry', body: 'PRIVATE_MESSAGE' }] } };
 
 // Exercise registered component callbacks in isolation, without a browser or a live bridge.
-function fixture(lang = 'en', { hash = '', tab = new Map() } = {}) {
+function fixture(lang = 'en', { hash = '', tab = new Map(), sessions, openSession } = {}) {
   const slots = {}, calls = [], copies = [], options = {}, opened = [], replacements = [], subscriptions = new Map();
   const location = { hash, pathname: '/workspace', search: '?keep=1' };
   const effects = [], unload = [], styles = new Set(), slotEvents = [];
@@ -64,7 +64,8 @@ function fixture(lang = 'en', { hash = '', tab = new Map() } = {}) {
     assert.fail(`Unexpected import: ${name}`);
   }).apply({
     effect(f) { const dispose = f(); unload.push(dispose); return dispose; }, uiConversation: { events: { register(def) { eventDef = def; } } },
-    uiWorkspace: { openSession: id => opened.push(id), startSession: () => { starts++; } },
+    uiWorkspace: { openSession: openSession ?? (id => opened.push(id)), startSession: () => { starts++; } },
+    ...(sessions ? { sessions } : {}),
     slots: { inject: (_, f) => f(), register: (opts, component) => {
       slots[opts.name] = component; options[opts.name] = opts; slotEvents.push(['register', opts.name]);
       return () => { delete slots[opts.name]; delete options[opts.name]; slotEvents.push(['dispose', opts.name]); };
@@ -367,11 +368,17 @@ test('collapsed sidebar has just one accessible SVG action while focused or paus
     assert.equal(buttons.length, 1);
     assert.equal(buttons[0].props['aria-label'], name);
     assert.equal(buttons[0].props.title, name);
-    assert.equal(node(buttons[0], n => n.type === 'svg').props['aria-hidden'], true);
+    const svg = node(buttons[0], n => n.type === 'svg');
+    assert.equal(svg.props['aria-hidden'], true);
+    assert.equal(svg.props.width, 18);
+    assert.equal(svg.props.height, 18);
     assert.equal(buttons[0].props['data-locked'], '');
     assert.equal(words(buttons[0]), '', 'compact action uses only the decorative icon');
-    const rule = [...f.styles][0].textContent.match(/\.eb-focus-rail\{([^}]+)\}/)[1];
-    for (const property of ['place-items:center', 'width:32px', 'height:32px', 'border:0']) assert.ok(rule.includes(property));
+    const sheet = [...f.styles][0].textContent;
+    const rule = sheet.match(/\.eb-focus-rail\{([^}]+)\}/)[1];
+    for (const property of ['place-items:center', 'width:36px', 'height:36px', 'border-radius:var(--dsw-radius-md,12px)', 'border:0']) assert.ok(rule.includes(property));
+    assert.ok(sheet.includes(':is(div,section):has(>.eb-focus-rail),:is(div,section):has(>*>.eb-focus-rail){flex-direction:column;align-items:center;gap:4px}'));
+    assert.ok(!sheet.includes(':has(>.eb-focus-entry)'));
     return buttons[0];
   }
   action('Show all sessions').props.onClick();
@@ -380,6 +387,44 @@ test('collapsed sidebar has just one accessible SVG action while focused or paus
   action('Back to AGY focus').props.onClick();
   assert.ok(f.slots['sidebar.workspaces']);
   assert.deepEqual(writes(f), []);
+});
+
+test('focused auto-open waits for sessions.list hydration without throwing unknown session', async () => {
+  let listState = { phase: 'pending', ids: [], byId: {} };
+  const sessions = { list: { subscribe: () => () => {}, getSnapshot: () => listState } };
+  const f = fixture('en', { hash: '#agy=AGY-42', sessions });
+  f.respond({ ...status, authorizedSessions: [{ ...authorized, boundTo: { conversationId: 'AGY-42' } }], agyConversations: [{ id: 'AGY-42' }] });
+  const sidebar = f.instance(f.slots['sidebar.workspaces']({ wide: true }));
+  sidebar.commit(); await settle();
+  const pendingView = sidebar.commit();
+  assert.deepEqual(f.opened, []);
+  assert.equal(node(pendingView, n => n.props.role === 'alert'), undefined);
+
+  listState = { phase: 'ready', ids: [], byId: {} };
+  const absentView = sidebar.commit();
+  assert.deepEqual(f.opened, []);
+  assert.equal(node(absentView, n => n.props.role === 'alert'), undefined);
+
+  listState = { phase: 'ready', ids: ['allowed'], byId: { allowed: { sessionId: 'allowed' } } };
+  const readyView = sidebar.commit();
+  assert.deepEqual(f.opened, ['allowed']);
+  assert.equal(node(readyView, n => n.props.role === 'alert'), undefined);
+  sidebar.commit();
+  assert.deepEqual(f.opened, ['allowed']);
+  sidebar.unmount();
+
+  let listState2 = { phase: 'pending', ids: [], byId: {} };
+  const sessions2 = { list: { subscribe: () => () => {}, getSnapshot: () => listState2 } };
+  const f2 = fixture('en', { hash: '#agy=AGY-42', sessions: sessions2 });
+  f2.respond({ ...status, authorizedSessions: [{ ...authorized, boundTo: { conversationId: 'AGY-42' } }], agyConversations: [{ id: 'AGY-42' }] });
+  const sidebar2 = f2.instance(f2.slots['sidebar.workspaces']({ wide: true, useRemoteAccess: () => true }));
+  sidebar2.commit(); await settle();
+  button(sidebar2.commit(), f2.dictionaries.en.focusNew).props.onClick();
+  assert.equal(f2.starts(), 1);
+  listState2 = { phase: 'ready', ids: ['allowed'], byId: { allowed: { sessionId: 'allowed' } } };
+  sidebar2.commit();
+  assert.deepEqual(f2.opened, []);
+  sidebar2.unmount();
 });
 
 test('AGY picker displays plain titles, collision-only ID suffixes, and full ID fallback', async () => {

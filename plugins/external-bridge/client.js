@@ -358,10 +358,11 @@ window.__ModuleLoader__.load({
 .eb-focus-chooser{width:min(390px,calc(100% - 24px));max-height:calc(100dvh - 24px);box-sizing:border-box;overflow:auto;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);border-radius:12px}
 .eb-focus-chooser::backdrop{background:var(--dsw-alias-bg-overlay)}
 .eb-focus-entry{margin:4px;min-width:30px}
-.eb-focus-rail{display:grid;place-items:center;flex:none;width:32px;height:32px;margin:0 auto;padding:0;border:0;border-radius:8px;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer}
-.eb-focus-rail[data-locked]{color:var(--dsw-alias-brand-primary);background:color-mix(in srgb,var(--dsw-alias-brand-primary) 10%,transparent)}
-.eb-focus-rail:hover{background:var(--dsw-alias-bg-layer-2)}
-.eb-focus-rail:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
+:is(div,section):has(>.eb-focus-rail),:is(div,section):has(>*>.eb-focus-rail){flex-direction:column;align-items:center;gap:4px}
+.eb-focus-rail{display:grid;place-items:center;flex:none;width:36px;height:36px;margin:4px 2px;padding:0;border:0;border-radius:var(--dsw-radius-md,12px);background:transparent;color:var(--dsw-alias-label-primary);cursor:pointer}
+.eb-focus-rail[data-locked]{color:var(--dsw-alias-brand-primary);background:color-mix(in srgb,var(--dsw-alias-brand-primary) 12%,transparent)}
+.eb-focus-rail:hover{background:var(--dsw-alias-interactive-bg-hover,var(--dsw-alias-bg-layer-2))}
+.eb-focus-rail:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:-2px}
 .eb-focus-list{gap:6px}
 .eb-focus-list .eb-item{padding:8px}
 .eb-focus-list .eb-item[data-active=true]{border-color:var(--dsw-alias-brand-primary);box-shadow:inset 3px 0 0 var(--dsw-alias-brand-primary);background:color-mix(in srgb,var(--dsw-alias-brand-primary) 8%,transparent)}
@@ -419,6 +420,9 @@ window.__ModuleLoader__.load({
       const next = window.location.pathname + window.location.search + (fields.length ? '#' + fields.join('&') : '');
       window.history.replaceState(window.history.state, '', next);
     }
+
+    const noopSubscribe = () => () => {};
+    const noSessionList = () => null;
 
     function createActiveSession() {
       let current = null;
@@ -594,7 +598,7 @@ window.__ModuleLoader__.load({
         h('button', { type: 'button', className: wide ? 'eb-btn eb-focus-entry' : 'eb-focus-rail', ref: trigger, title: text, 'aria-label': text,
           'data-locked': !wide && locked ? '' : undefined,
           onClick: () => active ? focus.showAll() : locked ? focus.resume() : setOpen(true) }, wide ? text
-          : h('svg', { width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.75,
+          : h('svg', { width: 18, height: 18, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.75,
             strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true, focusable: 'false' },
             h('path', { d: 'M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3' }),
             h('circle', { cx: 12, cy: 12, r: 3 }))),
@@ -630,9 +634,13 @@ window.__ModuleLoader__.load({
             h('button', { type: 'button', className: 'eb-btn', onClick: close }, t('focusCancel')))));
     }
 
-    function FocusedSidebar({ focus, activeSession, uiWorkspace, wide, useSectionScroller, useRemoteAccess, t }) {
+    function FocusedSidebar({ focus, activeSession, uiWorkspace, sessions, wide, useSectionScroller, useRemoteAccess, t }) {
       const id = React.useSyncExternalStore(focus.subscribe, focus.get);
       const activeSessionId = React.useSyncExternalStore(activeSession.subscribe, activeSession.get);
+      const sessionList = React.useSyncExternalStore(
+        sessions?.list?.subscribe ?? noopSubscribe,
+        sessions?.list?.getSnapshot ?? noSessionList,
+      );
       const scroller = (useSectionScroller ?? (() => null))();
       const canStart = (useRemoteAccess ?? (() => false))('session/create');
       const revision = React.useSyncExternalStore(focus.subscribe, focus.getRevision);
@@ -654,13 +662,16 @@ window.__ModuleLoader__.load({
       const openSession = (sessionId) => {
         if (!current()) return;
         opened.current = revision;
-        try { uiWorkspace.openSession(sessionId); }
-        catch (cause) { change({ error: cause.message }); }
+        try {
+          uiWorkspace.openSession(sessionId);
+          setOperation(previous => previous?.revision === revision && previous.error ? { ...previous, error: '' } : previous);
+        } catch (cause) { change({ error: cause.message }); }
       };
+      const matchReady = !sessionList || Boolean(matchId && sessionList.byId?.[matchId]);
       React.useEffect(() => {
-        if (opened.current === revision || !matchId || error || pending) return;
+        if (opened.current === revision || !matchId || error || pending || !matchReady) return;
         openSession(matchId);
-      }, [uiWorkspace, revision, matchId, error, pending]);
+      }, [uiWorkspace, revision, matchId, error, pending, matchReady]);
       React.useEffect(() => () => resolution.current?.abort(), []);
       async function mutate(path, payload) {
         if (!current() || resolution.current) return;
@@ -1367,7 +1378,7 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'locale', 'uiConversation', 'uiWorkspace'],
+      inject: ['slots', 'locale', 'uiConversation', 'uiWorkspace', 'sessions'],
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(NS, dictionaries), 'external-bridge: locale');
         const t = ctx.locale.bind(NS);
@@ -1399,7 +1410,7 @@ window.__ModuleLoader__.load({
             if (!id) { dispose?.(); dispose = undefined; return; }
             // Shadow just the single render cell; the native occupant keeps its child declarations.
             dispose ??= ctx.slots.register({ name: 'sidebar.workspaces', priority: -1, locale: NS },
-              (props) => h(FocusedSidebar, { ...props, focus, activeSession, uiWorkspace: ctx.uiWorkspace, t }));
+              (props) => h(FocusedSidebar, { ...props, focus, activeSession, uiWorkspace: ctx.uiWorkspace, sessions: ctx.sessions, t }));
           };
           const unsubscribe = focus.subscribe(update);
           try { update(); } catch (cause) { unsubscribe(); throw cause; }
