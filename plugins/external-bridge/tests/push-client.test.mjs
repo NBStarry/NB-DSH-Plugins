@@ -113,6 +113,45 @@ const words = (root) => [...tree(root)].filter((x) => typeof x === 'string').joi
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 const submit = (form) => form.props.onSubmit({ preventDefault() {} });
 
+for (const lang of ['en', 'zh']) test(`focused bind picker groups by project and responds to hash changes (${lang})`, async () => {
+  const f = fixture(lang, { hash: '#agy=AGY-42' });
+  const row = (sessionId, project, extra) => ({ ...authorized, sessionId, title: sessionId, project, ...extra });
+  const rows = [row('z-first', 'Zulu'), row('no-project', null), row('b-first', 'Beta'),
+    row('a-first', 'Alpha'), row('z-second', ' zULu '), row('archived', 'Beta', { archived: true }),
+    row('archived-bound', 'Zulu', { archived: true, boundTo: { conversationId: 'AGY-42' } }),
+    row('already-bound', 'Zulu', { boundTo: { conversationId: 'AGY-42' } })];
+  const agyConversations = [{ id: 'AGY-42', projectName: '  zULU ' }, { id: 'AGY-43', projectName: 'beta' }];
+  f.respond({ ...status, authorizedSessions: rows, agyConversations });
+  const sidebar = f.instance(f.slots['sidebar.workspaces']({ wide: true }));
+  sidebar.commit(); await settle();
+  const select = () => node(node(sidebar.commit(), n => n.type === 'form'), n => n.type === 'select');
+  const groups = () => select().children.filter(n => n.type === 'optgroup');
+  const values = group => group.children.filter(n => n.type === 'option').map(n => n.props.value);
+  const other = lang === 'en' ? 'Other projects' : '其他项目';
+  assert.equal(f.dictionaries[lang].focusOtherProject, other);
+  assert.deepEqual(Object.keys(f.dictionaries.en).sort(), Object.keys(f.dictionaries.zh).sort());
+  assert.deepEqual(groups().map(n => n.props.label), ['Zulu', 'Alpha', 'Beta', other]);
+  assert.doesNotMatch(words(sidebar.render()), /archived-bound/);
+  assert.deepEqual(groups().map(values), [['z-first', 'z-second'], ['a-first'], ['b-first'], ['no-project']]);
+  assert.equal(select().children.find(n => n.type === 'option').props.value, '');
+  const reads = f.calls.length;
+  f.setHash('#agy=AGY-43');
+  assert.deepEqual(groups().map(n => n.props.label), ['Beta', 'Alpha', 'Zulu', other]);
+  assert.deepEqual(groups().map(values), [['b-first'], ['a-first'], ['z-first', 'z-second', 'already-bound'], ['no-project']]);
+  assert.equal(f.calls.length, reads);
+  sidebar.unmount();
+});
+
+test('focused bind picker remains flat when an older Host omits projects', async () => {
+  const f = fixture('en', { hash: '#agy=AGY-42' });
+  f.respond({ ...status, authorizedSessions: [authorized, { ...authorized, sessionId: 'second' }] });
+  const sidebar = f.instance(f.slots['sidebar.workspaces']({ wide: true }));
+  sidebar.commit(); await settle();
+  const select = node(node(sidebar.commit(), n => n.type === 'form'), n => n.type === 'select');
+  assert.deepEqual(select.children.map(n => [n.type, n.props.value]), [['option', ''], ['option', 'allowed'], ['option', 'second']]);
+  sidebar.unmount();
+});
+
 test('AGY focus is tab-local, rejects invalid or duplicate hash parameters, and opens only the authorized match', async () => {
   const key = 'dsh.external-bridge.agyFocus';
   const tab = new Map();

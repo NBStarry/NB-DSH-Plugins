@@ -33,6 +33,7 @@ window.__ModuleLoader__.load({
         focusNew: '新建会话',
         focusSession: '已授权的 DSH 会话',
         focusSelectSession: '请选择要绑定的 DSH 会话',
+        focusOtherProject: '其他项目',
         focusBind: '绑定',
         focusUnbind: '解除绑定',
         focusForce: '确认改绑',
@@ -188,6 +189,7 @@ window.__ModuleLoader__.load({
         focusNew: 'New session',
         focusSession: 'Authorized DSH session',
         focusSelectSession: 'Choose a DSH session to bind',
+        focusOtherProject: 'Other projects',
         focusBind: 'Bind',
         focusUnbind: 'Unbind',
         focusForce: 'Confirm rebind',
@@ -643,7 +645,7 @@ window.__ModuleLoader__.load({
       };
       const opened = React.useRef(null);
       const resolution = React.useRef(null);
-      const rows = data?.authorizedSessions ?? [];
+      const rows = (data?.authorizedSessions ?? []).filter(row => !row.archived);
       const matches = id ? rows.filter(row => row.boundTo?.conversationId === id) : [];
       const matchId = matches.length === 1 ? matches[0].sessionId : null;
       const viewingOutsideFocus = data && activeSessionId && !matches.some(row => row.sessionId === activeSessionId);
@@ -684,6 +686,26 @@ window.__ModuleLoader__.load({
       const bindable = rows.filter(row => row.boundTo?.conversationId !== id);
       const selectedRow = bindable.find(row => row.sessionId === selected);
       if (!id || !wide) return null;
+
+      const projectName = value => typeof value === 'string' ? value.trim() : '';
+      const preferredProject = projectName(data?.agyConversations?.find(row => row.id === id)?.projectName).toLowerCase();
+      const projects = new Map();
+      const ungrouped = [];
+      for (const row of bindable) {
+        const option = h('option', { key: row.sessionId, value: row.sessionId,
+          title: row.boundTo ? agyFullLabel(row.boundTo) : row.sessionId },
+        (row.title || row.sessionId) + (row.boundTo ? ' · ' + t('focusBound') + ': ' + agyLabel(row.boundTo) : ''));
+        const label = projectName(row.project);
+        if (!label) { ungrouped.push(option); continue; }
+        const key = label.toLowerCase();
+        if (!projects.has(key)) projects.set(key, { label, options: [] });
+        projects.get(key).options.push(option);
+      }
+      const bindingOptions = projects.size ? [...projects].sort(([left, a], [right, b]) =>
+        Number(right === preferredProject) - Number(left === preferredProject)
+        || a.label.localeCompare(b.label, undefined, { sensitivity: 'base' }))
+        .map(([key, group]) => h('optgroup', { key: 'project:' + key, label: group.label }, group.options)) : ungrouped;
+      if (projects.size && ungrouped.length) bindingOptions.push(h('optgroup', { key: 'ungrouped', label: t('focusOtherProject') }, ungrouped));
       return h('section', { className: 'eb-root eb-focus', ref: scroller?.bindScrollerRef, 'aria-label': t('focusTitle') },
         h('h2', { className: 'eb-title' }, t('focusTitle')),
         h(AgySelect, { rows: data?.agyConversations, selected: id, setSelected: focus.set, fallbackId: id,
@@ -725,8 +747,7 @@ window.__ModuleLoader__.load({
         } },
           h('label', { className: 'eb-field' }, t('focusSession'), h('select', { value: selected, disabled: busy || Boolean(conflict),
             onChange: event => change({ selected: event.target.value, conflict: null, error: '' }) },
-          h('option', { value: '' }, t('focusSelectSession')), bindable.map(row => h('option', { key: row.sessionId, value: row.sessionId, title: row.boundTo ? agyFullLabel(row.boundTo) : row.sessionId },
-            (row.title || row.sessionId) + (row.boundTo ? ' · ' + t('focusBound') + ': ' + agyLabel(row.boundTo) : ''))))),
+           h('option', { value: '' }, t('focusSelectSession')), bindingOptions)),
           h('button', { type: 'submit', className: 'eb-btn eb-btn-primary', disabled: busy || Boolean(conflict || error) || !selectedRow },
             t(selectedRow?.boundTo ? 'focusRebind' : 'focusBind'))),
         conflict && h(RebindConfirm, { conflict, t, cancel: () => change({ conflict: null }),

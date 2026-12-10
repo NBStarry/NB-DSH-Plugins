@@ -345,6 +345,72 @@ test('cold session without a title reuses a successful empty result', async t =>
   assert.equal(reads, 1);
 });
 
+test('authorized workspaces expose only normalized project labels and retain archived rows', async t => {
+  const f = await fixture(t);
+  const records = [
+    [sessionId, '/SYNTHETIC-CWD/title-fallback'],
+    ['path-project', '/SYNTHETIC-CWD/ignored'],
+    ['live-project', '/SYNTHETIC-CWD/live-repo/'],
+    ['archived-project', '/SYNTHETIC-CWD/archive'],
+    ['no-project', '/'],
+  ];
+  for (const [id, cwd] of records) {
+    f.liveAgents.set(id, { ...f.agent1, id, session: { ...f.agent1.session, id, header: { id, cwd } } });
+    assert.equal((await grant(f, { sessionId: id })).status, 200);
+  }
+  f.ctx.workspaceRegistry.list = () => [
+    { id: 'titled', title: '  Explicit label  ', path: '/SYNTHETIC-WORKSPACE/ignored', sessionIds: [sessionId] },
+    { id: 'without-title', title: '   ', path: '/SYNTHETIC-WORKSPACE/path-repo/', sessionIds: ['path-project'] },
+    { id: 'archive', title: 'Archived label', path: '/SYNTHETIC-WORKSPACE/archived', sessionIds: ['archived-project'] },
+  ];
+  f.ctx.workspaceRegistry.archivedSessionIds = ['archived-project'];
+  const reply = await getStatus(f);
+  assert.equal(reply.status, 200);
+  const labels = reply.data.authorizedSessions.map(({ sessionId, project, archived }) => [sessionId, project, archived]);
+  assert.deepEqual(labels, [[sessionId, 'Explicit label', false], ['path-project', 'path-repo', false], ['live-project', 'live-repo', false],
+    ['archived-project', null, true], ['no-project', null, false]]);
+  assert.doesNotMatch(JSON.stringify(reply.data.authorizedSessions), /SYNTHETIC-(WORKSPACE|CWD)/);
+});
+
+test('private sync validates projectName and preserves it across newer binding and peer metadata', async t => {
+  const f = await fixture(t);
+  await grant(f);
+  const candidate = { id: alpha.conversationId, title: 'Older candidate', surface: alpha.surface, updateTime: 1, projectName: 'Fixture project' };
+  for (const fields of [{ projectName: {} }, { projectName: null }, { projectName: '  ' }, { projectName: '/SYNTHETIC-PATH' },
+    { path: '/SYNTHETIC-PATH' }, { permissionGrants: ['SYNTHETIC-GRANT'] }]) {
+    const rejection = await wireRpc(f, 'agy_conversations_sync', { conversations: [{ ...candidate, ...fields }] });
+    assert.equal(rejection.status, 400);
+    assert.doesNotMatch(JSON.stringify(rejection.body), /SYNTHETIC-(PATH|GRANT)/);
+  }
+  const diagnostic = { id: 'long-name', surface: 'ide', projectName: 'Release '.repeat(20) + 'eyJ' + 'abc'.repeat(40) + '.fixture.signature' };
+  const upload = await wireRpc(f, 'agy_conversations_sync', { conversations: [candidate, diagnostic] });
+  assert.equal(upload.status, 200);
+  const safeName = (await getStatus(f)).data.agyConversations.find(row => row.id === diagnostic.id).projectName;
+  assert.ok(safeName.length <= 120);
+  assert.match(safeName, /^Release /);
+  assert.doesNotMatch(safeName, /eyJ|fixture\.signature/);
+  assert.equal((await bind(f, alpha)).status, 200);
+  const assertProject = async () => {
+    const data = (await getStatus(f)).data;
+    const matches = data.agyConversations.filter(row => row.id === alpha.conversationId);
+    assert.equal(matches.length, 1);
+    assert.equal(matches[0].projectName, candidate.projectName);
+    assert.equal(matches[0].title, alpha.title);
+    assert.deepEqual((await view(f)).agyConversations, data.agyConversations);
+  };
+  await assertProject();
+  await send(f, alpha);
+  const incoming = f.agent1.steered.at(-1);
+  for (const [type, data] of [['turn/start', { turn: 2 }], ['user/message', incoming]]) {
+    const event = { type, data, seq: f.agent1.session.seq, time: Date.now(), surfaceOp: 'append' };
+    f.events.push(event);
+    for (const listener of f.listeners.get('session/event')) listener(f.agent1.session, event);
+  }
+  const data = (await getStatus(f)).data;
+  assert.ok(data.authorizedSessions[0].recentPeers.some(row => row.conversationId === alpha.conversationId));
+  await assertProject();
+});
+
 test('private sync admits only bounded candidate metadata and has no MCP entry', async t => {
   const f = await fixture(t);
   assert.equal((await grant(f, { bindTo: alpha })).status, 200);
@@ -362,7 +428,7 @@ test('private sync admits only bounded candidate metadata and has no MCP entry',
   assert.ok(status.agyConversations.length <= 61, 'limit synced records, allowing the separate bound record');
   assert.equal(new Set(status.agyConversations.map(row => row.id)).size, status.agyConversations.length);
   assert.ok(status.agyConversations.some(row => row.id === alpha.conversationId));
-  assert.deepEqual(status.agyConversations.find(row => row.id === candidate.id), candidate);
+  assert.deepEqual(status.agyConversations.find(row => row.id === candidate.id), { ...candidate, projectName: null });
   assert.deepEqual((await view(f)).agyConversations, status.agyConversations);
   assert.doesNotMatch(JSON.stringify([status, await stored(f)]), new RegExp(hidden));
   assert.doesNotMatch(JSON.stringify(await stored(f)), /AGY-extra-/);

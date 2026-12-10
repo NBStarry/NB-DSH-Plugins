@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -152,26 +152,61 @@ async function fixture(t, custom = 'Original title', surface = 'app') {
   return f;
 }
 
+test('project reader accepts only owner-controlled regular 64 KiB metadata files', async t => {
+  const { createProjectNameReader } = await import('../push-sidecar.mjs');
+  const dir = await mkdtemp(join(await realpath('/tmp'), 'dsh-project-reader-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const config = join(dir, 'config'), projects = join(config, 'projects');
+  await mkdir(projects, { recursive: true });
+  const valid = join(projects, 'valid.json');
+  const data = JSON.stringify({ name: 'Fixture project', path: '/SYNTHETIC-PROJECT-PATH', permissionGrants: ['SYNTHETIC-GRANT'] });
+  await writeFile(valid, data, { mode: 0o644 });
+  await chmod(valid, 0o644);
+  for (const id of ['.leading', '_leading', '-leading']) await writeFile(join(projects, id + '.json'), data);
+  await writeFile(join(projects, 'path-name.json'), JSON.stringify({ name: '/SYNTHETIC-PROJECT-PATH' }));
+  await writeFile(join(config, 'outside.json'), data);
+  await symlink(valid, join(projects, 'symlink.json'));
+  await writeFile(join(projects, 'writable.json'), data);
+  await chmod(join(projects, 'writable.json'), 0o666);
+  await writeFile(join(projects, 'oversized.json'), JSON.stringify({ name: 'Fixture project', junk: 'x'.repeat(64 * 1024) }));
+  await writeFile(join(projects, 'without-name.json'), JSON.stringify({ path: '/SYNTHETIC-PROJECT-PATH', permissionGrants: ['SYNTHETIC-GRANT'] }));
+  for (const env of [{ ANTIGRAVITY_CONFIG_DIR: config }, { ANTIGRAVITY_APP_DATA_DIR: join(dir, 'app-data') }]) {
+    const read = createProjectNameReader(env);
+    for (const id of ['valid', '.leading', '_leading', '-leading']) assert.equal(await read(id), 'Fixture project', id);
+    for (const invalid of ['symlink', '../outside', './valid', '.', '..', 'writable', 'oversized', 'without-name', 'path-name']) {
+      assert.equal(await read(invalid), undefined, invalid);
+    }
+  }
+  const read = createProjectNameReader({ ANTIGRAVITY_CONFIG_DIR: join(dir, 'missing'), ANTIGRAVITY_APP_DATA_DIR: join(dir, 'app-data') });
+  assert.equal(await read('valid'), undefined, 'explicit configuration directory wins');
+});
+
 test('sidecar discovery sends one metadata page on the private socket and no credentials or content to logs', async t => {
   const f = await fixture(t, null, 'ide');
   f.snapshot = empty;
   const hidden = 'SYNTHETIC_BODY_NOT_FOR_DSH';
   const updateTime = '2026-01-02T03:04:05Z';
+  const config = join(f.dir, 'synthetic-config');
+  await mkdir(join(config, 'projects'), { recursive: true });
+  await writeFile(join(config, 'projects', 'fixture-project-id.json'), JSON.stringify({
+    name: 'Fixture project', path: '/SYNTHETIC-PROJECT-PATH', permissionGrants: ['SYNTHETIC-GRANT'],
+  }), { mode: 0o644 });
   f.conversations = { nextPageToken: hidden, conversations: [
-    { id, surface: 'app', body: hidden, csrf, annotations: { title: 'Explicit title', body: hidden },
+    { id, surface: 'app', body: hidden, csrf, metadata: { projectId: 'fixture-project-id', path: '/SYNTHETIC-PROJECT-PATH' },
+      annotations: { title: 'Explicit title', body: hidden },
       state: { summary: hidden, runState: 'RUN_STATE_RUNNING', updateTime, payload: hidden } },
     { id, annotations: { title: 'Duplicate ignored' } },
-    { id: 'automatic', state: { summary, runState: 'RUN_STATE_IDLE' } },
+    { id: 'automatic', metadata: { projectId: '../outside' }, state: { summary, runState: 'RUN_STATE_IDLE' } },
   ] };
-  const stop = f.start();
+  const stop = f.start({ ANTIGRAVITY_CONFIG_DIR: config });
   await f.until(() => f.synced?.length, 'metadata not synchronized');
   await stop();
   assert.equal(f.listReads, 1);
   assert.deepEqual(f.synced, [{ conversations: [
-    { id, surface: 'ide', title: 'Explicit title', runState: 'RUN_STATE_RUNNING', updateTime },
+    { id, surface: 'ide', title: 'Explicit title', runState: 'RUN_STATE_RUNNING', updateTime, projectName: 'Fixture project' },
     { id: 'automatic', surface: 'ide', title: summary, runState: 'RUN_STATE_IDLE' },
   ] }]);
-  assert.doesNotMatch(f.stderr(), /synthetic-title-csrf|synthetic-sidecar-title-token|SYNTHETIC_BODY_NOT_FOR_DSH/);
+  assert.doesNotMatch(f.stderr(), /synthetic-title-csrf|synthetic-sidecar-title-token|SYNTHETIC_BODY_NOT_FOR_DSH|SYNTHETIC-(PROJECT-PATH|GRANT)/);
 });
 
 test('sidecar discovery discards malformed metadata without disabling the private push worker', async t => {

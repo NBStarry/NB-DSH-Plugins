@@ -4,6 +4,7 @@ import { constants } from 'node:fs';
 import { access, lstat, open, realpath, rename, unlink } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { isRelaySurface, validConversationId } from './push-transport.js';
+import { peerTitle } from './push-content.js';
 
 export const WAIT_PREFIX = '⏳[DSH] ';
 export const INPUT_PREFIX = '⚠️[DSH] ';
@@ -20,7 +21,14 @@ const CONVERSATION_LIMIT = 60;
 const RUN_STATES = ['RUN_STATE_UNSPECIFIED', 'RUN_STATE_IDLE', 'RUN_STATE_RUNNING', 'RUN_STATE_CANCELLING'];
 const RFC3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
 
-export function conversationTitles(address, token) {
+export const validProjectId = id => typeof id === 'string' && id.length > 0 && id.length <= 128 && id !== '.' && id !== '..' && !/[^A-Za-z0-9._-]/.test(id);
+export function safeProjectName(value) {
+  if (typeof value !== 'string' || /[\\/\0]/.test(value)) return;
+  const name = peerTitle(value.trim());
+  return name && name !== '.' && name !== '..' && !/^[A-Za-z]:/.test(name) ? name : undefined;
+}
+
+export function conversationTitles(address, token, { resolveProjectName } = {}) {
   const match = typeof address === 'string' && /^(127\.0\.0\.1|localhost|\[::1\]):([1-9][0-9]{0,4})$/.exec(address);
   if (!match || match[0] !== address || Number(match[2]) > 65535 || typeof token !== 'string' ||
       token.length > 1024 || !token || /[^\x21-\x7e]/.test(token)) throw invalid();
@@ -65,13 +73,16 @@ export function conversationTitles(address, token) {
   // Antigravity 2.37's bundled local API guide specifies recent-first ordering and this single-page response.
   async function listConversations(surface, signal) {
     if (!isRelaySurface(surface)) throw invalid();
+    const deadline = AbortSignal.timeout(3000);
+    signal = signal ? AbortSignal.any([signal, deadline]) : deadline;
     const reply = await request('ListConversations', { pageSize: CONVERSATION_LIMIT }, signal);
     if (!record(reply) || !Array.isArray(reply.conversations) ||
         (reply.nextPageToken !== undefined && typeof reply.nextPageToken !== 'string')) throw invalid();
-    const rows = new Map();
+    const rows = new Map(), projects = new Map();
     for (const row of reply.conversations.slice(0, CONVERSATION_LIMIT)) {
       if (!record(row) || !validConversationId(row.id) ||
           (row.annotations !== undefined && !record(row.annotations)) ||
+          (row.metadata !== undefined && !record(row.metadata)) ||
           (row.state !== undefined && !record(row.state))) throw invalid();
       const custom = row.annotations?.title;
       const display = custom || row.state?.summary;
@@ -81,8 +92,33 @@ export function conversationTitles(address, token) {
           (runState !== undefined && !RUN_STATES.includes(runState)) ||
           (updateTime !== undefined && (typeof updateTime !== 'string' || !RFC3339.test(updateTime) || !(Date.parse(updateTime) >= 0)))) throw invalid();
       const title = display?.replace(/[\p{Cc}\u2028\u2029]/gu, ' ').trim().slice(0, 120);
-      if (!rows.has(row.id)) rows.set(row.id, { id: row.id, surface,
-        ...(title ? { title } : {}), ...(runState === undefined ? {} : { runState }), ...(updateTime === undefined ? {} : { updateTime }) });
+      if (!rows.has(row.id)) {
+        rows.set(row.id, { id: row.id, surface,
+          ...(title ? { title } : {}), ...(runState === undefined ? {} : { runState }), ...(updateTime === undefined ? {} : { updateTime }) });
+        if (validProjectId(row.metadata?.projectId)) projects.set(row.id, row.metadata.projectId);
+      }
+    }
+    if (typeof resolveProjectName === 'function' && projects.size) {
+      const names = new Map();
+      let abort;
+      try {
+        await Promise.race([new Promise((_, reject) => {
+          abort = () => reject(invalid());
+          if (signal.aborted) abort();
+          else signal.addEventListener('abort', abort, { once: true });
+        }), (async () => {
+          for (const [id, projectId] of projects) {
+            if (signal.aborted) return;
+            if (!names.has(projectId)) {
+              let name;
+              try { name = safeProjectName(await resolveProjectName(projectId, signal)); } catch { /* The label is optional. */ }
+              names.set(projectId, name);
+            }
+            const projectName = names.get(projectId);
+            if (projectName) rows.get(id).projectName = projectName;
+          }
+        })()]);
+      } finally { signal.removeEventListener('abort', abort); }
     }
     return [...rows.values()];
   }

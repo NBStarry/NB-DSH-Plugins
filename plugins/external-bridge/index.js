@@ -5,10 +5,11 @@
  * waterfalls and session events for explicitly authorized sessions.
  */
 import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { bindingAddress, createBridgeStore, defaultBridgeDir, dshHome, pushConfig, sessionPush } from './store.js';
 import { bridgeError, createBridgeCore } from './core.js';
 import { createReversePush } from './reverse-push.js';
+import { peerTitle } from './push-content.js';
 import { isRelaySurface } from './push-transport.js';
 import { resolveSocketPath, startSocketServer } from './socket-server.js';
 
@@ -21,21 +22,26 @@ const PACKAGE_DIR = dirname(fileURLToPath(import.meta.url));
 const PUSH_METHODS = new Set(['push_pull', 'push_watch', 'push_ack', 'push_wait_state']);
 const AGY_LIMIT = 60;
 const RUN_STATES = ['unspecified', 'idle', 'running', 'cancelling'];
-const AGY_ROW_KEYS = new Set(['id', 'title', 'surface', 'runState', 'updateTime']);
+const AGY_ROW_KEYS = new Set(['id', 'title', 'surface', 'runState', 'updateTime', 'projectName']);
 const plain = value => value && typeof value === 'object' && !Array.isArray(value);
+const pathName = value => typeof value === 'string' ? basename(value.trim()) : '';
+const projectLabel = value => typeof value === 'string' && value.trim() !== '.' && value.trim() !== '..' &&
+  !/[\/\\\p{Cc}\u2028\u2029]/u.test(value) && !/^[A-Za-z]:/.test(value.trim()) ? peerTitle(value.trim()) ?? null : null;
 
 function agyMetadata(row) {
   const invalid = () => bridgeError('INVALID_REQUEST', 'Invalid AGY conversation metadata');
   if (!plain(row) || Object.keys(row).some(key => !AGY_ROW_KEYS.has(key))) throw invalid();
-  const { id, title, surface, runState, updateTime } = row;
+  const { id, title, surface, runState, updateTime, projectName } = row;
   if (!isRelaySurface(surface) || id === undefined) throw invalid();
+  const project = projectLabel(projectName);
+  if (projectName !== undefined && !project) throw invalid();
   const peer = bindingAddress({ conversationId: id, title, surface }, 'AGY conversation metadata');
   const state = typeof runState === 'string' ? runState.replace(/^RUN_STATE_/, '').toLowerCase()
     : Number.isInteger(runState) ? RUN_STATES[runState] : undefined;
   if (runState !== undefined && !RUN_STATES.includes(state)) throw invalid();
   const time = typeof updateTime === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/.test(updateTime) ? Date.parse(updateTime) : updateTime;
   if (updateTime !== undefined && (!Number.isSafeInteger(time) || time < 0 || time > 8.64e15)) throw invalid();
-  return { id, title: peer.title ?? null, surface, runState: state ?? null, updateTime: time ?? null };
+  return { id, title: peer.title ?? null, surface, runState: state ?? null, updateTime: time ?? null, projectName: project };
 }
 
 function jsonResponse(status, payload) {
@@ -96,23 +102,32 @@ export function apply(ctx, config = {}) {
     const rows = params.conversations.map(agyMetadata);
     const surfaces = new Set(rows.map(row => row.surface));
     const perSurface = new Map();
-    for (const row of [...sidecarRows.filter(row => !surfaces.has(row.surface)), ...rows]) {
+    const newestFirst = [...sidecarRows.filter(row => !surfaces.has(row.surface)), ...rows]
+      .sort((a, b) => (b.updateTime ?? 0) - (a.updateTime ?? 0));
+    for (const row of newestFirst) {
       const key = JSON.stringify([row.surface, row.id]);
-      if (!perSurface.has(key) || (row.updateTime ?? 0) > (perSurface.get(key).updateTime ?? 0)) perSurface.set(key, row);
+      const prev = perSurface.get(key);
+      if (!prev) perSurface.set(key, row);
+      else if (!prev.projectName && row.projectName) perSurface.set(key, { ...prev, projectName: row.projectName });
     }
-    sidecarRows = [...perSurface.values()].sort((a, b) => (b.updateTime ?? 0) - (a.updateTime ?? 0)).slice(0, AGY_LIMIT);
+    sidecarRows = [...perSurface.values()].slice(0, AGY_LIMIT);
     return { accepted: true, count: sidecarRows.length };
   }
 
   function agyConversations() {
     const candidates = new Map();
+    const projectNames = new Map();
+    for (const row of sidecarRows) {
+      if (row.projectName && !projectNames.has(row.id)) projectNames.set(row.id, row.projectName);
+    }
     const merge = row => {
       const prev = candidates.get(row.id);
       const latest = (row.updateTime ?? 0) >= (prev?.updateTime ?? 0);
       const first = latest ? row : prev, second = latest ? prev : row;
       candidates.set(row.id, { id: row.id, title: first.title ?? second?.title ?? null,
         surface: first.surface ?? second?.surface ?? 'app', runState: first.runState ?? second?.runState ?? null,
-        updateTime: first.updateTime ?? second?.updateTime ?? null });
+        updateTime: first.updateTime ?? second?.updateTime ?? null,
+        projectName: projectNames.get(row.id) ?? null });
     };
     for (const id of store.authorizedSessionIds()) {
       if (core.isArchived(id)) continue;
@@ -178,6 +193,14 @@ export function apply(ctx, config = {}) {
   function buildUiStatus() {
     // Authorization, bindings and runtime state may all have changed while reading titles.
     const snap = store.snapshot();
+    const projects = new Map();
+    for (const workspace of ctx.workspaceRegistry?.list?.() ?? []) {
+      const project = projectLabel(workspace.title) ?? projectLabel(pathName(workspace.path));
+      if (!project) continue;
+      for (const id of workspace.sessionIds) {
+        if (Object.hasOwn(snap.authorizedSessions, id) && !projects.has(id)) projects.set(id, project);
+      }
+    }
     const sessions = [];
     for (const [sessionId, auth] of Object.entries(snap.authorizedSessions)) {
       const archived = core.isArchived(sessionId);
@@ -185,6 +208,8 @@ export function apply(ctx, config = {}) {
       sessions.push({
         sessionId,
         title: core.cachedTitle(sessionId),
+        archived,
+        project: archived ? null : projects.get(sessionId) ?? projectLabel(pathName(live?.session?.header?.cwd)),
         push: auth.push,
         ...push.describe(sessionId),
         live: Boolean(live),
