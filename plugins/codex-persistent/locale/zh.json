@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Codex 持续模式",
+    "description": "为当前 Codex 主会话中的 GPT-6.3 Astra 开启滚动截止时间和本地时钟工具。"
+  }
+}
