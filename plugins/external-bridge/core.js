@@ -1132,8 +1132,10 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
   // to this dispatch, also identifies a committed message arriving before its receipt.
   const memberSends = new Map();
   const selections = new Set();
-  function clearMemberSends(id) {
-    for (const { scope, abort } of selections) if (!id || scope.sessionId === id || scope.memberId === id) abort.abort();
+  function clearMemberSends(id, { preserveMemberSelections = false } = {}) {
+    for (const { scope, abort } of selections) {
+      if (!id || scope.sessionId === id || (!preserveMemberSelections && scope.memberId === id)) abort.abort();
+    }
     for (const [marker, x] of memberSends) if (!id || x.scope.sessionId === id || x.scope.memberId === id) {
       memberSends.delete(marker); x.abort.abort();
     }
@@ -1204,10 +1206,10 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
       throw unknown();
     }
   }
-  function releaseMembers(id, reason) {
+  function releaseMembers(id, reason, opts) {
     releaseInteractions(id, true);
     for (const set of waiters.values()) for (const w of [...set]) if (w.scope.memberId && (!id || w.scope.sessionId === id || w.scope.memberId === id)) w.cancel(reason);
-    clearMemberSends(id);
+    clearMemberSends(id, opts);
   }
   function release(id, includeRootWaiters, reason) {
     releaseInteractions(id);
@@ -1234,7 +1236,7 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     }
   };
   const onArchived = ids => { for (const id of ids) { dispatches.clear(id); releaseMembers(id, 'Session was archived'); } };
-  const onAgentDisposed = a => { if (a?.id) { dispatchDisposed(a); releaseMembers(a.id, 'Agent disposed'); } };
+  const onAgentDisposed = a => { if (a?.id) { dispatchDisposed(a); releaseMembers(a.id, 'Agent disposed', { preserveMemberSelections: true }); } };
 
   function onRevokeAll() {
     dispatches.clear();
@@ -1308,7 +1310,7 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
           const selection = { provider, model, ...(reasoningEffort !== undefined && { reasoningEffort }) };
           try {
             const saved = await teams.selectModel(s.memberId, selection, { kind: 'ancestor', agent: lead }, cancel);
-            if (cancel.aborted || !checkTeamScope(s) || saved?.provider !== provider || saved.model !== model ||
+            if (cancel.aborted || !checkTeamScope(s, { allowColdRoster: true }) || saved?.provider !== provider || saved.model !== model ||
                 saved.reasoningEffort !== reasoningEffort) throw bridgeError('PERSISTENCE_UNCONFIRMED', 'Selection not confirmed', 502);
             store.recordAudit({ action: 'mcp.team.select_model', sessionId: s.sessionId, ok: true });
             return { ...s, ...selection, saved: true };

@@ -21,9 +21,18 @@ function delegated(header) {
 }
 
 export function isEligibleRootAgent(ctx, agent) {
-  return !!agent && ctx.agents.get(agent.id) === agent && ctx.agents.roots().includes(agent)
-    && !delegated(agent.session?.header) && (agent.options?.subagentDepth ?? 0) === 0
-    && ctx.get('agentTeams')?.tryMembership?.(agent)?.role !== 'teammate';
+  if (!agent || ctx.agents.get(agent.id) !== agent) return false;
+  if (typeof ctx.agents.roots === 'function' && !ctx.agents.roots().includes(agent)) return false;
+  if (agent.parent || delegated(agent.session?.header) || (agent.options?.subagentDepth ?? 0) !== 0) return false;
+  if (ctx.get('agentTeams')?.tryMembership?.(agent)?.role === 'teammate') return false;
+  const subagents = ctx.get('subagents');
+  if (typeof subagents?.rootOf === 'function') {
+    try {
+      const root = subagents.rootOf(agent);
+      if (root && root !== agent) return false;
+    } catch {}
+  }
+  return true;
 }
 
 const projection = {

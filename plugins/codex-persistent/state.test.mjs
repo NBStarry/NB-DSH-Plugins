@@ -130,6 +130,17 @@ test('runtime rejects stale identities, non-roots, runtime depth, teammates and 
   live.delete(id);
   assert.equal((await state.setEnabled(id, true)).eligible, false);
   assert.equal(session.seq, 1);
+
+  // v0.3.0 AgentRegistry has get()/list() without roots(): root works while subagents.rootOf child is rejected.
+  const v030Root = { id: 'v030-root', session: { header: { id: 'v030-root' } } };
+  const v030Child = { id: 'v030-child', session: { header: { id: 'v030-child' } } };
+  const v030Map = new Map([[v030Root.id, v030Root], [v030Child.id, v030Child]]);
+  const v030Ctx = {
+    agents: { get: k => v030Map.get(k), list: () => [...v030Map.values()] },
+    get: name => name === 'subagents' ? { rootOf: a => a === v030Child ? v030Root : a } : undefined,
+  };
+  assert.equal(isEligibleRootAgent(v030Ctx, v030Root), true);
+  assert.equal(isEligibleRootAgent(v030Ctx, v030Child), false);
 });
 
 test('malformed or unrelated records do not grant access or poison the next fold', async t => {

@@ -450,6 +450,20 @@ test('model selection is scoped to the authorized ancestor, never sends a prompt
   await assert.rejects(h.rpc('team_select_model', { ...args, authority: 'user' }), { code: 'INVALID_REQUEST' });
   assert.equal((await h.rpc('team_select_model', args)).saved, true);
   assert.equal(attempts, 1);
+  // Cold maintenance restore disposes its temporary member Agent before selectModel returns;
+  // that disposal must not falsely abort the in-flight selection, while Lead disposal still must.
+  h.teams.selectModel = async (id, selection, _authority, signal) => {
+    h.core.onAgentDisposed({ id });
+    assert.equal(signal.aborted, false);
+    return selection;
+  };
+  assert.equal((await h.rpc('team_select_model', args)).saved, true);
+  h.teams.selectModel = async (_id, selection, _authority, signal) => {
+    h.core.onAgentDisposed({ id: h.lead.id });
+    assert.equal(signal.aborted, true);
+    return selection;
+  };
+  await assert.rejects(h.rpc('team_select_model', args), { code: 'UNAVAILABLE' });
   h.teams.selectModel = async () => { throw Object.assign(new Error('private details'), { code: 'PERSISTENCE_UNCONFIRMED' }); };
   await assert.rejects(h.rpc('team_select_model', args), { code: 'UNAVAILABLE' });
 });
