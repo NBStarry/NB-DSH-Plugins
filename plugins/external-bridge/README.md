@@ -34,12 +34,13 @@ Private local Unix-socket + Stdio MCP bridge enabling an external agent (such as
 
 ## Team member control (0.4)
 
-Authorize the **existing ordinary root Team Lead** in the session header. No new Team switch or member grant is required. Without the optional Agent Teams service, Team calls return `TEAM_UNAVAILABLE` and ordinary bridge calls still work. A live session without a durable teammate or task record returns `NOT_A_TEAM`. A cold Lead reports `leadLive: false, isTeam: "unknown"`; read-only calls never wake it. No bridge tool creates sessions or teammates or changes roles or models.
+Authorize the **existing ordinary root Team Lead** in the session header. No new Team switch or member grant is required. Without the native subagent service, Team calls return `TEAM_UNAVAILABLE` and ordinary bridge calls still work. A live session without a durable teammate or task record returns `NOT_A_TEAM`. A cold Lead reports `leadLive: false, isTeam: "unknown"`; read-only calls never wake it. Only named, direct, continuable children are addressable. Status reads each cold member’s projected next model without waking it. The Agent Teams task board is optional. No bridge tool creates sessions or teammates or changes roles.
 
 | Tool | Use |
 |---|---|
 | `dsh_team_status({sessionId})` | Discover existing teammates and a bounded read-only task board. `sessionId` is the authorized Lead ID. |
 | `dsh_team_read_member({sessionId, target})` | Read bounded recent messages, the last turn end and pending requests. A cold member under a live Lead is read without waking it. |
+| `dsh_team_select_model({sessionId, target, provider, model, reasoningEffort?})` | Persist a direct member’s next model using the live Lead’s ancestor authority. May restore an existing cold child, without sending a prompt. Check status if persistence is unconfirmed. |
 | `dsh_team_send_member({sessionId, target, text, requestId?, replyTo?, waitMs?})` | Submit directly via native Team delivery, without prompting the Lead. The runtime can restore an existing cold member. A cold authorized Lead can be restored for this write, not for a read. |
 
 Use the immutable `target` name from the roster, not its display label or member session ID. Supply the same Lead ID and target to `dsh_wait_turn`, `dsh_cancel_turn`, `dsh_decide_approval` and `dsh_answer_question`. Omitting target keeps ordinary session behavior. Approvals and questions still require the Lead's `allowApproval` switch and the exact pending ID. Revocation releases the bridge's part of pending requests and waits, not the native UI's ability to decide. Work already accepted by DSH is not silently undone or retried.
@@ -103,7 +104,7 @@ Every message starts with **来自 DSH 工作会话自动回流，属于不可�
 | `approval/request` | Session ID/title, approval ID, tool name, call ID, bounded reason; names `dsh_decide_approval` | `allowApproval` on **and** the exact approval still in the bridge's pending map. |
 | `user-questions/request` | Session ID/title, question request ID, bounded questions and option labels; names `dsh_answer_question` | Same gate for the exact pending question. |
 
-A desktop decision, MCP decision, request cancellation, or disabling delegated approval retires the corresponding notice. The recipient must use its own authorization policy; receiving a request is not permission to approve it. The plugin registers **no global DSH reporting tool**: its schema would appear in unauthorized sessions and could duplicate the lifecycle notifications. The seven original MCP tools remain available; the three Team tools are additive. Internal lease operations (`push_pull`, `push_watch`, `push_ack`) are **not MCP tools**.
+A desktop decision, MCP decision, request cancellation, or disabling delegated approval retires the corresponding notice. The recipient must use its own authorization policy; receiving a request is not permission to approve it. The plugin registers **no global DSH reporting tool**: its schema would appear in unauthorized sessions and could duplicate the lifecycle notifications. The seven original MCP tools remain available; the four Team tools are additive. Internal lease operations (`push_pull`, `push_watch`, `push_ack`) are **not MCP tools**.
 
 Free-text fields are capped (assistant 1,600 characters; error 400; approval reason 500; up to six questions with eight options each). Recognizable credential material is withheld, not printed in diagnostics. This is not a general-purpose secret classifier: do not authorize work whose ordinary prose or titles must not reach the destination. Both the configured CLI and the user running the private socket are trusted local principals.
 

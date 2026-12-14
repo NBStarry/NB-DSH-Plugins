@@ -57,7 +57,7 @@ test('non-App clients never see or call the helper; dsh_send preserves the origi
       sentAt: 175, elapsedMs: 0, errorCode: 'TRACKING_CAPACITY' };
   } });
   await mcp(frame('initialize', { protocolVersion: '2024-11-05' }));
-  assert.equal((await mcp(frame('tools/list'))).result.tools.length, 10);
+  assert.equal((await mcp(frame('tools/list'))).result.tools.length, 11);
   assert.equal((await call(mcp, statusTool, statusArgs)).isError, true);
   const args = { sessionId, text: 'PRIVATE_TEST_PROMPT', requestId: 'repeat-once', replyTo: explicit };
   const result = await call(mcp, 'dsh_send', args);

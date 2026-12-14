@@ -18,20 +18,8 @@ export function createReversePush(ctx, store, core) {
 
   function retired(id, parent) {
     const archived = ctx.workspaceRegistry?.archivedSessionIds;
-    if (Array.isArray(archived) && (archived.includes(id) || archived.includes(parent))) return true;
-    if (!parent) return false;
-    if (!store.isAuthorized(parent)) return true;
-    const lead = ctx.agents.get(parent);
-    if (!isOrdinaryLiveAgent(lead, parent)) return false;
-    try {
-      const teams = ctx.get?.('agentTeams') ?? ctx.agentTeams;
-      const role = teams?.tryMembership(lead);
-      if (role?.role !== 'lead' || role.root !== lead) return false;
-      const rows = teams.listMembers(lead);
-      if (!Array.isArray(rows) || !rows.some(row => row.id === parent && row.role === 'lead')) return false;
-      const match = rows.filter(row => row.id === id);
-      return !match.length || (match.length === 1 && match[0].role === 'teammate' && match[0].status === 'failed');
-    } catch { return false; }
+    return (Array.isArray(archived) && (archived.includes(id) || archived.includes(parent))) ||
+      (!!parent && !store.isAuthorized(parent));
   }
 
   function sweepCursors() {
@@ -47,6 +35,20 @@ export function createReversePush(ctx, store, core) {
         abort = () => resolve();
         signal.addEventListener('abort', abort, { once: true });
       });
+      const catalogs = new Map();
+      async function checkMember(id, parent) {
+        if (retired(id, parent)) { removals.set(id, () => retired(id, parent)); return; }
+        const lead = ctx.agents.get(parent);
+        if (!isOrdinaryLiveAgent(lead, parent)) return;
+        const service = ctx.get ? ctx.get('subagents') : ctx.subagents;
+        if (!service || service.rootOf(lead) !== lead) return;
+        if (!catalogs.has(lead)) catalogs.set(lead, service.listDescendants(parent, signal));
+        const rows = await catalogs.get(lead);
+        // Diagnostics also carry the child ID. Unreadable is not retired.
+        if (!signal.aborted && Array.isArray(rows) && !rows.some(r => r.id === id)) {
+          removals.set(id, () => ctx.agents.get(parent) === lead && memberParents.get(id) === parent);
+        }
+      }
       let next = 0;
       const inspect = async () => {
         while (next < ids.length && !signal.aborted && current === queue) {
@@ -54,7 +56,7 @@ export function createReversePush(ctx, store, core) {
           try {
             const live = ctx.agents.get(id);
             const known = memberParents.get(id);
-            if (known || retired(id)) { removals.set(id, () => retired(id, known)); continue; }
+            if (known || retired(id)) { await checkMember(id, known); continue; }
             if (store.isAuthorized(id)) continue;
             const persistence = ctx.get?.('sessionPersistence');
             if (!live && !persistence?.stat) continue;
@@ -68,7 +70,7 @@ export function createReversePush(ctx, store, core) {
               header.parentSession !== id && (header.delegationDepth === undefined || header.delegationDepth === 1)) {
               const parent = header.parentSession;
               if (current.hasCursor(id) && !memberParents.has(id)) memberParents.set(id, parent);
-              removals.set(id, () => retired(id, memberParents.get(id)));
+              await checkMember(id, parent);
             }
           } catch { /* An unavailable or unverifiable header does not retire a cursor. */ }
         }
@@ -107,12 +109,13 @@ export function createReversePush(ctx, store, core) {
     // A turn can settle and its agent can go cold while waiting. Never wake it.
     const logId = e.memberId ?? e.sessionId;
     const title = await core.readTitleSafe(e.sessionId, signal);
-    if (!ctx.agents.get(logId)) {
+    if (e.memberId && !ctx.agents.get(logId)) {
+      const binding = await core.resolveTeam(e.sessionId, e.target, signal);
+      if (!sameScope(binding.scope, e)) throw bridgeError('ABORTED', 'Ineligible member');
+    } else if (!ctx.agents.get(logId)) {
       const observation = await ctx.sessionQuery.observeSession(logId, { signal, projectionMode: 'none' });
       try {
-        const eligible = e.memberId ? core.teamHeader(observation.header, e) &&
-          (observation.source === 'prepared' || core.checkTeamScope(e)) : isOrdinaryHeader(observation.header, logId);
-        if (!eligible) throw bridgeError('ABORTED', 'Ineligible session');
+        if (!isOrdinaryHeader(observation.header, logId)) throw bridgeError('ABORTED', 'Ineligible session');
       } finally { observation[Symbol.dispose]?.(); }
     }
     return formatPush(e, title);

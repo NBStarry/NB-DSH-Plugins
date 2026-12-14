@@ -562,6 +562,7 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
         cwd: header?.cwd ?? null,
         status: sessionStatusOf(sessionId, liveAgent),
         live: Boolean(liveAgent),
+        ...(liveAgent ? { hasTeam: await team.hasTeam(sessionId, signal) } : {}),
         latestSeq,
         allowApproval: auth?.allowApproval === true,
         authorizedAt: auth?.authorizedAt ?? null,
@@ -571,7 +572,7 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     }
     assertEnabled();
     return { sessions: sessions.filter(row => store.isAuthorized(row.sessionId) && !isArchived(row.sessionId))
-      .map(row => ({ ...row, ...(row.live && isOrdinaryLiveAgent(ctx.agents.get(row.sessionId), row.sessionId) ? { hasTeam: team.hasTeam(row.sessionId) } : {}),
+      .map(row => ({ ...row,
         ...(describePush?.(row.sessionId) ?? { pushEnabled: false, recentPeers: [] }) })), push: push() };
   }
 
@@ -714,13 +715,14 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
         if (scope.memberId ? (!teamHeader(obs.header, scope) || (obs.source !== 'prepared' && !exact(teamScope(ctx.agents.get(id)) ?? {}, scope))) : !isOrdinaryHeader(obs.header, id)) {
           throw bridgeError('FORBIDDEN', 'Session is not an ordinary session', 403);
         }
-        events = obs.events ?? obs.snapshotEvents?.() ?? [];
+        events = obs.events ?? obs.snapshotEvents?.();
+        if (!Array.isArray(events)) throw bridgeError('UNAVAILABLE', 'Session observation does not expose events', 502);
         if (scope.memberId && obs.inheritedEventCount) events = events.slice(obs.inheritedEventCount);
       } finally {
         obs[Symbol.dispose]?.();
       }
     } else {
-      events = [];
+      throw bridgeError('UNAVAILABLE', 'Session observation unavailable', 502);
     }
     assertScope(scope);
     const summary = summarizeEvents(events, { sinceSeq, maxMessages, maxChars });
@@ -1129,7 +1131,9 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
   // The Team service controls message IDs. A fresh one-shot marker, available only
   // to this dispatch, also identifies a committed message arriving before its receipt.
   const memberSends = new Map();
+  const selections = new Set();
   function clearMemberSends(id) {
+    for (const { scope, abort } of selections) if (!id || scope.sessionId === id || scope.memberId === id) abort.abort();
     for (const [marker, x] of memberSends) if (!id || x.scope.sessionId === id || x.scope.memberId === id) {
       memberSends.delete(marker); x.abort.abort();
     }
@@ -1144,7 +1148,8 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     if (!x || x.at + REQUEST_ID_TTL_MS < now() || x.consumed || !exact(x.scope, scope) ||
         (x.messageId && x.messageId !== data.id)) return null;
     const leadName = team.leadName(scope);
-    if (!leadName || blocks[0].text !== 'Team message from ' + leadName + ':') return null;
+    if (!leadName || (blocks[0].text !== 'Agent ' + leadName + ' sent a message: ' &&
+        blocks[0].text !== 'Team message from ' + leadName + ':')) return null;
     x.consumed = true; x.messageId = data.id;
     if (x.accepted) memberSends.delete(marker);
     return x.origin;
@@ -1183,12 +1188,12 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     try {
       const content = [...(peer ? [{ type: 'text', text: marker }] : []), { type: 'text', text: (peer ? peerEnvelope(peer.conversationId) : '[From external MCP]\n\n') + text }];
       const admissionSignal = signal ? AbortSignal.any([signal, x.abort.signal]) : x.abort.signal;
-      const receipt = await teams.sendMessage(lead, { target: scope.target, content, signal: admissionSignal });
-      if (!validRequestId(receipt?.messageId) || (x.messageId && x.messageId !== receipt.messageId)) throw bridgeError('DELIVERY_UNKNOWN', 'Native receipt could not be correlated', 502);
+      const messageId = await teams.sendMessage(lead, scope.memberId, content, { signal: admissionSignal });
+      if (!validRequestId(messageId) || (x.messageId && x.messageId !== messageId)) throw bridgeError('DELIVERY_UNKNOWN', 'Native receipt could not be correlated', 502);
       if (!checkTeamScope(scope, { allowColdRoster: true }) || x.abort.signal.aborted) throw bridgeError('DELIVERY_UNKNOWN', 'Team authorization changed after admission', 502);
-      x.accepted = true; x.messageId = receipt.messageId;
+      x.accepted = true; x.messageId = messageId;
       if (!peer || x.consumed) memberSends.delete(marker);
-      const result = { accepted: true, ...scope, mode, messageId: receipt.messageId, beforeSeq };
+      const result = { accepted: true, ...scope, mode, messageId, beforeSeq };
       rememberIdempotency(key, requestId, result);
       store.recordAudit({ action: 'mcp.team.send', sessionId: scope.sessionId, ok: true, detail: 'chars=' + text.length });
       return result;
@@ -1260,8 +1265,8 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
       }
       return result;
     }
-    if (method === 'team_read_member' || method === 'team_send_member' || input.target !== undefined) {
-      if (!['team_read_member', 'team_send_member', 'cancel_turn', 'wait_turn', 'decide_approval', 'answer_question'].includes(method)) throw bridgeError('INVALID_REQUEST', 'Unsupported target');
+    if (method === 'team_read_member' || method === 'team_send_member' || method === 'team_select_model' || input.target !== undefined) {
+      if (!['team_read_member', 'team_send_member', 'team_select_model', 'cancel_turn', 'wait_turn', 'decide_approval', 'answer_question'].includes(method)) throw bridgeError('INVALID_REQUEST', 'Unsupported target');
       const admission = () => {
         assertAuthorized(input.sessionId);
         if (held(input.sessionId)) throw bridgeError('FORBIDDEN', 'Team authorization changing', 403);
@@ -1271,7 +1276,7 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
       if (!validTarget(input.target)) throw bridgeError('INVALID_REQUEST', 'Invalid teammate target');
       const send = method === 'team_send_member' ? validateMemberSend(input) : null;
       if (send && !ctx.agents.get(input.sessionId)) {
-        const teams = ctx.get ? ctx.get('agentTeams') : ctx.agentTeams;
+        const teams = ctx.get ? ctx.get('subagents') : ctx.subagents;
         if (typeof teams?.sendMessage !== 'function') throw bridgeError('TEAM_UNAVAILABLE', 'Native Team service unavailable', 503);
         await resolveAuthorizedAgent(input.sessionId, signal, admission);
       }
@@ -1280,6 +1285,34 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
       assertScope(s); signal?.throwIfAborted();
       switch (method) {
         case 'team_send_member': return sendMember(send, binding, signal);
+        case 'team_select_model': {
+          const { provider, model, reasoningEffort } = input;
+          const valid = v => typeof v === 'string' && v.length > 0 && v.length <= 256 && !/[\s\x00-\x1f\x7f]/u.test(v);
+          if (!valid(provider) || !valid(model) || (reasoningEffort !== undefined && !valid(reasoningEffort)) ||
+              Object.keys(input).some(k => !['sessionId', 'target', 'provider', 'model', 'reasoningEffort'].includes(k))) {
+            throw bridgeError('INVALID_REQUEST', 'Invalid model selection');
+          }
+          const { teams, lead } = binding;
+          if (typeof teams.selectModel !== 'function') throw bridgeError('TEAM_UNAVAILABLE', 'Member selection unavailable', 503);
+          if (ctx.agents.get(s.sessionId) !== lead) throw bridgeError('FORBIDDEN', 'Team Lead changed', 403);
+          chargeRate(s.sessionId);
+          const pending = { scope: s, abort: new AbortController() };
+          selections.add(pending);
+          const cancel = pending.abort.signal;
+          const selection = { provider, model, ...(reasoningEffort !== undefined && { reasoningEffort }) };
+          try {
+            const saved = await teams.selectModel(s.memberId, selection, { kind: 'ancestor', agent: lead },
+              signal ? AbortSignal.any([signal, cancel]) : cancel);
+            if (cancel.aborted || !checkTeamScope(s) || saved?.provider !== provider || saved.model !== model ||
+                saved.reasoningEffort !== reasoningEffort) throw bridgeError('UNAVAILABLE', 'Selection not confirmed', 502);
+            store.recordAudit({ action: 'mcp.team.select_model', sessionId: s.sessionId, ok: true });
+            return { ...s, ...selection, saved: true };
+          } catch (error) {
+            store.recordAudit({ action: 'mcp.team.select_model', sessionId: s.sessionId, ok: false });
+            if (error?.code === 'UNAUTHORIZED') throw bridgeError('FORBIDDEN', 'Member selection denied', 403);
+            throw bridgeError('UNAVAILABLE', 'Model selection not confirmed; check team_status before retrying', 502);
+          } finally { selections.delete(pending); }
+        }
         case 'cancel_turn': {
           if (input.clearQueue !== undefined && typeof input.clearQueue !== 'boolean') throw bridgeError('INVALID_REQUEST', 'clearQueue must be boolean');
           const a = binding.agent, clearQueue = input.clearQueue !== false;
@@ -1328,7 +1361,7 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
   }
 
   return {
-    teamScope, teamHeader, checkTeamScope, takeTeamOrigin, holdTeam, onTeamRosterChanged, onAgentCreated, onArchived, onAgentDisposed,
+    teamScope, teamHeader, checkTeamScope, resolveTeam: team.resolve, takeTeamOrigin, holdTeam, onTeamRosterChanged, onAgentCreated, onArchived, onAgentDisposed,
     dispatchAdmitted, dispatchTurnEnd, dispatchSettled, dispatchPolicy, dispatchDiscarded, waitState,
     inspectSessionEligibility,
     isArchived, isPending, readTitleSafe,

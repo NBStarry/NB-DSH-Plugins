@@ -152,7 +152,7 @@ test('private socket sidecar watches before starting and acks once; bearer is re
   assert.equal(await processOne(target, signal, { surface: 'ide', agentapiPath: f.job.agentapiPath }), true);
   assert.deepEqual(steps.map(([m]) => m), ['push_pull', 'push_watch', 'push_ack']);
   assert.deepEqual(JSON.parse(await readFile(f.record)), ['send-message', `--title=${f.job.title}`, '--', f.job.conversationId, f.job.body]);
-  assert.equal(TOOLS.length, 10); assert.equal(TOOLS.some(t => /push/.test(t.name)), false);
+  assert.equal(TOOLS.length, 11); assert.equal(TOOLS.some(t => /push/.test(t.name)), false);
   await chmod(endpoint, 0o644); assert.throws(() => sidecarTarget(endpoint), /unavailable/);
   assert.throws(() => sidecarTarget('http://invalid'), /unavailable/);
 });

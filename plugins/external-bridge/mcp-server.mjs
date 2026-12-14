@@ -206,6 +206,16 @@ export const TOOLS = [
       }, required: ['sessionId', 'target', 'text'], additionalProperties: false,
     },
   },
+  {
+    name: 'dsh_team_select_model',
+    description: 'Save the next model for one existing direct teammate of an authorized live Lead. May restore a cold member; sends no prompt.',
+    inputSchema: { type: 'object', properties: {
+      sessionId: leadSession, target: memberTarget,
+      provider: { type: 'string', minLength: 1, maxLength: 256 },
+      model: { type: 'string', minLength: 1, maxLength: 256 },
+      reasoningEffort: { type: 'string', minLength: 1, maxLength: 256, description: 'Omit to use the model default.' },
+    }, required: ['sessionId', 'target', 'provider', 'model'], additionalProperties: false },
+  },
 ];
 
 export function resolveConnectionTarget(env = process.env) {
@@ -312,6 +322,8 @@ export function createMcpHandler({ rpc = callBridgeRpc } = {}) {
           throw Object.assign(new Error('Dispatch status is not available.'), { code });
         }
       }
+      case 'dsh_team_select_model':
+        return rpc('team_select_model', args);
       case 'dsh_team_status':
         return rpc('team_status', args);
       case 'dsh_team_read_member':

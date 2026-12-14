@@ -14,9 +14,9 @@ const call = async (mcp, name, args) => {
   return { error: r.isError, data: JSON.parse(r.content[0].text) };
 };
 
-test('0.4 adds only the three authorized Team tools; root calls keep their 0.3 wire shape', async () => {
+test('0.5 exposes four authorized Team tools; root calls keep their 0.3 wire shape', async () => {
   const calls = [], mcp = createMcpHandler({ rpc: (method, params) => { calls.push([method, params]); return {}; } });
-  const teamTools = ['team_status', 'team_read_member', 'team_send_member'];
+  const teamTools = ['team_status', 'team_read_member', 'team_send_member', 'team_select_model'];
   assert.deepEqual(TOOLS.map(t => t.name), [...rootMethods.keys(), ...teamTools].map(n => 'dsh_' + n));
   for (const [name, fields] of rootMethods) {
     const params = name === 'list_authorized_sessions' ? {} : { sessionId, ...fields };
@@ -36,6 +36,9 @@ test('0.4 adds only the three authorized Team tools; root calls keep their 0.3 w
     assert.equal((await call(mcp, name, args)).error, false);
     assert.deepEqual(calls.at(-1), [name, args]);
   }
+  const choice = { sessionId, target, provider: 'local', model: 'fixture', reasoningEffort: 'high' };
+  assert.equal((await call(mcp, 'team_select_model', choice)).error, false);
+  assert.deepEqual(calls.at(-1), ['team_select_model', choice]);
   assert.equal((await call(mcp, 'spawn_teammate', { sessionId, target })).error, true);
 });
 

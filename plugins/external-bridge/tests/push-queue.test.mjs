@@ -665,11 +665,10 @@ test('restart reclaims verified orphan/archived member cursors but preserves col
     ['wrong-header', child('not-the-requested-id', revoked)],
   ]);
   const lead = { id: active, session: { id: active, header: { id: active }, seq: 0 } };
-  const teams = { tryMembership: a => a === lead ? { root: a, role: 'lead' } : undefined,
-    listMembers: () => [{ id: active, role: 'lead' }, { id: 'failed-member', role: 'teammate', status: 'failed' }] };
+  const teams = { rootOf: a => a === lead ? lead : undefined, listDescendants: async () => [] };
   const arch = ['archived-member'], agents = new Map([[active, lead]]);
   const ctx = { agents, workspaceRegistry: { archivedSessionIds: arch }, get(key) {
-    if (key === 'agentTeams') return teams;
+    if (key === 'subagents') return teams;
     if (key === 'sessionPersistence') return { async stat(id) {
       if (id === 'unavailable') throw new Error('metadata unavailable');
       return persisted.has(id) ? { header: persisted.get(id) } : undefined;

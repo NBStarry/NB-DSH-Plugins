@@ -1,30 +1,31 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mkdtemp, rm } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { createBridgeCore } from '../core.js';
 import { createReversePush } from '../reverse-push.js';
 
-// Electron-as-Node reads the installed app.asar. No Host, model, CLI or real session is started.
+// Run against the paired source checkout; no App, live Host or real profile.
 const codecPath = process.env.DSH_SESSION_V4_CODEC;
-test('released Team admission and V4 log bind a cold-addressed teammate turn to the exact AGY origin', { skip: !codecPath }, async () => {
-  const packages = dirname(dirname(dirname(codecPath)));
-  const [{ TeamService }, { createUserMessage }, { releasedV4SessionFormatCodec: codec }] = await Promise.all([
-    ...['dsh-experimental-agent-team', 'dsh-llm'].map(name => import(pathToFileURL(join(packages, name, 'lib/index.js')).href)),
-    import(pathToFileURL(codecPath).href),
+const managerPath = process.env.DSH_SUBAGENT_MANAGER;
+test('native subagent admission and V4 log bind a cold-addressed teammate turn to the exact AGY origin', { skip: !codecPath || !managerPath }, async () => {
+  const [{ SubagentManager }, { createUserMessage }, { releasedV4SessionFormatCodec: codec }] = await Promise.all([
+    import(pathToFileURL(managerPath).href), import('@deepseek-ai/dsh-llm'), import(pathToFileURL(codecPath).href),
   ]);
   const lead = { id: 'test-lead', session: { id: 'test-lead', header: { id: 'test-lead' }, seq: 0 } };
   const id = 'test-child', target = 'writer', child = { id, session: { id, header: { id, origin: 'subagent', parentSession: lead.id, delegationDepth: 1 }, seq: 0 } };
-  const agents = new Map([[lead.id, lead]]), leadMembership = { root: lead, id: lead.id, role: 'lead', name: 'lead' };
+  const agents = new Map([[lead.id, lead]]);
   const teams = {
-    tryMembership(a) { return a === lead ? leadMembership : a === agents.get(id) && a === child ? { ...leadMembership, role: 'teammate', name: target } : undefined; },
-    listMembers() { return [{ id: lead.id, role: 'lead', name: 'lead', status: 'inactive' }, { id, role: 'teammate', name: target, status: 'inactive' }]; },
-    sendMessage(caller, request) { return TeamService.prototype.sendAdmitted.call(nativeFixture, caller, request); },
+    rootOf(a) { assert.equal(agents.get(a.id), a); return lead; },
+    namesOf(a) { return a === lead ? { self: 'lead' } : { self: target, parent: 'lead' }; },
+    async listDescendants(parentId) { return [{ kind: 'child', mode: 'continuable', depth: 1, parentId, id, name: target, activity: 'inactive', label: 'Write' }]; },
+    async resolveName(a, name) { assert.equal(a, lead); assert.equal(name, target); return id; },
+    sendMessage(...args) { return SubagentManager.prototype.sendMessage.call(nativeFixture, ...args); },
   };
   let observations = 0, delivered;
-  const ctx = { agents, workspaceRegistry: { archivedSessionIds: [] }, get: key => key === 'agentTeams' ? teams : undefined,
+  const ctx = { agents, workspaceRegistry: { archivedSessionIds: [] }, get: key => key === 'subagents' ? teams : undefined,
     sessionQuery: { async observeSession(checkId) {
       assert.equal(checkId, id); observations++;
       return { source: agents.has(id) ? 'live' : 'prepared', header: child.session.header, [Symbol.dispose]() {} };
@@ -34,16 +35,14 @@ test('released Team admission and V4 log bind a cold-addressed teammate turn to 
     authorizedSessionIds: () => [lead.id], recordAudit() {}, getPushConfig: () => ({ enabled: true, mode: 'sidecar', events: { turnEnd: true }, agentapiPath: '/not-executed/agentapi' }) };
   const core = createBridgeCore(ctx, store), push = createReversePush(ctx, store, core);
   const nativeFixture = {
-    roster: { membership: a => teams.tryMembership(a) }, journal: { state: () => ({ members: [{ id, name: target, phase: 'active' }] }) },
-    activity: { notify() {} }, config: { maxMessageBytes: 65536 }, ctx: { subagents: {
-      // Capture the actual native service's request at its child-manager boundary; only residency and submission are simulated.
-      [Symbol.for('dsh.subagent.deliverPrompt')](parent, addressedId, content, source, signal, delivery) {
-        assert.equal(parent, lead); assert.equal(addressedId, id); assert.equal(delivery, 'steer'); signal.throwIfAborted();
-        assert.equal(agents.has(id), false); agents.set(id, child); core.onAgentCreated(child);
-        delivered = createUserMessage({ source, content });
-        return delivered.id;
-      },
-    } },
+    rootOf: teams.rootOf, pathOf: () => '', resident: new Map(), assertAdmitting(a) { assert.equal(a, lead); },
+    deliverToMember(parent, addressedId, content, { source, signal, delivery, authorize }) {
+      authorize(); signal.throwIfAborted();
+      assert.equal(parent, lead); assert.equal(addressedId, id); assert.equal(delivery, 'steer');
+      assert.equal(agents.has(id), false); agents.set(id, child); core.onAgentCreated(child);
+      delivered = createUserMessage({ source, content });
+      return delivered.id;
+    },
   };
   try {
     push.start();
@@ -51,7 +50,7 @@ test('released Team admission and V4 log bind a cold-addressed teammate turn to 
       replyTo: { conversationId: 'agy-caller-1', title: 'Test origin', surface: 'ide' } });
     assert.equal(observations, 1); assert.equal(receipt.messageId, delivered.id); assert.equal(receipt.memberId, id);
     assert.deepEqual(delivered.source, { kind: 'agent-message', form: 'relay', senderSessionId: lead.id });
-    assert.equal(delivered.content[0].text, 'Team message from lead:');
+    assert.equal(delivered.content[0].text, 'Agent lead sent a message: ');
     assert.match(delivered.content[1].text, /^\[External bridge dispatch: [0-9a-f-]{36}\]$/);
     assert.match(delivered.content[2].text, /^\[From Antigravity: agy-caller-1\]/);
     const time = Date.now(), decoder = codec.createDecoder(codec.encodeHeader({ version: 4, id, createdAt: time, isSeeded: false, delegationDepth: 1 }, 0));

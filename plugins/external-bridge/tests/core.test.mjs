@@ -302,3 +302,19 @@ test('interactive questions waterfall validates answers, and waitTurn wakes on t
     h.cleanup();
   }
 });
+
+test('cold reads use observation events and never report a missing event stream as empty', async () => {
+  const h = makeHarness();
+  try {
+    const sessionId = 'cold'; let disposed = 0;
+    h.persisted.set(sessionId, { header: { id: sessionId } });
+    await h.store.setEnabled(true); await h.store.setSessionAuthorization(sessionId, { authorized: true });
+    const obs = { header: { id: sessionId }, events: [{ seq: 3, type: 'user/message', time: 1,
+      data: { role: 'user', content: [{ type: 'text', text: 'cold fixture' }] } }], [Symbol.dispose]() { disposed++; } };
+    h.ctx.sessionQuery.observeSession = async () => obs;
+    assert.equal((await h.core.readRecent({ sessionId })).messages[0].text, 'cold fixture');
+    delete obs.events;
+    await assert.rejects(h.core.readRecent({ sessionId }), { code: 'UNAVAILABLE', statusCode: 502 });
+    assert.equal(disposed, 2);
+  } finally { h.cleanup(); }
+});

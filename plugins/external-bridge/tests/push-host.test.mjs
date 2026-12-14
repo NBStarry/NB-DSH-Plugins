@@ -98,7 +98,7 @@ test('private sidecar: authorized turn → explicit override → ACK; no replay,
     assert.equal(args[1], '--title=DSH · turn/end · ' + redactedTitle);
     assert.equal(JSON.parse(args[4].split('\n').at(-1)).title, redactedTitle);
     assert.equal(resolutions, 0); assert.equal(listReads, 0);
-    assert.equal(TOOLS.length, 10); assert.ok(!TOOLS.some(t => /create|push/i.test(t.name)));
+    assert.equal(TOOLS.length, 11); assert.ok(!TOOLS.some(t => /create|push/i.test(t.name)));
     const s = await status(f);
     assert.equal(s.authorizedSessions.find(row => row.sessionId === id).title, redactedTitle);
     assert.doesNotMatch(JSON.stringify([s.pushStatus, s.audit, s.sidecarConfigSnippet]), /VISIBLE_result|PRIVATE_USER_INPUT|PRIVATE_THOUGHT/);
@@ -437,7 +437,7 @@ test('open turn after Host restart cannot leak historical peer work to a static 
 });
 
 function addTeam(f, targets = ['worker']) {
-  const lead = f.agent1, teamId = 'fixture-team', children = new Map();
+  const lead = f.agent1, children = new Map();
   const members = targets.map((name, i) => {
     const id = 'member-' + i, events = [];
     const agent = { id, status: 'running', options: { subagentDepth: 1 }, session: {
@@ -455,21 +455,22 @@ function addTeam(f, targets = ['worker']) {
   });
   let sequence = 0;
   const teams = {
-    tryMembership(a) {
-      if (a === lead) return { root: lead, role: 'lead', name: 'lead', id: teamId };
-      const row = members.find(m => children.get(m.name).agent === a);
-      return row && { root: lead, role: 'teammate', name: row.name, id: teamId };
+    rootOf(a) { assert.ok(a === lead || members.some(m => children.get(m.name).agent === a)); return lead; },
+    namesOf(a) { return a === lead ? { self: 'lead' } : { self: members.find(m => children.get(m.name).agent === a).name, parent: 'lead' }; },
+    async listDescendants(parentId) {
+      assert.equal(parentId, lead.id);
+      return members.map(r => ({ kind: 'child', mode: 'continuable', parentId, depth: 1, activity: r.status, name: r.name, id: r.id }));
     },
-    listMembers(a) { assert.equal(a, lead); return [{ id: lead.id, role: 'lead', name: 'lead', status: 'running' }, ...members]; },
-    async sendMessage(a, { target, content, signal }) {
+    async resolveName(a, name) { assert.equal(a, lead); return children.get(name)?.agent.id ?? name; },
+    async sendMessage(a, id, content, { signal }) {
       assert.equal(a, lead); signal.throwIfAborted();
-      const child = children.get(target), messageId = 'native-message-' + ++sequence;
+      const child = children.get(members.find(m => m.id === id).name), messageId = 'native-message-' + ++sequence;
       child.message = { id: messageId, role: 'user', source: { kind: 'agent-message', form: 'relay', senderSessionId: a.id },
         content: [{ type: 'text', text: 'Team message from lead:' }, ...structuredClone(content)] };
-      return { messageId };
+      return messageId;
     },
   };
-  f.ctx.get = name => name === 'agentTeams' ? teams : undefined;
+  f.ctx.get = name => name === 'subagents' ? teams : undefined;
   return { teams, children, members, lead };
 }
 
@@ -548,7 +549,7 @@ test('member cursors are separate; unrelated or forged Team messages never use a
   const alreadyQueued = { seq: 3, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } };
   f.listeners.get('session/event')[0](children.get('one').agent.session, alreadyQueued);
   assert.equal((await status(f)).pushStatus.queueLength, 2);
-  teams.tryMembership = a => a === f.agent1 ? { root: a, role: 'lead', name: 'lead', id: 'other-generation' } : undefined;
+  teams.rootOf = a => a === f.agent1 ? a : undefined;
   await withSidecars(t, f, 'cli');
   await until(async () => (await status(f)).pushStatus.queueLength === 0, 'moved member jobs were not revoked');
   assert.deepEqual(await sent(f), []);
@@ -565,10 +566,10 @@ test('disabling Lead approval drops member interactions but preserves terminal p
   const parked = new Promise(resolve => { releaseNative = resolve; });
   const started = new Promise(resolve => { entered = resolve; });
   const origSend = teams.sendMessage;
-  teams.sendMessage = async (lead, req) => {
+  teams.sendMessage = async (lead, id, content, req) => {
     entered(req.signal);
     await parked;
-    return origSend.call(teams, lead, req);
+    return origSend.call(teams, lead, id, content, req);
   };
   // MCP's optional wait binds to the accepted message; this message has not joined a turn yet.
   const waiting = rpc(f, 'wait_turn', { sessionId: id, target: 'worker', sinceSeq: child.events.at(-1).seq,

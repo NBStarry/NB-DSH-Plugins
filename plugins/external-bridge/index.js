@@ -352,7 +352,7 @@ export function apply(ctx, config = {}) {
   ctx.on('user-questions/request', (request, next) => core.handleQuestionRequest(request, next), { prepend: true });
   ctx.on('session/event', (session, event) => {
     try {
-      if (event.type === 'team/member') {
+      if (event.type === 'subagent/catalog') {
         core.onTeamRosterChanged(session.id); push.revalidateTeam(session.id);
       } else { core.onSessionEvent(session, event); push.onEvent(session, event); }
     } catch { /* never disrupt session stream */ }
