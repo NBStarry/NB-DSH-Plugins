@@ -1219,7 +1219,7 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
   const onSessionRevoked = id => { dispatches.clear(id); release(id, true, 'Session authorization was revoked'); };
   const onApprovalDisabled = id => releaseInteractions(id);
   function onTeamRosterChanged(id) {
-    const scopes = [...memberSends.values()].map(x => x.scope);
+    const scopes = [...memberSends.values(), ...selections].map(x => x.scope);
     for (const set of waiters.values()) for (const w of set) scopes.push(w.scope);
     scopes.push(...pendingQuestions.values(), ...pendingApprovals.values());
     for (const s of scopes) if (s.memberId && (!id || s.sessionId === id) && !checkTeamScope(s)) release(s.memberId, true, 'Team identity changed');
@@ -1298,19 +1298,26 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
           chargeRate(s.sessionId);
           const pending = { scope: s, abort: new AbortController() };
           selections.add(pending);
-          const cancel = pending.abort.signal;
+          const cancel = signal ? AbortSignal.any([signal, pending.abort.signal]) : pending.abort.signal;
           const selection = { provider, model, ...(reasoningEffort !== undefined && { reasoningEffort }) };
           try {
-            const saved = await teams.selectModel(s.memberId, selection, { kind: 'ancestor', agent: lead },
-              signal ? AbortSignal.any([signal, cancel]) : cancel);
+            const saved = await teams.selectModel(s.memberId, selection, { kind: 'ancestor', agent: lead }, cancel);
             if (cancel.aborted || !checkTeamScope(s) || saved?.provider !== provider || saved.model !== model ||
-                saved.reasoningEffort !== reasoningEffort) throw bridgeError('UNAVAILABLE', 'Selection not confirmed', 502);
+                saved.reasoningEffort !== reasoningEffort) throw bridgeError('PERSISTENCE_UNCONFIRMED', 'Selection not confirmed', 502);
             store.recordAudit({ action: 'mcp.team.select_model', sessionId: s.sessionId, ok: true });
             return { ...s, ...selection, saved: true };
           } catch (error) {
             store.recordAudit({ action: 'mcp.team.select_model', sessionId: s.sessionId, ok: false });
-            if (error?.code === 'UNAUTHORIZED') throw bridgeError('FORBIDDEN', 'Member selection denied', 403);
-            throw bridgeError('UNAVAILABLE', 'Model selection not confirmed; check team_status before retrying', 502);
+            const code = error?.code;
+            if (cancel.aborted || error?.name === 'AbortError' || ['ABORTED', 'CANCELLED', 'PERSISTENCE_UNCONFIRMED'].includes(code)) {
+              throw bridgeError('UNAVAILABLE', 'Model selection not confirmed; check team_status before retrying', 502);
+            }
+            if (code === 'UNAUTHORIZED') throw bridgeError('FORBIDDEN', 'Member selection denied', 403);
+            if (error?.name === 'LlmError' || ['INVALID_REQUEST', 'INVALID_CONFIG', 'UNKNOWN_MODEL', 'NOT_FOUND',
+              'NO_ADAPTER', 'LLM_PROVIDER_NOT_FOUND', 'UNSUPPORTED_REASONING_EFFORT', 'MODEL_ROUTE_NOT_ALLOWED'].includes(code)) {
+              throw bridgeError('INVALID_REQUEST', 'Invalid model selection', 400);
+            }
+            throw bridgeError('TEAM_UNAVAILABLE', 'Member selection unavailable', 503);
           } finally { selections.delete(pending); }
         }
         case 'cancel_turn': {

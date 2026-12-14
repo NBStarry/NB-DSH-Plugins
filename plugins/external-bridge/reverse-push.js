@@ -42,7 +42,9 @@ export function createReversePush(ctx, store, core) {
         if (!isOrdinaryLiveAgent(lead, parent)) return;
         const service = ctx.get ? ctx.get('subagents') : ctx.subagents;
         if (!service || service.rootOf(lead) !== lead) return;
-        if (!catalogs.has(lead)) catalogs.set(lead, service.listDescendants(parent, signal));
+        if (!catalogs.has(lead)) {
+          catalogs.set(lead, Promise.resolve().then(() => service.listDescendants(parent, signal)).catch(() => null));
+        }
         const rows = await catalogs.get(lead);
         // Diagnostics also carry the child ID. Unreadable is not retired.
         if (!signal.aborted && Array.isArray(rows) && !rows.some(r => r.id === id)) {

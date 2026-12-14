@@ -1,7 +1,7 @@
 #!/bin/bash
 # 只报告，不修改。检查本机是否存在重复的 DSH 桌面应用包（同一个 bundle id）。
 set -u
-root="$HOME/Documents/AI_Projects/dsh-plugins"
+root=$(cd "$(dirname "$0")/.." && pwd -P)
 id='com.deepseek.harness'
 fail=0
 
@@ -33,7 +33,7 @@ fi
 
 echo '=== 已安装应用的更新源（必须不存在）'
 feed_found=0
-for p in "${apps[@]}"; do
+for p in ${apps[@]+"${apps[@]}"}; do
   if [ -e "$p/Contents/Resources/app-update.yml" ]; then
     echo "  => $p 含 app-update.yml：这是官方发行版，会被自动更新"; feed_found=1; fail=1
   fi

@@ -898,7 +898,7 @@ window.__ModuleLoader__.load({
       function openSession(sessionId) {
         if (typeof sessionId !== "string" || sessionId === "") return;
         try {
-          ctx.get("uiWorkspace")?.openSession(sessionId);
+          ctx.get("uiWorkspace")?.openSession?.(sessionId);
         } catch (error) {
           // session may have been removed
         }
