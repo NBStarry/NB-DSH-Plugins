@@ -18,7 +18,11 @@ const flush = () => new Promise((resolve) => setImmediate(resolve));
 function deferred() { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; }
 function setup(sessionScope, lastMessage = async () => ({ journalId: 'j', seq: 1, dispatched: true, message: { turnEndKind: 'completed' } }), initialConfig = { browser: { enabled: true, toast: true }, triggers: { turnEnd: true, approval: true } }) {
   const status = new Map([['main', { running: true }], ['child', { running: true }]]);
-  const ctx = { get() {} };
+  const opened = [];
+  const ctx = { get(name) {
+    assert.equal(name, 'uiWorkspace');
+    return { openSession(id) { opened.push(id); } };
+  } };
   const monitor = createSessionMonitor();
   const messages = [];
   let config = initialConfig;
@@ -46,7 +50,7 @@ function setup(sessionScope, lastMessage = async () => ({ journalId: 'j', seq: 1
     mounted = false;
   }
   render();
-  return { messages, stop, monitor, render, unmount, mount() { mounted = true; render(); }, setConfig(value) { config = value; }, set(id, value) { status.set(id, value); if (mounted) render(); } };
+  return { messages, opened, stop, monitor, render, unmount, mount() { mounted = true; render(); }, setConfig(value) { config = value; }, set(id, value) { status.set(id, value); if (mounted) render(); } };
 }
 
 test('ToastHost forwards initial and updated global hook snapshots, and stops cleanly', async () => {
@@ -122,6 +126,8 @@ test('client suppresses child completion, approvals, and questions', async () =>
   await flush(); await flush();
   assert.deepEqual(s.messages.map((m) => m.kind), ['approval', 'completed', 'question']);
   assert.ok(s.messages.every((m) => m.sessionId === 'main'));
+  s.messages[0].onOpen();
+  assert.deepEqual(s.opened, ['main']);
   s.stop();
 });
 
@@ -147,7 +153,7 @@ test('client completes and reports errors through real host scope and journal ro
   const ctx = {
     connection: { fetch: { register(route) { routes.set(route.path, route.fetch); return () => {}; } } },
     sessionQuery: { async observeSession(id) { return { header: headers.get(id), [Symbol.dispose]() { disposed++; } }; } },
-    agents: { get() {}, isOwnedBy() { return false; } },
+    agents: new Map(),
     effect(fn) { fn(); }, on(name, fn) { listeners.set(name, fn); }, get() {}, logger: { warn() {} },
   };
   apply(ctx, { directory: '/nonexistent/notify-test-dir' });

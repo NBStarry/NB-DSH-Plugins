@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { createTaskService, createResource, apply, TASK_PATH } from './index.js';
-const owner = { principal: { kind: 'owner' }, signal: new AbortController().signal };
+import { createTaskService, createResource, apply, inject, TASK_PATH } from './index.js';
+const peer = (kind, signal = new AbortController().signal) => ({ principal: { kind }, signal });
+const owner = peer('owner');
 const request = (query = '', init = {}) => new Request(`http://localhost${TASK_PATH}${query}`, init);
 const result = { tasks: [{ guid: 'a', title: 'Task', url: '', completed: false, due: null, allDay: false }], fetchedAt: 1, truncated: false };
 
@@ -21,45 +22,56 @@ test('service validates status and forwards cancellation', async () => {
 });
 test('HTTP preserves separate bounded parent context without changing task counts', async () => {
   const payload = { ...result, contextTasks: [{ guid: 'parent', contextOnly: true, contextReason: 'CLI_AUTH' }], contextPartial: true };
-  const resource = createResource({ admit: () => ({ peer: owner }) }, createTaskService(async () => payload));
-  const actual = await (await resource(request())).json();
+  const resource = createResource(createTaskService(async () => payload));
+  const actual = await (await resource(request(), owner)).json();
   assert.equal(actual.tasks.length, 1);
   assert.deepEqual(actual.contextTasks, payload.contextTasks);
   assert.equal(actual.contextPartial, true);
 });
 test('HTTP account selection forwards the same parameter as the agent operation', async () => {
-  const resource = createResource({ admit: () => ({ peer: owner }) }, createTaskService(async args => { assert.equal(args.account, 'team name'); return result; }));
-  assert.equal((await resource(request('?account=team%20name'))).status, 200);
-  assert.equal((await resource(request('?account=--unsafe'))).status, 400);
+  const resource = createResource(createTaskService(async args => { assert.equal(args.account, 'team name'); return result; }));
+  assert.equal((await resource(request('?account=team%20name'), owner)).status, 200);
+  assert.equal((await resource(request('?account=--unsafe'), owner)).status, 400);
 });
-test('HTTP independently admits headers and checks principal before any data load', async () => {
+test('resource checks the admitted peer before any data load, ignoring request headers', async () => {
   let loads = 0;
-  for (const [admission, code] of [[{ rejection: 401 }, 401], [{ rejection: 403 }, 403], [{ peer: { principal: { kind: 'guest' } } }, 403]]) {
-    const resource = createResource({ admit({ headers }) { assert.ok(headers instanceof Headers); return admission; } }, { async list() { loads++; } });
-    assert.equal((await resource(request())).status, code);
+  const resource = createResource({ async list() { loads++; } });
+  for (const [admitted, status] of [[undefined, 401], [peer('owner', AbortSignal.abort()), 401], [peer('guest'), 403]]) {
+    const response = await resource(request('', { headers: { Authorization: 'Bearer synthetic', 'X-Principal': 'owner' } }), admitted);
+    assert.equal(response.status, status);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
   }
   assert.equal(loads, 0);
 });
 test('authenticated GET returns JSON and no-store; rejects bad status; HEAD does not load', async () => {
   let loads = 0;
-  const resource = createResource({ admit: () => ({ peer: owner }) }, { async list({ status, signal }) { loads++; assert.equal(status, 'done'); assert.ok(signal instanceof AbortSignal); return result; } });
-  const response = await resource(request('?status=done'));
+  const resource = createResource({ async list({ status, signal }) { loads++; assert.equal(status, 'done'); assert.ok(signal instanceof AbortSignal); return result; } });
+  const response = await resource(request('?status=done'), owner);
   assert.deepEqual(await response.json(), result);
   assert.equal(response.headers.get('cache-control'), 'no-store');
-  assert.equal((await resource(request('?status=bad'))).status, 400);
-  assert.equal((await resource(request('', { method: 'POST' }))).status, 405);
-  assert.equal((await resource(request('', { method: 'HEAD' }))).status, 200);
+  assert.equal((await resource(request('?status=bad'), owner)).status, 400);
+  assert.equal((await resource(request('', { method: 'POST' }), owner)).status, 405);
+  const head = await resource(request('', { method: 'HEAD' }), owner);
+  assert.equal(head.status, 200);
+  assert.equal(head.body, null);
   assert.equal(loads, 1);
 });
-test('trusted readResource peer works without browser cookie but non-owner is denied', async () => {
-  const resource = createResource({ admit() { throw Error('should not admit trusted peer again'); } }, { list: async () => result });
-  assert.equal((await resource(request(), owner)).status, 200);
-  assert.equal((await resource(request(), { principal: { kind: 'guest' } })).status, 403);
+test('both request cancellation and owner revocation reach the task operation', async () => {
+  for (const source of ['request', 'peer']) {
+    const browser = new AbortController(), ownerLease = new AbortController();
+    const reason = new Error(`synthetic ${source} cancellation`);
+    const resource = createResource({ async list({ signal }) {
+      (source === 'request' ? browser : ownerLease).abort(reason);
+      assert.equal(signal.reason, reason);
+      return result;
+    } });
+    assert.equal((await resource(request('', { signal: browser.signal }), peer('owner', ownerLease.signal))).status, 200);
+  }
 });
 test('CLI failures preserve safe code but never raw stderr', async () => {
   for (const code of ['CLI_STORAGE', 'UNKNOWN']) {
-    const resource = createResource({ admit: () => ({ peer: owner }) }, { list: async () => { throw Object.assign(new Error('secret raw stderr'), { code }); } });
-    const response = await resource(request());
+    const resource = createResource({ list: async () => { throw Object.assign(new Error('secret raw stderr'), { code }); } });
+    const response = await resource(request(), owner);
     assert.equal(response.status, 502);
     assert.deepEqual(await response.json(), { error: { code: code === 'UNKNOWN' ? 'LOAD_FAILED' : code } });
   }
@@ -67,8 +79,10 @@ test('CLI failures preserve safe code but never raw stderr', async () => {
 test('apply owns disposable registrations and read-only tool uses shared validated service', async () => {
   let route, tool, disposed = 0;
   const effects = [];
-  apply({ connection: {}, webServer: { register(value) { route = value; return () => disposed++; } }, tools: { register(value) { tool = value; return () => disposed++; } }, effect(fn) { effects.push(fn()); } });
+  apply({ webServer: { register(value) { route = value; return () => disposed++; } }, tools: { register(value) { tool = value; return () => disposed++; } }, effect(fn) { effects.push(fn()); } });
+  assert.deepEqual(inject, ['webServer', 'tools']);
   assert.equal(route.path, TASK_PATH);
+  assert.equal(route.auth, 'required');
   assert.ok(route.resource);
   assert.equal(route.handler, undefined);
   assert.equal(tool.name, 'feishu_tasks_list');

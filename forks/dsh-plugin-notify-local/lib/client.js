@@ -10,7 +10,7 @@
  *   - shell.overlay: the in-page toast banner stack.
  *
  * The notification engine runs outside the settings page. It subscribes to
- * `sessions.list` (titles, running, current) and
+ * `sessions.list` (titles and running state) and
  * `uiSession.sessionStatus` (running + pendingInteraction), then notifies on
  * running true→false and on a new pending approval/question. Turn-end
  * transitions fetch the host's bounded notification journal
@@ -799,7 +799,7 @@ window.__ModuleLoader__.load({
 
     function createSessionMonitor() {
       var listeners = new Set();
-      var state = { sessions: new Map(), currentId: undefined };
+      var state = { sessions: new Map() };
       return {
         update(list, status) {
           var byId = list?.byId ?? {};
@@ -814,14 +814,13 @@ window.__ModuleLoader__.load({
               running: entry ? entry.running === true : row?.running === true,
               pendingInteraction: entry?.pendingInteraction ?? null,
               title: typeof row?.displayTitle === "string" && row.displayTitle !== "" ? row.displayTitle : shortId(id),
-              current: list?.current === id,
             });
           }
-          state = { sessions: next, currentId: list?.current };
+          state = { sessions: next };
           for (var listener of listeners) listener();
         },
         reset() {
-          state = { sessions: new Map(), currentId: undefined };
+          state = { sessions: new Map() };
           for (var listener of listeners) listener();
         },
         subscribe(listener) {
@@ -899,7 +898,7 @@ window.__ModuleLoader__.load({
       function openSession(sessionId) {
         if (typeof sessionId !== "string" || sessionId === "") return;
         try {
-          ctx.get("sessions")?.open?.(sessionId);
+          ctx.get("uiWorkspace")?.openSession(sessionId);
         } catch (error) {
           // session may have been removed
         }

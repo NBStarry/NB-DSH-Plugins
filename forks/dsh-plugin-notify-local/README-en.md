@@ -10,8 +10,7 @@ question arrives. Includes a **Settings → Notifications** section.
 [![dsh-plugin topic](https://img.shields.io/badge/topic-dsh--plugin-blue)](https://github.com/topics/dsh-plugin)
 [![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-> Targets **DeepSeek Harness 0.2.1+**. Older 0.1.x (including 0.1.5) is no longer a
-> compatibility target; after updating the web side, Web and Desktop use the same API.
+> This local fork targets **DeepSeek Harness 0.3**. Web and Desktop use the same API.
 
 ## Channels
 
@@ -43,10 +42,9 @@ All webhook channels share the placeholders
   Default: `completed, blocked, aborted, error, max-tokens`; `interrupted` is opt-in.
 - `approval/asked`: a tool call waits for user approval.
 - `tool/call` with `ask_user_question`: the model asks the user a question.
-- The browser channel also covers `plan-review` pending interactions and all sessions.
+- The browser channel also covers `plan-review` pending interactions.
 
-Host system/webhook channels cover every session. The browser channel covers every session
-too and opens the matching session when its banner/native notification is clicked.
+Notifications cover ordinary sessions, including forks, and side conversations, not subagents. If a legacy session records only a parent ID and its live subagent tree cannot be resolved, notifications are suppressed rather than treating it as ordinary. Clicking a banner/native notification opens the matching session through Workspace navigation.
 
 ## Install
 

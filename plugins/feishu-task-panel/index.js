@@ -1,6 +1,6 @@
 import { loadAccountTasks, safeErrorCode } from './data.js';
 
-export const inject = ['webServer', 'connection', 'tools'];
+export const inject = ['webServer', 'tools'];
 export const TASK_PATH = '/api/feishu-tasks';
 const statuses = new Set(['todo', 'done', 'all']);
 
@@ -22,12 +22,11 @@ function json(value, status = 200, headers = {}) {
   } });
 }
 
-export function createResource(connection, service) {
-  return async (request, trustedPeer) => {
-    // HTTP requests do not carry a peer; readResource supplies an already-admitted one.
-    const admission = trustedPeer ? { peer: trustedPeer } : connection.admit({ headers: request.headers });
-    if ('rejection' in admission) return json({ error: { code: 'UNAUTHORIZED' } }, admission.rejection);
-    if (admission.peer?.principal?.kind !== 'owner') return json({ error: { code: 'FORBIDDEN' } }, 403);
+export function createResource(service) {
+  return async (request, peer) => {
+    // WebServer admits HTTP readers; readResource callers supply their own admitted peer.
+    if (!peer || peer.signal.aborted) return json({ error: { code: 'UNAUTHORIZED' } }, 401);
+    if (peer.principal.kind !== 'owner') return json({ error: { code: 'FORBIDDEN' } }, 403);
     if (!['GET', 'HEAD'].includes(request.method)) return json({ error: { code: 'METHOD_NOT_ALLOWED' } }, 405, { Allow: 'GET, HEAD' });
     const url = new URL(request.url);
     const status = url.searchParams.get('status') ?? 'todo';
@@ -35,7 +34,7 @@ export function createResource(connection, service) {
     // HEAD is metadata-only: never invoke CLI for a bodyless probe.
     if (request.method === 'HEAD') return new Response(null, { headers: { 'Cache-Control': 'no-store', 'Content-Type': 'application/json; charset=utf-8' } });
     try {
-      const signal = AbortSignal.any([request.signal, admission.peer.signal].filter(Boolean));
+      const signal = AbortSignal.any([request.signal, peer.signal]);
       return json(await service.list({ status, account: url.searchParams.get('account') ?? 'all', signal }));
     } catch (error) {
       // No raw CLI output or credentials cross the web boundary.
@@ -47,7 +46,7 @@ export function createResource(connection, service) {
 
 export function apply(ctx) {
   const service = createTaskService();
-  ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: TASK_PATH, resource: createResource(ctx.connection, service) }));
+  ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: TASK_PATH, auth: 'required', resource: createResource(service) }));
   ctx.effect(() => ctx.tools.register({
     name: 'feishu_tasks_list',
     description: 'Read Feishu tasks (not approvals) across configured local CLI accounts. Returns account IDs and labels, per-account errors, task sources, due dates and incomplete-result indicators. Bounded missing-parent reads appear separately in contextTasks and do not count as matching tasks. Does not modify tasks or switch the default account.',

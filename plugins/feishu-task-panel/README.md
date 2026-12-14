@@ -12,7 +12,7 @@ Native DSH sidebar entry and keyed main panel. The UI and `feishu_tasks_list` ag
 
 ## Runtime and account contract
 
-Requires DSH Web services `webServer`, `connection`, `tools`, Client slots and locale, and the local Feishu CLI used by `data.js`. Never put tokens in this package or patch.
+Requires the DSH WebServer with route authentication, the `tools` service with a root registry, Client slots and locale, and the local Feishu CLI used by `data.js`. Never put tokens in this package or patch.
 
 The CLI account directory comes only from the read-only `lark-cli profile list` command, a bare JSON array. Only profile name, public display label, active and effective flags are retained; app IDs, raw errors and credential fields are not returned. Profiles remain selectable even when their token status reports an error. No credential/config files are read. Empty directories and malformed responses are explicit errors; there is no implicit default-account fallback masking directory failures. A single listed profile works without extra setup; the underlying single-account loader also remains compatible with calls that omit `profile`.
 
@@ -20,7 +20,7 @@ Tasks use the same native command as v1.0 with explicit `--profile <discovered-n
 
 The authenticated GET resource is `/api/feishu-tasks?status=todo|done|all&account=all|<profile-id>`; both parameters are optional and default to `todo` and `all`. `feishu_tasks_list` accepts matching optional `status` and `account` parameters. Its default read returns the public `accounts` directory for account-ID discovery. `all` is reserved for aggregation; a CLI profile literally named `all` cannot currently be selected individually. Responses include tasks with `accountId`/`accountLabel`, per-account `state` (`ok`, `error`, `unselected`), safe error codes, `partial`, `allFailed`, `truncated` and `fetchedAt`. Account failures do not clear another account’s successful tasks; cancellation aborts the entire read and drains active workers.
 
-The resource calls `connection.admit` for ordinary HTTP requests and requires an owner principal. Trusted internal `readResource` calls use their supplied peer and still require owner authority. JSON is `no-store`; HEAD does not invoke the CLI. Only safe error codes cross HTTP; command output is not exposed. The agent tool and endpoint call the same validated service method.
+The route uses WebServer `auth: 'required'`, so the Host checks browser authority and credentials before dispatch. The resource accepts only a live owner peer, including for internal `readResource` calls. JSON is `no-store`; HEAD does not invoke the CLI. Only safe error codes cross HTTP; command output is not exposed. The agent tool and endpoint call the same validated service method.
 
 Client fetches are cancelled on status/account change or unmount; late responses are discarded. Dates use the active locale and browser timezone; date-only deadlines become overdue after their local calendar date.
 

@@ -7,13 +7,20 @@ function setup() {
   const listeners = new Map();
   const headers = new Map();
   const observations = [];
+  const agents = new Map(['main', 'fork', 'legacy-child', 'legacy-unowned'].map(id => [id, { id }]));
   const ctx = {
     connection: { fetch: { register(route) { routes.set(route.path, route.fetch); return () => {}; } } },
     sessionQuery: { async observeSession(id, options) { if (!headers.has(id)) throw new Error('not found'); const lease = { header: headers.get(id), disposed: false, [Symbol.dispose]() { this.disposed = true; } }; observations.push({ id, options, lease }); return lease; } },
-    agents: { get(id) { return id === 'legacy-child' || id === 'main' ? { id } : undefined; }, isOwnedBy(id, parent) { return id === 'legacy-child' && parent.id === 'main'; } },
+    agents,
+    get(name) {
+      if (name === 'subagents') return { rootOf(agent) {
+        assert.equal(agent, agents.get(agent.id));
+        if (agent.id === 'legacy-unowned') throw Object.assign(new Error('unavailable runtime owner'), { code: 'UNAUTHORIZED' });
+        return agent.id === 'legacy-child' ? agents.get('main') : agent;
+      } };
+    },
     effect(fn) { fn(); },
     on(name, listener) { listeners.set(name, listener); },
-    get() { return undefined; },
     logger: { warn() {} },
   };
   apply(ctx, { directory: '/nonexistent/notify-test-dir' });
@@ -25,11 +32,11 @@ function setup() {
 test('host filters children but keeps ordinary and forked sessions', async () => {
   const { event, get } = setup();
   const end = { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } };
-  for (const [id, header] of [['main', { id: 'main' }], ['fork', { id: 'fork', parentSession: 'main' }], ['child', { id: 'child', origin: 'subagent' }], ['legacy-child', { id: 'legacy-child', parentSession: 'main' }], ['unknown', undefined]]) {
+  for (const [id, header] of [['main', { id: 'main' }], ['fork', { id: 'fork', parentSession: 'main' }], ['side', { id: 'side', parentSession: 'main', origin: 'side' }], ['cold-ambiguous', { id: 'cold-ambiguous', parentSession: 'main' }], ['legacy-unowned', { id: 'legacy-unowned', parentSession: 'main' }], ['child', { id: 'child', origin: 'subagent' }], ['legacy-child', { id: 'legacy-child', parentSession: 'main' }], ['unknown', undefined]]) {
     event({ id, header }, end);
   }
-  for (const id of ['main', 'fork']) assert.equal((await get('/api/dsh-plugin-notify/last?sessionId=' + id)).body.message.sessionId, id);
-  for (const id of ['child', 'legacy-child', 'unknown']) assert.equal((await get('/api/dsh-plugin-notify/last?sessionId=' + id)).body.message, null);
+  for (const id of ['main', 'fork', 'side']) assert.equal((await get('/api/dsh-plugin-notify/last?sessionId=' + id)).body.message.sessionId, id);
+  for (const id of ['child', 'legacy-child', 'legacy-unowned', 'cold-ambiguous', 'unknown']) assert.equal((await get('/api/dsh-plugin-notify/last?sessionId=' + id)).body.message, null);
 });
 
 test('host suppresses child errors but preserves main-session errors', async () => {
@@ -50,7 +57,11 @@ test('scope endpoint classifies authoritative headers and fails closed', async (
   headers.set('child', { id: 'child', origin: 'subagent' });
   headers.set('offline-child', { id: 'offline-child', origin: 'subagent', parentSession: 'main' });
   headers.set('legacy-child', { id: 'legacy-child', parentSession: 'main' });
-  for (const [id, child] of [['main', false], ['fork', false], ['child', true], ['offline-child', true], ['legacy-child', true]]) {
+  headers.set('side', { id: 'side', origin: 'side', parentSession: 'main' });
+  headers.set('historical-depth', { id: 'historical-depth', parentSession: 'main', delegationDepth: 1 });
+  headers.set('legacy-unowned', { id: 'legacy-unowned', parentSession: 'main' });
+  headers.set('cold-ambiguous', { id: 'cold-ambiguous', parentSession: 'main' });
+  for (const [id, child] of [['main', false], ['fork', false], ['side', false], ['child', true], ['offline-child', true], ['historical-depth', true], ['legacy-child', true]]) {
     const response = await get('/api/dsh-plugin-notify/scope?sessionId=' + id);
     assert.equal(response.status, 200);
     assert.equal(response.body.isSubagent, child);
@@ -58,7 +69,10 @@ test('scope endpoint classifies authoritative headers and fails closed', async (
   headers.set('mismatch', { id: 'another-session' });
   assert.equal((await get('/api/dsh-plugin-notify/scope?sessionId=missing')).status, 503);
   assert.equal((await get('/api/dsh-plugin-notify/scope?sessionId=mismatch')).status, 503);
-  assert.equal(observations.length, 6);
+  for (const id of ['legacy-unowned', 'cold-ambiguous']) {
+    assert.deepEqual(await get('/api/dsh-plugin-notify/scope?sessionId=' + id), { status: 503, body: { ok: false, code: 'session-scope-unavailable' } });
+  }
+  assert.equal(observations.length, 10);
   for (const { options, lease } of observations) {
     assert.equal(options.projectionMode, 'none');
     assert.ok(options.signal instanceof AbortSignal);

@@ -58,16 +58,26 @@ export const name = "dsh-plugin-notify";
 
 // The authenticated exact-Fetch registry is provided by dsh-client-connection
 // (the Web/Desktop composition always mounts it). Declaring it makes the fiber
-// wait for Connection before registering routes. `sessionTitle` is optional and
-// read through ctx.get, so profiles without it still work.
+// wait for Connection before registering routes. `sessionTitle` and legacy
+// live-tree classification via `subagents` use optional service lookups.
 export const inject = ["connection", "sessionQuery", "agents"];
 
 function isSubagentSession(ctx, header, id) {
   if (header.origin === "subagent") return true;
+  if (header.origin === "side") return false;
   if (!header.parentSession) return false;
+  if (header.delegationDepth > 0) return true;
+  // A parent alone cannot distinguish an old ordinary fork from a delegated child.
   const agent = ctx.agents.get(id);
-  const parent = ctx.agents.get(header.parentSession);
-  return !!agent && !!parent && ctx.agents.isOwnedBy(agent.id, parent);
+  const subagents = ctx.get("subagents");
+  if (!agent || !subagents) return undefined;
+  try {
+    return subagents.rootOf(agent) !== agent;
+  } catch (error) {
+    // A legacy child with no available runtime owner is not safe to notify.
+    if (error?.code === "UNAUTHORIZED" || error?.code === "CONTINUATION_UNAVAILABLE") return undefined;
+    throw error;
+  }
 }
 
 // ── constants ──────────────────────────────────────────────────────────────
@@ -931,7 +941,9 @@ export function apply(ctx, config = {}) {
       try {
         const header = observation.header;
         if (!header || header.id !== sessionId) throw new Error("session header unavailable");
-        return sendJson(200, { ok: true, isSubagent: isSubagentSession(ctx, header, sessionId) });
+        const isSubagent = isSubagentSession(ctx, header, sessionId);
+        if (isSubagent === undefined) return sendJson(503, { ok: false, code: "session-scope-unavailable" });
+        return sendJson(200, { ok: true, isSubagent });
       } finally {
         observation[Symbol.dispose]();
       }
@@ -1032,7 +1044,7 @@ export function apply(ctx, config = {}) {
   // throws: it reads leaf scalars, journals the message, and fires jobs.
   ctx.on("session/event", (session, event) => {
     try {
-      if (!session?.header || isSubagentSession(ctx, session.header, session.id)) return;
+      if (!session?.header || isSubagentSession(ctx, session.header, session.id) !== false) return;
       handleSessionEvent(current, session, event, impls, ctx.logger, { titleService: getTitleService(), remember });
     } catch (error) {
       ctx.logger?.warn?.(`dsh-plugin-notify: session/event listener failed: ${String(error?.message ?? error)}`);
