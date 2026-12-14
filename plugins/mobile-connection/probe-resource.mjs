@@ -16,6 +16,7 @@ export function registerProbeResource(webServer) {
   const unregister = webServer.register({
     kind: 'exact',
     path,
+    auth: 'anonymous',
     resource: async (request) => {
       if (request.method !== 'GET' && request.method !== 'HEAD') {
         return new Response(null, { status: 405, headers: { allow: 'GET, HEAD', 'cache-control': 'no-store' } });

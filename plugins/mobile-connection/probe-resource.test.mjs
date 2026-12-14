@@ -10,6 +10,7 @@ function fakeWebServer() {
     get unregisterCount() { return unregisterCount; },
     register(route) {
       assert.equal(route.kind, 'exact');
+      assert.equal(route.auth, 'anonymous');
       assert.equal(routes.has(route.path), false);
       routes.set(route.path, route);
       return () => { unregisterCount++; routes.delete(route.path); };
