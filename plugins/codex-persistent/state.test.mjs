@@ -141,6 +141,11 @@ test('runtime rejects stale identities, non-roots, runtime depth, teammates and 
   };
   assert.equal(isEligibleRootAgent(v030Ctx, v030Root), true);
   assert.equal(isEligibleRootAgent(v030Ctx, v030Child), false);
+  const throwingCtx = {
+    agents: { get: k => v030Map.get(k), list: () => [...v030Map.values()] },
+    get: name => name === 'subagents' ? { rootOf() { throw new Error('UNAUTHORIZED'); } } : undefined,
+  };
+  assert.equal(isEligibleRootAgent(throwingCtx, v030Root), false);
 });
 
 test('malformed or unrelated records do not grant access or poison the next fold', async t => {

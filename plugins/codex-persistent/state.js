@@ -29,8 +29,10 @@ export function isEligibleRootAgent(ctx, agent) {
   if (typeof subagents?.rootOf === 'function') {
     try {
       const root = subagents.rootOf(agent);
-      if (root && root !== agent) return false;
-    } catch {}
+      if (root !== agent) return false;
+    } catch {
+      return false;
+    }
   }
   return true;
 }

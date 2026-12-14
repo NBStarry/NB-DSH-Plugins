@@ -25,7 +25,8 @@
   },
   "peerDependencies": {
     "@deepseek-ai/dsh-llm": "^0.3.0-alpha.1",
-    "@deepseek-ai/dsh-llm-pi-ai": "^0.3.0-alpha.1"
+    "@deepseek-ai/dsh-llm-pi-ai": "^0.3.0-alpha.1",
+    "@earendil-works/pi-ai": ">=1.0.0"
   },
   "scripts": {
     "test": "node --test test/*.test.js"
