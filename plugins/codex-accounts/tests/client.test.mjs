@@ -160,12 +160,16 @@ test('disconnection retains masked rows and selection but disables actions until
 test('adding an account explains that browser sign-in can reuse the same identity in both locales', async () => {
   const f = await fixture(snapshot());
   await f.mount();
+  const scope = () => all(f.render(), n => n.props.id === 'accounts-test-scope')[0];
+  assert.equal(all(f.render(), n => n.type === 'fieldset')[0].props['aria-describedby'], scope().props.id);
+  assert.equal(text(scope()), 'All Codex tasks, including running tasks, use the selected account for their next model request. Existing conversations continue with their context under that account. Requests already sent finish on the previous account.');
   const hint = all(f.render(), n => n.props.id === 'accounts-test-add-hint')[0];
-  assert.equal(text(hint), 'Confirm or choose another OpenAI account on the authorization page; an existing browser sign-in may reuse the same account.');
+  assert.equal(text(hint), 'Adding an account keeps your saved accounts and does not switch accounts. Confirm or choose another OpenAI account on the authorization page; an existing browser sign-in may reuse the same account.');
   assert.equal(button(f.render(), 'Add account').props['aria-describedby'], hint.props.id);
   f.locale('zh');
+  assert.equal(text(scope()), '选中后，所有 Codex 任务（包括运行中的任务）从下一次模型请求起使用该账号。已有对话将由该账号接着处理原有上下文。已发出的请求仍由原账号完成，不会中断。');
   const translated = all(f.render(), n => n.props.id === 'accounts-test-add-hint')[0];
-  assert.equal(text(translated), '请在授权页确认或选择另一个 OpenAI 账号；浏览器已有登录可能复用同一账号');
+  assert.equal(text(translated), '添加不会覆盖已保存的账号，也不会切换账号。请在授权页确认或选择另一个 OpenAI 账号；浏览器已有登录可能复用同一账号。');
   assert.equal(button(f.render(), '添加账号').props['aria-describedby'], translated.props.id);
   assert.equal(f.calls.length, 1, 'rendering the hint does not manage browser sign-in');
   f.dispose();

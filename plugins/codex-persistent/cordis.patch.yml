@@ -1,0 +1,3 @@
+- insert:
+    - id: codex-persistent
+      name: '@local/dsh-codex-persistent'

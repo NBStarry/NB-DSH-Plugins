@@ -25,7 +25,7 @@ test('the built browser entry materializes without Host modules or unresolved re
   assert.deepEqual(Array.from(mounted[1].inject), ['slots', 'locale', 'codexAccountsUi']);
   assert.deepEqual([...new Set(requests)].sort(), ['@deepseek-ai/cordis', 'react']);
   const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
-  assert.equal(manifest.version, '0.1.0-alpha.1');
+  assert.equal(manifest.version, '0.1.0-alpha.4');
   assert.equal(manifest.exports['./client'], './lib/client.js');
   for (const file of manifest.files.filter(file => !file.includes('*'))) {
     assert.ok((await readFile(new URL('../' + file, import.meta.url))).length > 0, file);

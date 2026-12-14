@@ -12,7 +12,13 @@ export function createTeamAccess(ctx, { assertAuthorized, isArchived, isOrdinary
   const unavailable = () => bridgeError('TEAM_UNAVAILABLE', 'Team service unavailable', 503);
   const absent = () => bridgeError('NOT_FOUND', 'No matching Team member', 404);
   const abort = signal => { if (signal?.aborted) throw bridgeError('ABORTED', 'Team read cancelled', 499); };
+  const CORDIS_ORIGINAL = Symbol.for('cordis.original');
   const service = name => ctx.get ? ctx.get(name) : ctx[name];
+  const rawService = svc => {
+    let cur = svc;
+    while (cur && typeof cur === 'object' && cur[CORDIS_ORIGINAL] && cur[CORDIS_ORIGINAL] !== cur) cur = cur[CORDIS_ORIGINAL];
+    return cur;
+  };
   function taskBoard(lead) {
     try {
       const board = service('agentTeams')?.listTasks?.(lead);
@@ -37,7 +43,7 @@ export function createTeamAccess(ctx, { assertAuthorized, isArchived, isOrdinary
 
   function current(owner) {
     const now = root(owner.lead.id);
-    if (now?.lead !== owner.lead || now.teams !== owner.teams || now.leadName !== owner.leadName) throw forbidden();
+    if (now?.lead !== owner.lead || rawService(now.teams) !== rawService(owner.teams) || now.leadName !== owner.leadName) throw forbidden();
   }
 
   async function roster(owner, signal) {

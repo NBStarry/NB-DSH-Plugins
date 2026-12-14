@@ -453,3 +453,34 @@ test('model selection is scoped to the authorized ancestor, never sends a prompt
   h.teams.selectModel = async () => { throw Object.assign(new Error('private details'), { code: 'PERSISTENCE_UNCONFIRMED' }); };
   await assert.rejects(h.rpc('team_select_model', args), { code: 'UNAVAILABLE' });
 });
+
+test('fresh Cordis service proxies per ctx.get(subagents) keep identity, while real service replacement still rejects', async t => {
+  const h = fixture(t); h.grant(h.lead);
+  h.teams.sendMessage = async (caller, id) => { assert.equal(caller, h.lead); assert.equal(id, h.worker.id); return 'msg-proxy'; };
+  const CORDIS_ORIGINAL = Symbol.for('cordis.original');
+  let backing = h.teams;
+  const wrap = target => new Proxy(target, {
+    get(obj, prop, recv) {
+      if (prop === CORDIS_ORIGINAL) return obj;
+      const val = Reflect.get(obj, prop, recv);
+      return typeof val === 'function' ? val.bind(obj) : val;
+    },
+  });
+  h.ctx.get = name => (name === 'subagents' ? wrap(backing) : h.ctx[name]);
+  const status = await h.rpc('team_status');
+  assert.deepEqual(status.members.map(m => m.target), ['worker', 'helper']);
+  const read = await h.rpc('team_read_member', { target: 'worker' });
+  assert.equal(read.target, 'worker');
+  const sent = await h.rpc('team_send_member', { target: 'worker', text: 'via proxy' });
+  assert.equal(sent.accepted, true);
+
+  // Genuine replacement of underlying subagents service mid-call must still fail closed.
+  const origList = backing.listDescendants.bind(backing);
+  const replacement = { ...backing };
+  backing.listDescendants = async (...args) => {
+    const res = await origList(...args);
+    backing = replacement;
+    return res;
+  };
+  await assert.rejects(h.rpc('team_status'), { code: 'FORBIDDEN' });
+});

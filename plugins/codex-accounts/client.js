@@ -4,8 +4,9 @@ const { createElement: h, useEffect, useId, useRef, useState } = React;
 const NS = 'nbstarry.codexAccounts';
 const en = {
   title: 'Codex accounts', loading: 'Loading accounts…', empty: 'No saved accounts',
-  current: 'Current account', add: 'Add account', label: 'Account label (optional)',
-  addHint: 'Confirm or choose another OpenAI account on the authorization page; an existing browser sign-in may reuse the same account.',
+  scope: 'All Codex tasks, including running tasks, use the selected account for their next model request. Existing conversations continue with their context under that account. Requests already sent finish on the previous account.',
+  current: 'Global account', add: 'Add account', label: 'Account label (optional)',
+  addHint: 'Adding an account keeps your saved accounts and does not switch accounts. Confirm or choose another OpenAI account on the authorization page; an existing browser sign-in may reuse the same account.',
   ready: 'Ready', expired: 'Sign-in required', unavailable: 'Unavailable',
   readonly: 'Account changes are not available with your current access.',
   serviceUnavailable: 'Account management is unavailable. Refresh after native support is enabled.',
@@ -18,8 +19,9 @@ const en = {
 };
 const zh = {
   title: 'Codex 账号', loading: '正在加载账号…', empty: '暂无已保存账号',
-  current: '当前账号', add: '添加账号', label: '账号名称（可选）',
-  addHint: '请在授权页确认或选择另一个 OpenAI 账号；浏览器已有登录可能复用同一账号',
+  scope: '选中后，所有 Codex 任务（包括运行中的任务）从下一次模型请求起使用该账号。已有对话将由该账号接着处理原有上下文。已发出的请求仍由原账号完成，不会中断。',
+  current: '全局账号', add: '添加账号', label: '账号名称（可选）',
+  addHint: '添加不会覆盖已保存的账号，也不会切换账号。请在授权页确认或选择另一个 OpenAI 账号；浏览器已有登录可能复用同一账号。',
   ready: '可用', expired: '需要登录', unavailable: '不可用',
   serviceUnavailable: '账号管理不可用，请启用原生支持后刷新',
   disconnected: '账号更新已断开，请刷新重连；已保存账号仅可查看',
@@ -53,8 +55,8 @@ const safeUrl = (value) => {
 };
 
 function AccountsCard({ useAccounts, useAvailability, load, beginLogin, selectAccount, answer, cancel, t }) {
-  const snapshot = useAccounts();
-  const availability = useAvailability();
+  const snapshot = useAccounts(value => value);
+  const availability = useAvailability(value => value);
   const connected = availability === 'ready';
   const [label, setLabel] = useState('');
   const [reply, setReply] = useState({ attemptId: null, value: '' });
@@ -115,8 +117,9 @@ function AccountsCard({ useAccounts, useAvailability, load, beginLogin, selectAc
       availability === 'loading' ? 'loading' : availability === 'disconnected' ? 'disconnected' : 'serviceUnavailable')),
     snapshot !== null && h(React.Fragment, null,
       connected && !writable && h('p', { role: 'status' }, t('readonly')),
-      snapshot.accounts.length === 0 ? h('p', null, t('empty')) : h('fieldset', { disabled: disabled || running },
+      snapshot.accounts.length === 0 ? h('p', null, t('empty')) : h('fieldset', { disabled: disabled || running, 'aria-describedby': `${id}-scope` },
         h('legend', null, t('current')),
+        h('p', { id: `${id}-scope`, className: 'ca-meta' }, t('scope')),
         ...snapshot.accounts.map(account => h('label', { key: account.ref, className: 'ca-row' },
           h('input', { type: 'radio', name: `${id}-current`, value: account.ref,
             checked: snapshot.activeRef === account.ref,

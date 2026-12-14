@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Feishu renewal preflight",
+    "description": "Runs one fixed read-only Feishu check before an authenticated hourly reminder."
+  }
+}

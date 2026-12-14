@@ -1,0 +1,4 @@
+- insert:
+    - id: feishu-renew-only
+      name: '@local/feishu-renew-only'
+      disabled: true
