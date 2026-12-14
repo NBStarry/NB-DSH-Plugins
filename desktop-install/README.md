@@ -69,6 +69,8 @@ FALLBACK_PNPM="${FALLBACK_PNPM:-/Users/hanzebei/.dsh/dsh-runtimes/dsh-primary-ru
 
 以下完整命令从工具仓库根执行；用于交付时，选择 `local-packages/` 下不存在的新子目录。工具开发实证可显式指向独立验证目录并使用非交付测试版本，不进留号或 `local-packages/`。
 
+`--swift-toolchain` 可选，传入已验签、当前用户持有的私有 `.xctoolchain` 绝对路径。预检和构建用 `EXTERNAL_TOOLCHAINS_DIR` 与 `TOOLCHAINS` 选择它，核对 `xcrun --find swift` 指向包内驱动，并比对两次 `xcrun swift --version`。路径、`bundleId` 和 `version` 记录在预检 `swiftToolchain` 与交付收据 `toolchain.swiftToolchain`。不安装到系统或用户 Library；不传时保持 Xcode 默认工具链。
+
 `--include-cua` 默认关闭，它控制是否预编原生 helper，而不是 CUA JS 包或 profile 的开关。上游会携带 CUA 组合包和 macOS 可选 provider，但 `package-target` 不编译 Swift helper。启用参数时，包装器先在私有环境内调用该候选的 `packages/computer-use/cua-macos/native/build_app.py --arch arm64 --variant release --identity -`，Swift 的 HOME、TMP、模块缓存与编译输出放私有 run，helper 暂存到独占候选 worktree 中 Git 忽略的 `native/bin/darwin-arm64`。需现有 Xcode/CLT 的 Swift 6 工具链（helper 声明 macOS 14+）；拒绝已有 `native/bin`，不会覆盖或删除旧输出，也不读取发行签名/公证凭据。
 
 打包后，`Contents/Resources/app.asar.unpacked/dsh/node_modules/@deepseek-ai/dsh-cua-macos/native/bin/darwin-arm64/current.json` 必须指向唯一的 `<generation>/DSH Computer Use.app`，且代际必须与本次预编完成、打包开始前读取的 `current.json` 一致；不一致则不归档。provenance 分别记录 `packaging.cuaPreparedGeneration` 和 `artifact.cuaHelper.generation`。这是收据比对，不是签名前后的整包逐字节比较。另检查 bundle ID `com.deepseek.harness.computer-use`、`dsh-cua-native` 与 `Contents/Helpers/dsh-app-cast-helper` 的 thin arm64、严格验签和 ad-hoc 签名，并记录主可执行文件 SHA-256；未指定该参数时拒绝意外原生 helper。上游正式签名 workflow 另行使用 `scripts/cua-helper/package.ts` 与 `stage.ts` 准备 Developer ID 签名、公证后的载荷；本流程不替代它。
@@ -106,6 +108,7 @@ test ! -e "$FALLBACK_SUBDIR"
 feature_flags=()
 # 需要验证本机 ad-hoc CUA 原生 helper 时取消下一行注释：
 # feature_flags+=(--include-cua)
+if [ -n "${FALLBACK_SWIFT_TOOLCHAIN:-}" ]; then feature_flags+=(--swift-toolchain "$FALLBACK_SWIFT_TOOLCHAIN"); fi
 if [ -n "${FALLBACK_PROXY:-}" ]; then feature_flags+=(--proxy "$FALLBACK_PROXY"); fi
 
 # 只读预检：不初始化 HOME/cache/TMP，不运行 pnpm 或子构建。

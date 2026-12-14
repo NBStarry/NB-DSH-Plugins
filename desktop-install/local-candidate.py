@@ -275,6 +275,57 @@ def tool_version(path: Path, label: str) -> tuple[str, tuple[int, ...]]:
     return raw, tuple(int(x) for x in match.groups())
 
 
+def swift_environment(toolchain: dict) -> dict:
+    return {"EXTERNAL_TOOLCHAINS_DIR": str(Path(toolchain["path"]).parent),
+            "TOOLCHAINS": toolchain["bundleId"]}
+
+
+def probe_swift(toolchain: dict, env: dict) -> str:
+    def xcrun(*args: str) -> str:
+        try:
+            result = subprocess.run(["/usr/bin/xcrun", *args], env=env, capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise PreflightError(f"Swift toolchain probe failed: {exc}") from exc
+        if result.returncode != 0 or not result.stdout.strip():
+            raise PreflightError(f"xcrun {' '.join(args)} failed: {result.stderr.strip() or result.returncode}")
+        return result.stdout.strip()
+
+    selected = Path(xcrun("--find", "swift"))
+    expected = Path(toolchain["path"]) / "usr/bin/swift"
+    if not selected.is_absolute() or selected.resolve() != expected.resolve():
+        raise PreflightError(f"xcrun selected {selected}, expected {expected}")
+    version = xcrun("swift", "--version").splitlines()[0]
+    if not re.match(r"^(?:Apple )?Swift version [0-9]+[.][0-9]+", version):
+        raise PreflightError(f"unrecognized Swift version: {version}")
+    return version
+
+
+def validate_swift_toolchain(value: str, scratch: Path | None) -> dict:
+    from xml.parsers.expat import ExpatError
+    root = Path(value).expanduser()
+    assert_private_target(root, "--swift-toolchain")
+    validate_private_dir(root, "--swift-toolchain", must_exist=True)
+    if root.suffix != ".xctoolchain":
+        raise PreflightError("--swift-toolchain must be a .xctoolchain directory")
+    info = root / "Info.plist"
+    if info.is_symlink() or not info.is_file():
+        raise PreflightError(f"missing or linked Swift toolchain Info.plist: {info}")
+    try:
+        bundle = plist_value(info, "CFBundleIdentifier")
+    except (OSError, RuntimeError, ValueError, ExpatError) as exc:
+        raise PreflightError(f"invalid Swift toolchain Info.plist: {exc}") from exc
+    if not re.fullmatch(r"[A-Za-z0-9-]+(?:[.][A-Za-z0-9-]+)+", bundle):
+        raise PreflightError("invalid Swift toolchain CFBundleIdentifier")
+    swift = root / "usr/bin/swift"
+    if not swift.is_file() or not os.access(swift, os.X_OK) or root not in swift.resolve().parents:
+        raise PreflightError(f"missing, non-executable or external Swift driver: {swift}")
+    result = {"path": str(root), "bundleId": bundle}
+    env = clean_env({"CFFIXED_USER_HOME": "/var/empty", "TMPDIR": str(scratch or "/var/empty"),
+                     **swift_environment(result)})
+    result["version"] = probe_swift(result, env)
+    return result
+
+
 def validate_toolchain(args: argparse.Namespace, worktree: Path) -> dict:
     node = resolved_dir(args.node, "--node") if args.node else shutil.which("node")
     if not node:
@@ -503,6 +554,8 @@ def check_exclusive(args: argparse.Namespace, build: bool) -> tuple[Path, dict]:
     assert_disjoint({**resources, **({"output": output.parent} if output is not None else {})})
     capacity = check_capacity(list(resources.values()), args.min_free_gib)
     tools = validate_toolchain(args, top)
+    swift_path = getattr(args, "swift_toolchain", None)
+    swift = validate_swift_toolchain(swift_path, scratch_root) if swift_path is not None else None
     if args.include_cua:
         cua_native_source(top)
     return top, {
@@ -512,6 +565,7 @@ def check_exclusive(args: argparse.Namespace, build: bool) -> tuple[Path, dict]:
         "productVersion": product.get("version"),
         "lockSha256": hashlib.sha256((top / "pnpm-lock.yaml").read_bytes()).hexdigest(),
         "tools": tools,
+        **({"swiftToolchain": swift} if swift else {}),
         "electronCache": {"path": str(electron_cache), "sha256": electron_sha} if cache_root else None,
         "electronBuilderCache": electron_builder_cache,
         "includeCua": args.include_cua,
@@ -523,7 +577,7 @@ def check_exclusive(args: argparse.Namespace, build: bool) -> tuple[Path, dict]:
 
 
 def private_env(run_root: Path, cache_root: Path, node_dir: str, node_bin: str, *,
-                proxy: str | None = None) -> dict:
+                proxy: str | None = None, swift_toolchain: dict | None = None) -> dict:
     proxy = validate_proxy(proxy)
     home = run_root / "home"
     tmp = run_root / RUN_TMP
@@ -559,6 +613,8 @@ def private_env(run_root: Path, cache_root: Path, node_dir: str, node_bin: str, 
         "npm_config_fund": "false",
         "npm_config_update_notifier": "false",
     }
+    if swift_toolchain is not None:
+        env.update(swift_environment(swift_toolchain))
     if proxy is not None:
         env.update(dict.fromkeys(("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy",
                                  "GLOBAL_AGENT_HTTP_PROXY", "GLOBAL_AGENT_HTTPS_PROXY"), proxy))
@@ -623,7 +679,7 @@ def plist_value(plist: Path, key: str) -> str:
     import plistlib
     with plist.open("rb") as stream:
         data = plistlib.load(stream)
-    value = data.get(key)
+    value = data.get(key) if isinstance(data, dict) else None
     if not isinstance(value, str):
         raise RuntimeError(f"Info.plist {key} is missing or not a string")
     return value
@@ -786,9 +842,12 @@ def run_build(args: argparse.Namespace, top: Path, preflight: dict) -> int:
     node, pnpm = str(node_path), tools["pnpmPath"]
     version = preflight["version"]
     include_cua, proxy = preflight["includeCua"], preflight["loopbackProxy"]
+    swift = preflight.get("swiftToolchain")
     env = private_env(run_root, cache_root, str(node_prefix) if node_prefix else tools["nodeDir"],
-                       str(node_path.parent), proxy=proxy)
+                      str(node_path.parent), proxy=proxy, swift_toolchain=swift)
     try:
+        if swift and probe_swift(swift, env) != swift["version"]:
+            raise PreflightError("Swift version changed since preflight")
         verify_pnpm_runtime(preflight, env, node)
     except PreflightError as exc:
         print(f"local-candidate: preflight NO-GO: {exc}", file=sys.stderr)
@@ -905,6 +964,7 @@ def run_build(args: argparse.Namespace, top: Path, preflight: dict) -> int:
                 "nodePathUsed": node,
                 "nodeStagedPrefix": str(node_prefix) if node_prefix else None,
                 "loopbackProxy": proxy,
+                **({"swiftToolchain": swift} if swift else {}),
             },
             "packaging": {
                 "includeCua": include_cua,
@@ -1053,6 +1113,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--pnpm", help="absolute pnpm entry")
     parser.add_argument("--headers", help="absolute Node headers include/node directory")
     parser.add_argument("--cache-root", help="private prepared packaging cache directory")
+    parser.add_argument("--swift-toolchain", help="absolute path to a trusted private .xctoolchain for xcrun")
     parser.add_argument("--include-cua", action="store_true", help="build and require the signed arm64 Computer Use helper")
     parser.add_argument("--proxy", help="explicit HTTP loopback proxy (http://127.0.0.1:PORT or http://localhost:PORT)")
     parser.add_argument("--scratch-root", help="private exclusive work-disk directory for build intermediates")

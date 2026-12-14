@@ -779,6 +779,7 @@ class LocalCandidateContractTest(unittest.TestCase):
         self.assertNotIn("cuaPreparedGeneration", provenance["packaging"])
         self.assertIsNone(provenance["artifact"]["cuaHelper"])
         self.assertIsNone(provenance["toolchain"]["loopbackProxy"])
+        self.assertNotIn("swiftToolchain", provenance["toolchain"])
         with zipfile.ZipFile(output) as archive:
             self.assertIsNone(archive.testzip())
 
@@ -1054,13 +1055,78 @@ class LocalCandidateContractTest(unittest.TestCase):
         self.assertEqual(m.stage_node(original, self.fx.ready_headers, run2), (original, None))
         self.assertEqual(list(run2.iterdir()), [])
 
+    def _swift_fixture(self) -> Path:
+        root = self.root / "release.xctoolchain"
+        (root / "usr/bin").mkdir(parents=True)
+        (root / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "org.swift.fixture"}))
+        _write_executable(root / "usr/bin/swift-driver", "#!/bin/sh\nexit 1\n")
+        (root / "usr/bin/swift").symlink_to("swift-driver")
+        return root
+
+    def test_swift_toolchain_rejects_invalid_inputs_before_xcrun(self):
+        m = self._module()
+        root = self._swift_fixture()
+        info, swift = root / "Info.plist", root / "usr/bin/swift"
+        with mock.patch.object(m, "probe_swift") as probe:
+            for path in (self.root, self.root / "absent.xctoolchain", Path("relative.xctoolchain")):
+                with self.subTest(path=path), self.assertRaises(m.PreflightError):
+                    m.validate_swift_toolchain(str(path), None)
+            valid = info.read_bytes()
+            for invalid in (b"not a plist", plistlib.dumps([]), plistlib.dumps({}),
+                            plistlib.dumps({"CFBundleIdentifier": "org.swift.fake,default"})):
+                info.write_bytes(invalid)
+                with self.subTest(data=invalid), self.assertRaises(m.PreflightError):
+                    m.validate_swift_toolchain(str(root), None)
+            info.write_bytes(valid)
+            swift.chmod(0o600)
+            with self.assertRaisesRegex(m.PreflightError, "Swift driver"):
+                m.validate_swift_toolchain(str(root), None)
+            swift.unlink()
+            swift.symlink_to(sys.executable)
+            with self.assertRaisesRegex(m.PreflightError, "Swift driver"):
+                m.validate_swift_toolchain(str(root), None)
+            probe.assert_not_called()
+
+    def test_swift_selection_requires_exact_driver_and_version(self):
+        m = self._module()
+        root = self._swift_fixture()
+        driver = str(root / "usr/bin/swift")
+        version = "Apple Swift version 6.1.3 (swift-6.1.3-RELEASE)"
+        def reply(text, code=0):
+            return subprocess.CompletedProcess([], code, text, "")
+        with mock.patch.object(m.subprocess, "run", side_effect=[reply(driver), reply(version + "\nTarget: arm64")]) as call:
+            selected = m.validate_swift_toolchain(str(root), None)
+        self.assertEqual(selected, {"path": str(root), "bundleId": "org.swift.fixture", "version": version})
+        self.assertEqual([c.args[0] for c in call.call_args_list], [
+            ["/usr/bin/xcrun", "--find", "swift"], ["/usr/bin/xcrun", "swift", "--version"]])
+        for c in call.call_args_list:
+            self.assertEqual(c.kwargs["env"]["TOOLCHAINS"], "org.swift.fixture")
+            self.assertEqual(c.kwargs["env"]["EXTERNAL_TOOLCHAINS_DIR"], str(self.root))
+        for replies in ([reply("/usr/bin/swift")], [reply(driver), reply("unknown")], [reply(driver), reply("", 1)]):
+            with mock.patch.object(m.subprocess, "run", side_effect=replies), self.assertRaises(m.PreflightError):
+                m.validate_swift_toolchain(str(root), None)
+
+    def test_swift_drift_blocks_both_build_stages(self):
+        self.fx.make_ready()
+        m = self._module()
+        output = self.root / "deliver/candidate.zip"
+        preflight = self._publish_preflight(output)
+        preflight["swiftToolchain"] = {"path": str(self._swift_fixture()), "bundleId": "org.swift.fixture",
+                                       "version": "Swift version 6.1.3"}
+        with mock.patch.object(m, "probe_swift", return_value="Swift version 6.0.3"), \
+             mock.patch.object(m, "run_checked") as build, mock.patch("sys.stderr"):
+            self.assertEqual(m.run_build(self._publish_args(output), self.fx.worktree, preflight), m.EXIT_PREFLIGHT)
+        build.assert_not_called()
+        self.assertFalse(output.parent.exists())
+
     def test_proxy_environment_is_opt_in(self):
         self.fx.make_ready()
         m = self._module(); run = self.root / 'run'; run.mkdir(mode=0o700)
         url = 'http://127.0.0.1:7890'
         keys = ('HTTP_PROXY','HTTPS_PROXY','http_proxy','https_proxy','GLOBAL_AGENT_HTTP_PROXY','GLOBAL_AGENT_HTTPS_PROXY')
         skip = ('NO_PROXY', 'no_proxy', 'GLOBAL_AGENT_NO_PROXY')
-        extra = ('ALL_PROXY', 'all_proxy', 'NODE_USE_ENV_PROXY', 'ELECTRON_GET_USE_PROXY', 'DSH_DESKTOP_INCLUDE_CUA')
+        extra = ('ALL_PROXY', 'all_proxy', 'NODE_USE_ENV_PROXY', 'ELECTRON_GET_USE_PROXY', 'DSH_DESKTOP_INCLUDE_CUA',
+                 'TOOLCHAINS', 'EXTERNAL_TOOLCHAINS_DIR')
         with mock.patch.dict(os.environ, dict.fromkeys(keys+skip+extra, 'untrusted')):
             env = m.private_env(run,self.fx.cache,'/n','/bin')
             self.assertTrue(set(keys+skip+extra).isdisjoint(env))
@@ -1128,13 +1194,17 @@ class LocalCandidateContractTest(unittest.TestCase):
         native = self.fx.add_cua_source()
         argv[argv.index("--commit") + 1] = self.fx.commit
         proxy = "http://localhost:65535"
-        argv.extend(["--include-cua", "--proxy", proxy])
+        swift = self._swift_fixture()
+        version = "Apple Swift version 6.1.3 (swift-6.1.3-RELEASE)"
+        argv.extend(["--include-cua", "--proxy", proxy, "--swift-toolchain", str(swift)])
         generation = "a" * 64
         helper = {"bundleId": "com.deepseek.harness.computer-use", "executableSha256": "c" * 64,
                   "arch": "arm64", "generation": generation}
         stages = []
         def package(command, cwd, env, log, guard=None):
             self.assertEqual(env["HTTPS_PROXY"], proxy)
+            self.assertEqual(env["TOOLCHAINS"], "org.swift.fixture")
+            self.assertEqual(env["EXTERNAL_TOOLCHAINS_DIR"], str(swift.parent))
             self.assertNotIn("DSH_DESKTOP_INCLUDE_CUA", env)
             if log.name == "cua-build.log":
                 stages.append("cua")
@@ -1170,6 +1240,7 @@ class LocalCandidateContractTest(unittest.TestCase):
             self.assertTrue(include_cua)
             return helper
         with mock.patch.object(module.shutil, "disk_usage", return_value=types.SimpleNamespace(total=0, used=0, free=25 * 1024 ** 3)), \
+             mock.patch.object(module, "probe_swift", return_value=version) as probe, \
              mock.patch.object(module, "run_checked", package), \
              mock.patch.object(module, "check_scratch_socket") as socket_preflight, \
              mock.patch.object(module, "find_app", lambda worktree, node: worktree / "apps/desktop/.desktop-build/targets/mac-arm64/unsigned-artifacts/mac-arm64/DeepSeek Harness.app"), \
@@ -1177,6 +1248,7 @@ class LocalCandidateContractTest(unittest.TestCase):
             rc = module.main(argv)
         self.assertEqual(rc, 0)
         self.assertEqual(stages, ["cua", "package"])
+        self.assertEqual(probe.call_count, 2)
         socket_preflight.assert_called_once_with(scratch)
         self.assertTrue(output.is_file())
         self.assertFalse(deliver.exists() and not output.exists())
@@ -1189,6 +1261,8 @@ class LocalCandidateContractTest(unittest.TestCase):
         self.assertEqual(provenance["packaging"]["cuaPreparedGeneration"], generation)
         self.assertEqual(provenance["artifact"]["cuaHelper"], helper)
         self.assertEqual(provenance["toolchain"]["loopbackProxy"], proxy)
+        self.assertEqual(provenance["toolchain"]["swiftToolchain"], {
+            "path": str(swift), "bundleId": "org.swift.fixture", "version": version})
         self.assertEqual(Path(provenance["toolchain"]["nodeStagedPrefix"]), Path(provenance["runRoot"]) / "node-prefix")
         self.assertEqual(provenance["toolchain"]["electronBuilderCache"], {"path":str(self.fx.cache / "electron-builder"),"iconsArchive":None})
         with zipfile.ZipFile(output) as archive:
