@@ -149,7 +149,8 @@ export function createMobileRuntime({
         return;
       }
       stage = 'probe'; code = 'registration-failed';
-      marker = makeMarker(webServer);
+      const currentMarker = makeMarker(webServer);
+      marker = currentMarker;
       stage = 'adapter'; code = 'creation-failed';
       const adapter = makeAdapter({ executable: tailscaleExecutable });
       stage = 'controller'; code = 'creation-failed';
@@ -158,7 +159,10 @@ export function createMobileRuntime({
         authority,
         adapter,
         reclaimOrphan,
-        createProxy: () => makeProxy({ parent: socketParent, authority, getUpstreamPort: () => upstreamPort(webServer), probe: marker, ingress: 'tailscale-unix' }),
+        createProxy: () => {
+          if (disposed || activeGeneration !== gen) throw Error('unavailable');
+          return makeProxy({ parent: socketParent, authority, getUpstreamPort: () => upstreamPort(webServer), probe: currentMarker, ingress: 'tailscale-unix' });
+        },
       });
       controller = currentController;
       const onControllerFailed = () => {

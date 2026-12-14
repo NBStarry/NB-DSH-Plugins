@@ -348,4 +348,13 @@ test('stop cancels pending retry backoff, and non-recoverable or unconfirmed fai
   assert.equal(ctrlCalls, 1);
   assert.deepEqual(nonRec.runtime.status().diagnostic, { stage: 'controller', code: 'creation-failed' });
   await nonRec.runtime.stop();
+
+  // 5. Generation-scoped createProxy rejects late calls after teardown/stop without calling proxy factory.
+  let proxyCalls = 0;
+  const fenced = fixture({ factories: { proxy: async () => { proxyCalls++; return { socketPath: '/tmp/x', stop: async () => {} }; } } });
+  await fenced.runtime.start();
+  const gen1CreateProxy = fenced.created[0].createProxy;
+  await fenced.runtime.stop();
+  assert.throws(() => gen1CreateProxy(), /unavailable/);
+  assert.equal(proxyCalls, 0);
 });

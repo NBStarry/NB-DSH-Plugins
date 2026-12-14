@@ -147,38 +147,54 @@ function bounded(promise, ms) {
     Promise.resolve(promise).then(value => { clearTimeout(timer); resolve(value); }, error => { clearTimeout(timer); reject(unavailable(faults.get(error))); });
   });
 }
-function delay(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
+function delay(ms, signal) {
+  if (signal?.aborted) return Promise.resolve();
+  return new Promise(resolve => {
+    const done = () => { clearTimeout(timer); signal?.removeEventListener('abort', done); resolve(); };
+    const timer = setTimeout(done, ms);
+    timer.unref?.();
+    signal?.addEventListener('abort', done, { once: true });
+  });
+}
 
-function probeDeadUnixSocket(socketPath, ms) {
+function probeDeadUnixSocket(socketPath, ms, signal) {
+  if (signal?.aborted || ms < 1) return Promise.resolve(false);
   return new Promise(resolve => {
     let settled = false;
     const finish = result => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
       try { socket.destroy(); } catch {}
       resolve(result);
     };
+    const onAbort = () => finish(false);
     let socket;
     try { socket = net.connect(socketPath); } catch { return resolve(false); }
     const timer = setTimeout(() => finish(false), ms);
     timer.unref?.();
+    signal?.addEventListener('abort', onAbort, { once: true });
     socket.once('connect', () => finish(false));
     socket.once('error', error => finish(error?.code === 'ECONNREFUSED' || error?.code === 'ENOENT'));
   });
 }
 
-function readProcessTable({ spawn, psExecutable, uid, timeoutMs, maxPsBytes }) {
+function readProcessTable({ spawn, psExecutable, uid, timeoutMs, maxPsBytes, signal }) {
+  if (signal?.aborted || timeoutMs < 1) return Promise.reject(unavailable());
   return new Promise((resolve, reject) => {
     let child, timer, total = 0, chunks = [], finished = false;
     const finish = (error, value) => {
       if (finished) return;
       finished = true; clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
       if (error) { try { child?.kill('SIGKILL'); } catch {} reject(unavailable()); }
       else resolve(value);
     };
+    const onAbort = () => finish(true);
     try {
       child = spawn(psExecutable, ['-U', String(uid), '-ww', '-o', 'pid=,ppid=,uid=,args='], { shell: false, stdio: ['ignore', 'pipe', 'ignore'] });
+      signal?.addEventListener('abort', onAbort, { once: true });
       child.on('error', () => finish(true));
       child.stdout.on('error', () => finish(true));
       child.stdout.on('data', chunk => {
@@ -220,15 +236,20 @@ export function createOrphanReclaimer({
       !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60000 ||
       !Number.isSafeInteger(probeTimeoutMs) || probeTimeoutMs < 1 || probeTimeoutMs > 10000 ||
       !Number.isSafeInteger(maxPsBytes) || maxPsBytes < 1) throw unavailable();
-  return async function reclaimOrphan({ port, socketPath }) {
+  return async function reclaimOrphan({ port, socketPath, signal } = {}) {
     try {
+      const deadline = Date.now() + timeoutMs;
+      const remaining = () => deadline - Date.now();
+      if (signal?.aborted || remaining() <= 0) return false;
       if (typeof getuid !== 'function') return false;
       const uidSelf = getuid();
       if (!Number.isSafeInteger(uidSelf) || uidSelf < 0) return false;
       if (typeof port !== 'string' || !/^[1-9][0-9]{0,4}$/.test(port) || +port > 65535) return false;
       if (typeof socketPath !== 'string' || !isAbsolute(socketPath) || socketPath.includes('\0') || Buffer.byteLength(socketPath) > 103) return false;
       const base = await realpath(socketParent);
+      if (signal?.aborted || remaining() <= 0) return false;
       const parentInfo = await lstat(base);
+      if (signal?.aborted || remaining() <= 0) return false;
       if (!parentInfo.isDirectory() || (parentInfo.uid !== 0 && parentInfo.uid !== uidSelf)) return false;
       if ((parentInfo.mode & 0o022) && !(parentInfo.mode & 0o1000)) return false;
       const dir = dirname(socketPath), dirName = basename(dir);
@@ -247,8 +268,11 @@ export function createOrphanReclaimer({
       } catch (error) {
         if (error?.code !== 'ENOENT') return false;
       }
-      if (socketExists && !await probeDeadUnixSocket(socketPath, probeTimeoutMs)) return false;
-      const table = await readProcessTable({ spawn, psExecutable, uid: uidSelf, timeoutMs, maxPsBytes });
+      if (signal?.aborted || remaining() <= 0) return false;
+      if (socketExists && !await probeDeadUnixSocket(socketPath, Math.min(probeTimeoutMs, remaining()), signal)) return false;
+      if (signal?.aborted || remaining() <= 0) return false;
+      const table = await readProcessTable({ spawn, psExecutable, uid: uidSelf, timeoutMs: remaining(), maxPsBytes, signal });
+      if (signal?.aborted || remaining() <= 0) return false;
       const expected = `${tailscaleExecutable} serve --https=${port} unix:${socketPath}`;
       const matches = [];
       for (const line of table.split(/\r?\n/)) {
@@ -259,13 +283,14 @@ export function createOrphanReclaimer({
         if (args === expected) matches.push(pid);
       }
       if (matches.length !== 1) return false;
+      if (signal?.aborted || remaining() <= 0) return false;
       const pid = matches[0];
       try { killProcess(pid, 'SIGTERM'); } catch (error) { return error?.code === 'ESRCH'; }
-      const deadline = Date.now() + timeoutMs;
-      while (Date.now() < deadline) {
+      while (!signal?.aborted && remaining() > 0) {
         try { killProcess(pid, 0); } catch (error) { return error?.code === 'ESRCH'; }
-        await delay(Math.min(50, Math.max(1, deadline - Date.now())));
+        await delay(Math.min(50, Math.max(1, remaining())), signal);
       }
+      if (signal?.aborted) return false;
       try { killProcess(pid, 0); return false; } catch (error) { return error?.code === 'ESRCH'; }
     } catch { return false; }
   };
@@ -298,7 +323,7 @@ export function createServeRuntime({
       (reclaimOrphan !== undefined && typeof reclaimOrphan !== 'function') ||
       ![effectiveTimeoutMs, effectiveStatusTimeoutMs, startupMs, effectivePollMs, effectiveMonitorPollMs].every(v => Number.isSafeInteger(v) && v > 0 && v <= 60000) ||
       !Number.isSafeInteger(monitorMaxFailures) || monitorMaxFailures < 1 || monitorMaxFailures > 20) throw unavailable();
-  let phase = 'idle', proxy, proxyPending, child, childDone, startPromise, stopPromise, monitor, sleepTimer, sleepDone, proxyCleanup;
+  let phase = 'idle', proxy, proxyPending, child, childDone, startPromise, stopPromise, monitor, sleepTimer, sleepDone, proxyCleanup, reclaimAbort;
   let stopped = false, childExited = false, notifyFailed, diagnostic = null, cleanupUnconfirmed = false;
   let monitorFailures = 0, exitGuardAttached = false;
   const record = (stage, code) => { if (!stopped && !diagnostic) diagnostic = sanitizeDiagnostic({ stage, code }); };
@@ -328,6 +353,7 @@ export function createServeRuntime({
   const stop = () => {
     if (stopPromise) return stopPromise;
     stopped = true; phase = 'stopping'; clearTimeout(monitor); cancelWait();
+    reclaimAbort?.abort(); reclaimAbort = undefined;
     // Initiate proxy shutdown immediately, before waiting for the child.
     const closing = closeProxy();
     if (child && !childExited) { try { child.kill('SIGTERM'); } catch {} }
@@ -411,8 +437,18 @@ export function createServeRuntime({
         const candidate = extractForegroundProxy(preflightRaw, authority);
         if (candidate) {
           let reclaimed = false;
-          try { reclaimed = await bounded(Promise.resolve().then(() => reclaimOrphan({ port, socketPath: candidate })), effectiveTimeoutMs) === true; }
-          catch { reclaimed = false; }
+          const abort = new AbortController();
+          reclaimAbort = abort;
+          try {
+            if (!stopped) {
+              reclaimed = await bounded(Promise.resolve().then(() => reclaimOrphan({ port, socketPath: candidate, signal: abort.signal })), effectiveTimeoutMs) === true;
+            }
+          } catch {
+            reclaimed = false;
+          } finally {
+            abort.abort();
+            if (reclaimAbort === abort) reclaimAbort = undefined;
+          }
           if (stopped) throw unavailable();
           if (reclaimed) {
             const settleDeadline = Date.now() + effectiveTimeoutMs;

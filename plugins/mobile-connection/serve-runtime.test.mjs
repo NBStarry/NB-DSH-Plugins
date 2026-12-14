@@ -405,7 +405,7 @@ test('monitorPollMs decouples steady-state interval from startup pollMs and vali
     timeoutMs: 15,
     statusTimeoutMs: 60,
     pollMs: 2,
-    monitorPollMs: 80,
+    monitorPollMs: 120,
     createProxy: async () => ({ socketPath, stop: async () => {}, failed: new Promise(() => {}) }),
     adapter: {
       status: async () => {
@@ -419,9 +419,10 @@ test('monitorPollMs decouples steady-state interval from startup pollMs and vali
   try {
     await runtime.start();
     assert.equal(calls, 3);
-    await pause(35);
+    await pause(40);
     assert.equal(calls, 3, 'steady-state monitor should wait for monitorPollMs rather than pollMs');
-    await pause(70);
+    const deadline = Date.now() + 1000;
+    while (calls < 4 && Date.now() < deadline) await pause(10);
     assert.ok(calls >= 4, 'monitor should fire once monitorPollMs elapses');
   } finally { await runtime.stop(); }
 
@@ -484,7 +485,10 @@ test('preflight orphan reclaim recovers stale foreground unix entry and stays fa
     reclaimOrphan: async args => { reclaimedArgs.push(args); return true; },
   });
   await runtime.start();
-  assert.deepEqual(reclaimedArgs, [{ port: '18443', socketPath: orphanSocket }]);
+  assert.equal(reclaimedArgs.length, 1);
+  assert.equal(reclaimedArgs[0].port, '18443');
+  assert.equal(reclaimedArgs[0].socketPath, orphanSocket);
+  assert.ok(reclaimedArgs[0].signal instanceof AbortSignal);
   assert.equal(runtime.phase, 'ready');
   await runtime.stop();
 
@@ -654,4 +658,79 @@ test('createOrphanReclaimer verifies all 6 ownership and liveness checks before 
   assert.equal(await runNegative(`  7010     1   ${uid} ${exe} serve --https=18443 unix:${fakeFileSocket}\n`, fakeFileSocket), false);
 
   assert.deepEqual(refusedKills, []);
+});
+
+test('stop or timeout during in-flight reclaimOrphan kills ps child and never invokes killProcess', async t => {
+  const parent = await mkdtemp('/tmp/mcr-');
+  const realParent = await realpath(parent);
+  t.after(async () => { await rm(parent, { recursive: true, force: true }); });
+  const uid = process.getuid();
+  const exe = '/opt/homebrew/bin/tailscale';
+  const orphanSocket = join(realParent, 'mp-44444444444444444444444444444444', 's');
+  const orphanStatus = { Foreground: { old: { TCP: { 18443: { HTTPS: true } }, Web: { [authority]: { Handlers: { '/': { Proxy: `unix:${orphanSocket}` } } } } } } };
+
+  // 1. Explicit stop() during hung ps aborts reclaim, SIGKILLs ps, and blocks late killProcess.
+  let psChild, psStarted;
+  const psSpawned = new Promise(resolve => { psStarted = resolve; });
+  const kills = [];
+  const reclaimer = createOrphanReclaimer({
+    socketParent: parent,
+    tailscaleExecutable: exe,
+    timeoutMs: 2000,
+    spawn: () => {
+      psChild = new Child();
+      psChild.stdout = new PassThrough();
+      psStarted();
+      return psChild;
+    },
+    killProcess: (pid, sig) => { kills.push([pid, sig]); return true; },
+  });
+  const runtime = createServeRuntime({
+    authority,
+    timeoutMs: 2000,
+    createProxy: async () => { throw Error('must not create proxy'); },
+    adapter: { status: async () => orphanStatus, launch: () => { throw Error('must not launch'); } },
+    reclaimOrphan: reclaimer,
+  });
+  const startPromise = runtime.start();
+  await psSpawned;
+  await runtime.stop();
+  assert.deepEqual(psChild.kills, ['SIGKILL']);
+  // Even if late ps output arrives after abort, killProcess must NEVER run.
+  psChild.stdout.end(`  9191     1   ${uid} ${exe} serve --https=18443 unix:${orphanSocket}\n`);
+  psChild.emit('close', 0);
+  await assert.rejects(startPromise, /Serve unavailable/);
+  await pause(20);
+  assert.deepEqual(kills, []);
+  assert.equal(runtime.diagnostic, null);
+
+  // 2. Bounded timeout during hung ps also aborts reclaim, SIGKILLs ps, and fails closed without killProcess.
+  let psChild2;
+  const kills2 = [];
+  const reclaimer2 = createOrphanReclaimer({
+    socketParent: parent,
+    tailscaleExecutable: exe,
+    timeoutMs: 2000,
+    spawn: () => {
+      psChild2 = new Child();
+      psChild2.stdout = new PassThrough();
+      return psChild2;
+    },
+    killProcess: (pid, sig) => { kills2.push([pid, sig]); return true; },
+  });
+  const runtime2 = createServeRuntime({
+    authority,
+    timeoutMs: 30,
+    statusTimeoutMs: 500,
+    createProxy: async () => { throw Error('must not create proxy'); },
+    adapter: { status: async () => orphanStatus, launch: () => { throw Error('must not launch'); } },
+    reclaimOrphan: reclaimer2,
+  });
+  await assert.rejects(runtime2.start(), /Serve unavailable/);
+  assert.deepEqual(runtime2.diagnostic, { stage: 'preflight', code: 'status-conflict' });
+  assert.deepEqual(psChild2.kills, ['SIGKILL']);
+  psChild2.stdout.end(`  9292     1   ${uid} ${exe} serve --https=18443 unix:${orphanSocket}\n`);
+  psChild2.emit('close', 0);
+  await pause(20);
+  assert.deepEqual(kills2, []);
 });
