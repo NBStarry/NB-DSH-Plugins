@@ -4,7 +4,7 @@ import { registerConfiguration } from './configuration.mjs';
 import { registerTrustConfiguration } from './trust-configuration.mjs';
 
 export const name = 'mobile-connection';
-export const inject = ['webServer', 'connection'];
+export const inject = ['webServer', 'connection', 'connection.authentication'];
 export const Config = z.object({
   connectionEnabled: z.boolean().default(false),
   authority: z.string().default(''),
