@@ -1,6 +1,6 @@
 # Connection stability / 连接稳定性
 
-Configuration-only bundle for DSH **0.2.2-alpha.2**. No Host or Client plugin code, dependencies, scripts, listeners, authentication changes, or Tailscale operations.
+Configuration-only bundle for DSH **0.3**. No Host or Client plugin code, dependencies, scripts, listeners, authentication changes, or Tailscale operations.
 
 ## Change
 

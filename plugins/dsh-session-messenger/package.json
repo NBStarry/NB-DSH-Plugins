@@ -1,6 +1,7 @@
 {
   "name": "@local/dsh-session-messenger",
   "version": "0.1.0",
+  "engines": { "dsh": "^0.3.0-alpha.1" },
   "private": true,
   "type": "module",
   "description": "Minimal messaging between independent DSH sessions in one host.",

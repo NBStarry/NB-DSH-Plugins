@@ -26,4 +26,4 @@ spawn_teammate_with_model({name:'reviewer', description:'Review', prompt:'Review
 
 ## 开发验证
 
-`npm test` 在源码目录使用 Node 内建测试运行器，不需要安装依赖；测试文件不包含在发布包内。包没有运行时 npm 依赖，manifest 的 `files` 列出完整运行时代码及资源。目标 Host 为 DSH `0.2.2-alpha.2`；其他版本的 API 兼容性未验证。此包仅在工作区准备，未安装、启用或接触用户持久存储。
+`npm test` 在源码目录使用 Node 内建测试运行器，不需要安装依赖；测试文件不包含在发布包内。包没有运行时 npm 依赖，manifest 的 `files` 列出完整运行时代码及资源。移植分支的 DSH 0.3 版本声明只覆盖加载器检查。0.3.0-rc.2 的 `agentTeams` 不再提供 `tryMembership`、`listMembers` 或 `spawnTeammate`，此处单测仍使用旧接口替身；接入原生 `subagents` 前请勿启用。此包仅在工作区准备，未安装、启用或接触用户持久存储。

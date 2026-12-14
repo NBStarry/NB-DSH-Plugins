@@ -1,6 +1,7 @@
 {
   "name": "@local/dsh-session-backlog",
   "version": "1.0.0",
+  "engines": { "dsh": "^0.3.0-alpha.1" },
   "description": "A session-scoped requirements backlog for people and agents.",
   "private": true,
   "type": "module",

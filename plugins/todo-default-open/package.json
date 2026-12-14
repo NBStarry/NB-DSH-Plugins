@@ -1,6 +1,7 @@
 {
   "name": "@local/dsh-todo-default-open",
   "version": "1.0.0",
+  "engines": { "dsh": "^0.3.0-alpha.1" },
   "private": true,
   "type": "module",
   "exports": { ".": "./index.js", "./client": "./client.js", "./locale/*.json": "./locale/*.json", "./icon": "./icon.svg" },

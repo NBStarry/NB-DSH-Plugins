@@ -1,25 +1,27 @@
 import { strict as assert } from 'node:assert'
 import { createRequire } from 'node:module'
 import { readFile } from 'node:fs/promises'
+import { resolve } from 'node:path'
 import vm from 'node:vm'
 
 const source = await readFile(new URL('./client.js', import.meta.url), 'utf8')
-const resolveFromWorkspace = createRequire(new URL('../codex-fast-prototype/upstream/deepseek-harness-dsh-v0.2.1-rc.3/node_modules/', import.meta.url))
-const React = resolveFromWorkspace('./.pnpm/react@18.3.1/node_modules/react')
+const workspace = createRequire(resolve(process.env.DSH_SOURCE, 'package.json'))
+const ui = createRequire(resolve(process.env.DSH_SOURCE, 'packages/client/ui-react/package.json'))
+const React = ui('react')
 const { act } = React
-const { JSDOM } = resolveFromWorkspace('./.pnpm/jsdom@29.1.1_@noble+hashes@2.4.0/node_modules/jsdom')
+const { JSDOM } = workspace('jsdom')
 const dom = new JSDOM('<!doctype html><div id="app"></div>', { url: 'http://localhost' })
 globalThis.window = dom.window
 globalThis.document = dom.window.document
 Object.defineProperty(globalThis, 'navigator', { value: dom.window.navigator, configurable: true })
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
-const { createRoot } = resolveFromWorkspace('./.pnpm/react-dom@18.3.1_react@18.3.1/node_modules/react-dom/client')
+const { createRoot } = ui('react-dom/client')
 let bundle
 window.__ModuleLoader__ = { load(value) { bundle = value } }
 vm.runInThisContext(source)
 const plugin = bundle.factory(name => {
   if (name === 'react') return React
-  if (name === 'react-dom') return resolveFromWorkspace('./.pnpm/react-dom@18.3.1_react@18.3.1/node_modules/react-dom')
+  if (name === 'react-dom') return ui('react-dom')
   assert.fail(`Unexpected module: ${name}`)
 })
 let registration

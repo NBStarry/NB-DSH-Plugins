@@ -5,11 +5,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { apply } from './host.js'
 
-// This optional integration test uses the already available shipped-artifact copy.
-// Override DSH_NODE_MODULES to test against a different unpacked runtime.
-const runtime = process.env.DSH_NODE_MODULES ?? '../codex-fast-prototype/plugin-bundle/.installed-artifacts/desktop-CxMOMA/dsh/node_modules/@deepseek-ai'
-const { DomainFacility } = await import(`${runtime}/dsh-storage-domain/lib/index.js`)
-const { JsonStorageBackend } = await import(`${runtime}/dsh-storage-json/lib/index.js`)
+// Use the selected source tree under tsx, or an explicitly supplied unpacked runtime.
+const storageEntry = name => process.env.DSH_SOURCE
+  ? join(process.env.DSH_SOURCE, 'packages/storage', name, 'src/index.ts')
+  : join(process.env.DSH_NODE_MODULES, 'dsh-' + name, 'lib/index.js')
+const { DomainFacility } = await import(storageEntry('storage-domain'))
+const { JsonStorageBackend } = await import(storageEntry('storage-json'))
 
 test('actual storageDomain + JSON backend persists and reopens after teardown', async () => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-backlog-test-'))
