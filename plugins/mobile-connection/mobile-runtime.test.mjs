@@ -358,3 +358,68 @@ test('stop cancels pending retry backoff, and non-recoverable or unconfirmed fai
   assert.throws(() => gen1CreateProxy(), /unavailable/);
   assert.equal(proxyCalls, 0);
 });
+
+test('supports v0.3.0 connection.admit() trust check and injected resolveAuthenticatedUrl', async () => {
+  const routes = new Map();
+  let trust = true, authCalls = 0;
+  const connection = {
+    fetch: { register(route) { routes.set(route.path, route); return async () => { routes.delete(route.path); }; } },
+    admit({ headers }) {
+      assert.equal(headers.host, 'mobile.example.test:8443');
+      assert.equal(headers.origin, 'https://mobile.example.test:8443');
+      assert.equal(headers.cookie, undefined);
+      return { rejection: trust ? 401 : 403 };
+    },
+  };
+  const webServer = { port: 9876, getOrigin: () => 'http://127.0.0.1:9876' };
+  const makeRuntime = (resolveAuthenticatedUrl) => createMobileRuntime({
+    webServer,
+    connection,
+    authority: 'mobile.example.test:8443',
+    socketParent: '/tmp',
+    tailscaleExecutable: '/synthetic/tailscale',
+    resolveAuthenticatedUrl,
+    factories: {
+      marker: () => ({ path: '/probe', challenge: 'SYNTHETIC', dispose() {} }),
+      adapter: () => ({ synthetic: true }),
+      reclaimOrphan: async () => false,
+      controller: () => {
+        let phase = 'idle';
+        return { get phase() { return phase; }, failed: new Promise(() => {}), async start() { phase = 'ready'; }, async stop() { phase = 'stopped'; } };
+      },
+      qr: async () => '<svg>V030</svg>',
+    },
+  });
+
+  // 1. Trusted host passes admit() -> 401, reveal uses injected resolveAuthenticatedUrl
+  const runtime = makeRuntime(base => { authCalls++; return `${base}?token=V030_SYNTHETIC`; });
+  await runtime.start();
+  assert.equal(runtime.status().state, 'ready');
+  assert.equal(runtime.status().available, true);
+  const res = await routes.get('/api/mobile-connection/reveal').fetch(new Request('http://localhost/api/mobile-connection/reveal', { method: 'POST' }));
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { url: 'https://mobile.example.test:8443/?token=V030_SYNTHETIC', qrSvg: '<svg>V030</svg>' });
+  assert.equal(authCalls, 1);
+
+  // 2. Untrusted admit() -> 403 fails closed on reveal
+  trust = false;
+  const blocked = await routes.get('/api/mobile-connection/reveal').fetch(new Request('http://localhost/api/mobile-connection/reveal', { method: 'POST' }));
+  assert.equal(blocked.status, 503);
+  assert.equal(authCalls, 1);
+  await runtime.stop();
+
+  // 3. Untrusted admit() -> 403 at startup enters needs-trusted-host
+  const untrusted = makeRuntime(base => `${base}?token=NO`);
+  await untrusted.start();
+  assert.equal(untrusted.status().state, 'needs-trusted-host');
+  assert.deepEqual(untrusted.status().diagnostic, { stage: 'trust', code: 'rejected' });
+  await untrusted.stop();
+
+  // 4. Missing URL from resolver fails closed 503
+  trust = true;
+  const noUrl = makeRuntime(() => undefined);
+  await noUrl.start();
+  const missing = await routes.get('/api/mobile-connection/reveal').fetch(new Request('http://localhost/api/mobile-connection/reveal', { method: 'POST' }));
+  assert.equal(missing.status, 503);
+  await noUrl.stop();
+});

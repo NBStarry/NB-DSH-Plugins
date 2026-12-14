@@ -25,8 +25,11 @@ function upstreamPort(webServer) {
 // A cookie-free admission checks the effective Connection Host/Origin fence.
 // It does not establish which literal trustedHosts entry caused acceptance.
 function trusted(connection, authority) {
-  try { return connection.requestRejection({ headers: { host: authority, origin: `https://${authority}` } }) === 401; }
-  catch { return false; }
+  const req = { headers: { host: authority, origin: `https://${authority}` } };
+  try {
+    if (typeof connection.admit === 'function') return connection.admit(req)?.rejection === 401;
+    return connection.requestRejection(req) === 401;
+  } catch { return false; }
 }
 
 async function defaultQr(url) {
@@ -42,6 +45,7 @@ export function createMobileRuntime({
   socketParent,
   tailscaleExecutable,
   connectionEnabled = true,
+  resolveAuthenticatedUrl,
   factories = {},
   retryBaseMs = 2000,
   retryMaxMs = 60000,
@@ -58,6 +62,9 @@ export function createMobileRuntime({
   const makeProxy = factories.proxy ?? listenPrivateProxy;
   const makeReclaimer = factories.reclaimOrphan;
   const makeQr = factories.qr ?? defaultQr;
+  const resolveAuthUrl = typeof resolveAuthenticatedUrl === 'function'
+    ? resolveAuthenticatedUrl
+    : base => connection.authenticatedUrl(base);
   let state = connectionEnabled ? 'starting' : 'disabled';
   let disposed = false, generation = 0, activeGeneration = 0, retryAttempt = 0;
   let controller, marker, unregisterReveal, unregisterStatus, startPromise, teardownPromise, stopPromise, retryTimer;
@@ -75,9 +82,10 @@ export function createMobileRuntime({
     try {
       upstreamPort(webServer);
       const base = baseFor(authority);
-      const url = connection.authenticatedUrl(base);
+      const url = resolveAuthUrl(base);
+      if (typeof url !== 'string') return unavailable();
       const parsed = new URL(url);
-      if (typeof url !== 'string' || parsed.origin !== new URL(base).origin || parsed.username || parsed.password) return unavailable();
+      if (parsed.origin !== new URL(base).origin || parsed.username || parsed.password) return unavailable();
       const qrSvg = await makeQr(url);
       if (typeof qrSvg !== 'string' || !canReveal() || activeGeneration !== gen || request.signal.aborted) return unavailable();
       upstreamPort(webServer);

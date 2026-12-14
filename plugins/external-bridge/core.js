@@ -509,7 +509,30 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     return { sessionId, live: Boolean(match.live), header: match.header };
   }
 
-  async function readTitleSafe(sessionId, signal) {
+  function readCachedTitle(sessionId, header) {
+    const projections = ctx.get?.('sessionProjections') ?? ctx.sessionProjections;
+    if (!projections) return undefined;
+    try {
+      const liveSession = ctx.agents?.get?.(sessionId)?.session;
+      if (liveSession && typeof projections.getProjections === 'function') {
+        const snap = projections.getProjections(liveSession, ['title']);
+        if (snap && !('error' in snap) && snap.values && Object.hasOwn(snap.values, 'title')) {
+          return typeof snap.values.title === 'string' ? snap.values.title.trim() || null : null;
+        }
+      }
+      if (header && typeof projections.getProjectionsFromCache === 'function') {
+        const snap = projections.getProjectionsFromCache(header, ['title'], { acceptLowerFormatVersion: true });
+        if (snap && !('error' in snap) && snap.values && Object.hasOwn(snap.values, 'title')) {
+          return typeof snap.values.title === 'string' ? snap.values.title.trim() || null : null;
+        }
+      }
+    } catch { /* fall back to sessionQuery */ }
+    return undefined;
+  }
+
+  async function readTitleSafe(sessionId, signal, header) {
+    const cached = readCachedTitle(sessionId, header);
+    if (cached !== undefined) return cached;
     if (typeof ctx.sessionQuery?.readTitle !== 'function') return null;
     try {
       const res = await ctx.sessionQuery.readTitle(sessionId, signal);
@@ -517,6 +540,40 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     } catch {
       return null;
     }
+  }
+
+  async function readTitlesSafe(items, signal) {
+    const titles = new Map();
+    const missing = [];
+    for (const { sessionId, header } of items) {
+      const cached = readCachedTitle(sessionId, header);
+      if (cached !== undefined) titles.set(sessionId, cached);
+      else missing.push(sessionId);
+    }
+    if (missing.length === 0) return titles;
+    if (typeof ctx.sessionQuery?.readTitleSnapshots === 'function') {
+      try {
+        const batch = await ctx.sessionQuery.readTitleSnapshots(missing, signal);
+        if (Array.isArray(batch)) {
+          for (const entry of batch) {
+            if (!entry || typeof entry.sessionId !== 'string') continue;
+            if (entry.status === 'fulfilled') {
+              const t = entry.value?.title?.title;
+              titles.set(entry.sessionId, typeof t === 'string' ? t.trim() || null : null);
+            } else {
+              titles.set(entry.sessionId, null);
+            }
+          }
+          return titles;
+        }
+      } catch {
+        if (signal?.aborted) throw bridgeError('ABORTED', 'Title read cancelled', 499);
+      }
+    }
+    for (const sessionId of missing) {
+      titles.set(sessionId, await readTitleSafe(sessionId, signal));
+    }
+    return titles;
   }
 
   function sessionStatusOf(sessionId, liveAgent, scope) {
@@ -539,7 +596,7 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
       const prev = byId.get(id);
       if (!prev || (record.live && !prev.live)) byId.set(id, record);
     }
-    const sessions = [];
+    const eligible = [];
     for (const sessionId of ids) {
       if (isArchived(sessionId)) continue;
       const auth = store.getAuthorization(sessionId);
@@ -550,8 +607,13 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
       } else if (!record || !isOrdinaryHeader(record.header, sessionId)) {
         continue;
       }
-      const title = await readTitleSafe(sessionId, signal);
       const header = liveAgent?.session?.header ?? record?.header;
+      eligible.push({ sessionId, auth, liveAgent, header });
+    }
+    const titles = await readTitlesSafe(eligible, signal);
+    const sessions = [];
+    for (const { sessionId, auth, liveAgent, header } of eligible) {
+      const title = titles.get(sessionId) ?? null;
       const events = typeof liveAgent?.session?.snapshotEvents === 'function'
         ? liveAgent.session.snapshotEvents()
         : null;
@@ -1379,7 +1441,7 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     teamScope, teamHeader, checkTeamScope, resolveTeam: team.resolve, takeTeamOrigin, holdTeam, onTeamRosterChanged, onAgentCreated, onArchived, onAgentDisposed,
     dispatchAdmitted, dispatchTurnEnd, dispatchSettled, dispatchPolicy, dispatchDiscarded, waitState,
     inspectSessionEligibility,
-    isArchived, isPending, readTitleSafe,
+    isArchived, isPending, readTitleSafe, readTitlesSafe,
     listAuthorizedSessions,
     sendMessage,
     cancelTurn,

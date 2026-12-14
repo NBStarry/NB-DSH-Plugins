@@ -116,16 +116,26 @@ export function apply(ctx, config = {}) {
 
   async function buildUiStatus(signal) {
     const snap = store.snapshot();
+    const entries = Object.entries(snap.authorizedSessions);
+    const headerById = new Map();
+    const projections = ctx.get?.('sessionProjections') ?? ctx.sessionProjections;
+    if (entries.some(([sessionId]) => !ctx.agents?.get?.(sessionId)) &&
+        typeof projections?.getProjectionsFromCache === 'function' &&
+        typeof ctx.sessionQuery?.listSessions === 'function') {
+      try {
+        for (const rec of await ctx.sessionQuery.listSessions(signal)) {
+          if (rec?.header?.id) headerById.set(rec.header.id, rec.header);
+        }
+      } catch { /* fall back to readTitleSnapshots / readTitle */ }
+    }
+    const titles = await core.readTitlesSafe(entries.map(([sessionId]) => ({
+      sessionId,
+      header: ctx.agents?.get?.(sessionId)?.session?.header ?? headerById.get(sessionId),
+    })), signal);
     const sessions = [];
-    for (const [sessionId, auth] of Object.entries(snap.authorizedSessions)) {
+    for (const [sessionId, auth] of entries) {
       const live = ctx.agents?.get?.(sessionId);
-      let title = null;
-      if (typeof ctx.sessionQuery?.readTitle === 'function') {
-        try {
-          const res = await ctx.sessionQuery.readTitle(sessionId, signal);
-          if (typeof res?.title === 'string') title = res.title.trim();
-        } catch { /* ignore */ }
-      }
+      const title = titles.get(sessionId) ?? null;
       sessions.push({
         sessionId,
         title: safeText(title, 200) || null,

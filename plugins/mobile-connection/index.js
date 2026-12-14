@@ -23,6 +23,13 @@ export function apply(ctx, config = {}) {
       authority: config.authority,
       socketParent: config.socketParent,
       tailscaleExecutable: config.tailscaleExecutable,
+      resolveAuthenticatedUrl: base => {
+        if (typeof ctx.connection?.authenticatedUrl === 'function') return ctx.connection.authenticatedUrl(base);
+        const entries = [];
+        ctx.emit('webserver/entry-url', base, entries);
+        return entries.find(entry => entry?.label === 'dsh web' && typeof entry.url === 'string')?.url
+          ?? entries.find(entry => typeof entry?.url === 'string')?.url;
+      },
     });
     const offConfiguration = registerConfiguration({ connection: ctx.connection, getEditor: () => ctx.get('configEditor') });
     let offTrust;

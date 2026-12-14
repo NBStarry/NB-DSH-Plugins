@@ -318,3 +318,49 @@ test('cold reads use observation events and never report a missing event stream 
     assert.equal(disposed, 2);
   } finally { h.cleanup(); }
 });
+
+test('listAuthorizedSessions uses zero-IO title projections and batches cache misses via readTitleSnapshots', async () => {
+  const h = makeHarness();
+  try {
+    await h.store.setEnabled(true);
+    const live = h.makeAgent('live-1');
+    h.liveAgents.set('live-1', live);
+    h.persisted.set('cold-cached', { header: { id: 'cold-cached', cwd: '/tmp' } });
+    h.persisted.set('cold-miss-1', { header: { id: 'cold-miss-1', cwd: '/tmp' } });
+    h.persisted.set('cold-miss-2', { header: { id: 'cold-miss-2', cwd: '/tmp' } });
+    for (const id of ['live-1', 'cold-cached', 'cold-miss-1', 'cold-miss-2']) {
+      await h.store.setSessionAuthorization(id, { authorized: true });
+    }
+    let singleReads = 0;
+    const batchCalls = [];
+    h.ctx.sessionProjections = {
+      getProjections(session, keys) {
+        assert.deepEqual(keys, ['title']);
+        if (session.id === 'live-1') return { values: { title: 'Live Title' } };
+        return undefined;
+      },
+      getProjectionsFromCache(header, keys, opts) {
+        assert.deepEqual(keys, ['title']);
+        assert.equal(opts?.acceptLowerFormatVersion, true);
+        if (header.id === 'cold-cached') return { values: { title: 'Cached Cold Title' } };
+        return undefined;
+      },
+    };
+    h.ctx.sessionQuery.readTitle = async () => { singleReads++; return { title: 'Slow Single' }; };
+    h.ctx.sessionQuery.readTitleSnapshots = async (ids) => {
+      batchCalls.push([...ids]);
+      return ids.map(id => id === 'cold-miss-1'
+        ? { sessionId: id, status: 'fulfilled', value: { title: { title: 'Batched Title 1' } } }
+        : { sessionId: id, status: 'rejected', reason: new Error('unreadable') });
+    };
+
+    const res = await h.core.listAuthorizedSessions();
+    const byId = new Map(res.sessions.map(s => [s.sessionId, s.title]));
+    assert.equal(byId.get('live-1'), 'Live Title');
+    assert.equal(byId.get('cold-cached'), 'Cached Cold Title');
+    assert.equal(byId.get('cold-miss-1'), 'Batched Title 1');
+    assert.equal(byId.get('cold-miss-2'), null);
+    assert.equal(singleReads, 0);
+    assert.deepEqual(batchCalls, [['cold-miss-1', 'cold-miss-2']]);
+  } finally { h.cleanup(); }
+});
