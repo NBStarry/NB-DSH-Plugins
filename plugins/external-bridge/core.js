@@ -1225,7 +1225,13 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     for (const s of scopes) if (s.memberId && (!id || s.sessionId === id) && !checkTeamScope(s)) release(s.memberId, true, 'Team identity changed');
   }
   const onAgentCreated = agent => {
-    for (const x of memberSends.values()) if (x.scope.memberId === agent.id && !exact(teamScope(agent) ?? {}, x.scope)) release(agent.id, true, 'Invalid restored member');
+    for (const x of memberSends.values()) {
+      if (x.scope.memberId !== agent.id) continue;
+      const live = teamScope(agent);
+      if (!teamHeader(agent.session?.header, x.scope) || (live && !exact(live, x.scope))) {
+        release(agent.id, true, 'Invalid restored member');
+      }
+    }
   };
   const onArchived = ids => { for (const id of ids) { dispatches.clear(id); releaseMembers(id, 'Session was archived'); } };
   const onAgentDisposed = a => { if (a?.id) { dispatchDisposed(a); releaseMembers(a.id, 'Agent disposed'); } };

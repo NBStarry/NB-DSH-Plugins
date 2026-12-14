@@ -1,9 +1,10 @@
-import './test-runtime.mjs';
+import { createLiveSession, forkLiveSession } from './test-runtime.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
 const { Context } = await import('@deepseek-ai/cordis');
-const { default: SessionStore, appendPluginRecord, pluginRecordOf } = await import('@deepseek-ai/dsh-session');
+const { default: SessionStore, appendPluginRecord, pluginRecordOf } = await import('@deepseek-ai/dsh-session-store');
+const { PersistedSessionDataService } = await import('@deepseek-ai/dsh-session-data-persisted');
 const { default: SessionProjectionRegistry } = await import('@deepseek-ai/dsh-session-projection');
 const { createUserMessage } = await import('@deepseek-ai/dsh-llm');
 const { createState, isEligibleRootAgent } = await import('./state.js');
@@ -19,6 +20,7 @@ async function fixture(t) {
   const host = new Context();
   t.after(() => host.fiber.dispose());
   await host.plugin(SessionStore);
+  await host.plugin(PersistedSessionDataService);
   await host.plugin(SessionProjectionRegistry);
   const live = new Map();
   const ctx = {
@@ -33,20 +35,20 @@ async function fixture(t) {
   }
   let now = 100;
   const state = await createState(ctx, () => now++);
-  const agent = load(host.sessions.create());
-  return { ctx, state, load, live, agent, sessions: host.sessions, projections: ctx.sessionProjections };
+  const agent = load(await createLiveSession(host));
+  return { host, ctx, state, load, live, agent, projections: ctx.sessionProjections };
 }
 
-test('live updates, checkpoint tail and full log replay agree without duplicate writes', async t => {
-  const { state, projections, agent: { session, id }, sessions, load } = await fixture(t);
+test('live updates, state snapshot and full log replay agree without duplicate writes', async t => {
+  const { host, state, projections, agent: { session, id }, load } = await fixture(t);
   const changes = [];
   projections.onChanged((_, key, view) => changes.push([key, view]));
   assert.deepEqual(state.status(id), empty);
   assert.deepEqual(await state.setEnabled(id, false), empty);
   const on = await state.setEnabled(id, true);
   assert.deepEqual(on, { ...empty, enabled: true, updatedAt: 100 });
-  const checkpoint = projections.checkpoint(session);
-  assert.equal(checkpoint.codexPersistent.ver, 1);
+  const checkpoint = session.readonlyView().getStates(['codexPersistent']);
+  assert.equal(checkpoint.meta.codexPersistent.stateVersion, 1);
   const started = await state.updateTiming(id, times);
   assert.deepEqual(await state.setEnabled(id, true), started);
   assert.deepEqual(await state.updateTiming(id, times), started);
@@ -55,10 +57,8 @@ test('live updates, checkpoint tail and full log replay agree without duplicate 
   assert.deepEqual(changes, [on, started, current].map(view => ['codexPersistent', view]));
   const seed = session.snapshotEvents();
   assert.deepEqual(seed.map(event => pluginRecordOf(event).type), [type, type, type]);
-  assert.deepEqual(projections.snapshot(session).values.codexPersistent, current);
-  const restored = projections.restore(checkpoint, seed, 0, session.header, 0);
-  assert.deepEqual(restored.snapshot.values.codexPersistent, current);
-  const replay = load(sessions.create(undefined, { seed }));
+  assert.deepEqual(projections.getProjections(session).values.codexPersistent, current);
+  const replay = load(await createLiveSession(host, undefined, { seed }));
   assert.deepEqual(state.status(replay.id), current);
   current.enabled = false;
   assert.equal(state.status(id).enabled, true);
@@ -76,7 +76,7 @@ test('off clears clocks and a late timing update cannot re-enable a closed switc
 });
 
 test('steering keeps the current clock; the next turn resets only timing, including on replay', async t => {
-  const { state, agent: { session, id }, sessions, load } = await fixture(t);
+  const { host, state, agent: { session, id }, load } = await fixture(t);
   await state.setEnabled(id, true);
   session.append('turn/start', { turn: 1 });
   const current = await state.updateTiming(id, times);
@@ -88,27 +88,27 @@ test('steering keeps the current clock; the next turn resets only timing, includ
   session.append('turn/start', { turn: 2 });
   const reset = state.status(id);
   assert.deepEqual(reset, { ...empty, enabled: true, updatedAt: current.updatedAt });
-  const replay = load(sessions.create(undefined, { seed: session.snapshotEvents() }));
+  const replay = load(await createLiveSession(host, undefined, { seed: session.snapshotEvents() }));
   assert.deepEqual(state.status(replay.id), reset);
   assert.equal(session.seq, 6);
 });
 
 test('fork ignores the inherited prefix but accepts its own records; delegated sessions stay locked', async t => {
-  const { state, projections, agent: { id, session }, sessions, load } = await fixture(t);
+  const { host, state, projections, agent: { id, session }, load } = await fixture(t);
   await state.setEnabled(id, true);
   const current = await state.updateTiming(id, times);
-  const fork = load(sessions.fork(session));
+  const fork = load(await forkLiveSession(host, session));
   assert.equal(fork.session.inheritedEventCount, 2);
   assert.deepEqual(state.status(fork.id), empty);
   assert.equal((await state.setEnabled(fork.id, true)).enabled, true);
   assert.deepEqual(state.status(id), current);
   const seed = session.snapshotEvents();
   for (const meta of [{ delegationDepth: 1 }, { origin: 'subagent' }]) {
-    const child = load(sessions.create(undefined, { seed, meta }));
+    const child = load(await createLiveSession(host, undefined, { seed, meta }));
     const denied = { ...empty, eligible: false, isSubagent: true };
-    assert.deepEqual(projections.snapshot(child.session).values.codexPersistent, denied);
+    assert.deepEqual(projections.getProjections(child.session).values.codexPersistent, denied);
     appendPluginRecord(child.session, type, pluginRecordOf(seed[1]).data);
-    assert.deepEqual(projections.snapshot(child.session).values.codexPersistent, denied);
+    assert.deepEqual(projections.getProjections(child.session).values.codexPersistent, denied);
     const count = child.session.seq;
     assert.deepEqual(await state.setEnabled(child.id, true), denied);
     assert.deepEqual(await state.updateTiming(child.id, times), denied);

@@ -1,9 +1,10 @@
-import './test-runtime.mjs';
+import { createLiveSession } from './test-runtime.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
 const { Context } = await import('@deepseek-ai/cordis');
-const { default: Sessions } = await import('@deepseek-ai/dsh-session');
+const { default: Sessions } = await import('@deepseek-ai/dsh-session-store');
+const { PersistedSessionDataService } = await import('@deepseek-ai/dsh-session-data-persisted');
 const { default: Projections } = await import('@deepseek-ai/dsh-session-projection');
 const { createUserMessage, isAgentLoopRequest, markAgentLoopRequest } = await import('@deepseek-ai/dsh-llm');
 const { createState } = await import('./state.js');
@@ -21,9 +22,10 @@ async function fixture(t, reminderIntervalMs) {
   const host = new Context();
   t.after(() => host.fiber.dispose());
   await host.plugin(Sessions);
+  await host.plugin(PersistedSessionDataService);
   await host.plugin(Projections);
-  const session = host.sessions.create();
-  const other = host.sessions.create();
+  const session = await createLiveSession(host);
+  const other = await createLiveSession(host);
   const roots = [session, other].map(session => ({ id: session.id, session }));
   const clock = { time: 0 };
   const now = () => clock.time;

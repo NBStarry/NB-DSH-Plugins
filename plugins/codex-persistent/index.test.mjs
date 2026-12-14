@@ -1,9 +1,10 @@
-import './test-runtime.mjs';
+import { createLiveSession } from './test-runtime.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
 const { Context } = await import('@deepseek-ai/cordis');
-const { SessionStore } = await import('@deepseek-ai/dsh-session');
+const { SessionStore } = await import('@deepseek-ai/dsh-session-store');
+const { PersistedSessionDataService } = await import('@deepseek-ai/dsh-session-data-persisted');
 const { SessionProjectionRegistry } = await import('@deepseek-ai/dsh-session-projection');
 const { CommandRuntime } = await import('@deepseek-ai/dsh-commands');
 const { ToolsService } = await import('@deepseek-ai/dsh-tools');
@@ -15,14 +16,21 @@ async function setup(t, sleep) {
   const ctx = new Context();
   ctx.provide('systemPrompt', { tools() {} });
   const runtime = await ctx.plugin(LlmRuntime);
-  new SessionStore(ctx);
-  new SessionProjectionRegistry(ctx);
+  await ctx.plugin(SessionStore);
+  await ctx.plugin(PersistedSessionDataService);
+  await ctx.plugin(SessionProjectionRegistry);
   new CommandRuntime(ctx);
   new ToolsService(ctx);
+  let source;
+  ctx.tools.setRoot({
+    include(src) { source = src; return () => { if (source === src) source = undefined; }; },
+    get: (name, scope) => source?.get(name, scope),
+    getAll: scope => source?.getAll(scope) ?? [],
+  });
   const route = { provider: 'openai-codex', model: 'gpt-6.3-astra' };
-  const agent = id => ({ id, ctx, session: ctx.sessions.create(id), model: { current: () => route } });
-  const root = agent('root');
-  const child = agent('child');
+  const agent = async id => ({ id, ctx, session: await createLiveSession(ctx, id), model: { current: () => route } });
+  const root = await agent('root');
+  const child = await agent('child');
   ctx.provide('agents', { get: id => [root, child].find(a => a.id === id), roots: () => [root] });
   const original = globalThis.fetch;
   const fork = await ctx.plugin(plugin, { now: () => unixMs, sleep });
@@ -37,9 +45,7 @@ async function setup(t, sleep) {
     return (await ctx.commands.execute(agent, '/persistent ' + input, [], signal)).result;
   }
   async function tools(agent = root) {
-    const set = await ctx.tools.resolve({ agent, signal });
-    t.after(() => set.dispose());
-    return set.view(agent);
+    return new Map(ctx.tools.getAll(agent).map(tool => [tool.name, tool]));
   }
   return { ctx, root, child, route, command, tools, signal, fork };
 }
@@ -73,7 +79,7 @@ test('children and stale references cannot use a command, guarded tool or cached
     for (const input of ['status', 'on', '{"action":"off"}']) assert.equal((await command(input, agent)).kind, 'error');
     for (const [name, tool] of admitted) {
       const exec = { name, agent, signal };
-      assert.match(ctx.tools.checkGuards(exec), /root session/);
+      assert.match(ctx.tools.checkGuards(exec)?.reason ?? '', /root session/);
       await assert.rejects(tool.execute({ action: 'off', seconds: 0 }, exec), /root session/);
     }
     assert.equal(ctx.tools.checkGuards({ name: 'unrelated', agent }), undefined);
@@ -96,7 +102,7 @@ test('a route change cannot enable via tools or reuse either clock', async t => 
   await assert.rejects(control.execute({ action: 'on' }, exec), /route/);
   assert.equal((await command('on')).kind, 'success');
   for (const name of ['clock_curr_time', 'clock_sleep']) {
-    assert.match(ctx.tools.checkGuards({ ...exec, name }), /route/);
+    assert.match(ctx.tools.checkGuards({ ...exec, name })?.reason ?? '', /route/);
     await assert.rejects(clocks.get(name).execute({ seconds: 0 }, exec), /route/);
   }
   route.model = 'gpt-6.3-astra';

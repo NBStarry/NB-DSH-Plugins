@@ -1,4 +1,4 @@
-import { appendPluginRecord, pluginRecordOf } from '@deepseek-ai/dsh-session';
+import { appendPluginRecord, pluginRecordOf } from '@deepseek-ai/dsh-session-store';
 import { z } from 'zod';
 
 const RECORD = 'plugin:codex-persistent/state';

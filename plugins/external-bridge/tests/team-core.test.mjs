@@ -484,3 +484,35 @@ test('fresh Cordis service proxies per ctx.get(subagents) keep identity, while r
   };
   await assert.rejects(h.rpc('team_status'), { code: 'FORBIDDEN' });
 });
+
+test('cold-member wake firing agent/created before resident registration completes without false abort, while forged root still aborts', async t => {
+  const h = fixture(t); h.grant(h.lead);
+  h.cold(h.worker);
+  h.teams.sendMessage = async (caller, id, content, { signal }) => {
+    assert.equal(caller, h.lead); assert.equal(id, h.worker.id);
+    // Simulate SubagentManager emitting agent/created BEFORE populating live resident table:
+    // teamScope(waking) returns null while session.header carries valid parentSession + origin.
+    const waking = { id: h.worker.id, status: 'idle', options: { subagentDepth: 1 }, session: h.worker.session };
+    h.core.onAgentCreated(waking);
+    assert.equal(signal.aborted, false, 'legitimate waking cold member must not abort admission');
+    h.live.set(h.worker.id, h.worker);
+    h.rosters.get(h.lead).find(r => r.id === h.worker.id).status = 'running';
+    return 'woken-msg-1';
+  };
+  const ok = await h.rpc('team_send_member', { target: 'worker', text: 'wake up', requestId: 'wake-ok' });
+  assert.equal(ok.accepted, true);
+  assert.equal(ok.messageId, 'woken-msg-1');
+
+  // Forged agent with matching id but missing parentSession header must still abort immediately.
+  h.cold(h.helper);
+  let aborted = false;
+  h.teams.sendMessage = async (_caller, _id, _content, { signal }) => {
+    const forged = { id: h.helper.id, status: 'idle', options: { subagentDepth: 0 },
+      session: { id: h.helper.id, header: { id: h.helper.id, cwd: '/synthetic', createdAt: 1, isSeeded: false } } };
+    h.core.onAgentCreated(forged);
+    aborted = signal.aborted;
+    return 'forged-msg';
+  };
+  await assert.rejects(h.rpc('team_send_member', { target: 'helper', text: 'forged', requestId: 'wake-forged' }), { code: 'DELIVERY_UNKNOWN' });
+  assert.equal(aborted, true);
+});

@@ -86,20 +86,19 @@ export async function apply(ctx, {
     if (!target(agent)) return routeOnly;
     if (!state.status(agent.id).enabled) return 'Codex Persistent is off.';
   }
-  const names = new Set();
+  const defs = new Map();
   function register(definition, run) {
     const { name } = definition;
-    names.add(name);
-    ctx.effect(() => ctx.tools.register({
-      ...definition, output,
+    defs.set(name, {
+      ...definition, host: 'independent', output,
       async execute(args, exec) {
         const error = denial(name, exec.agent, args);
         if (error) throw new Error(error);
         return run(args, exec);
       },
-    }, { when: ({ agent }) => !denial(name, agent) }));
+    });
   }
-  ctx.effect(() => ctx.tools.guard(exec => names.has(exec.name) ? denial(exec.name, exec.agent, exec.arguments) : undefined));
+  ctx.effect(() => ctx.tools.guard(exec => defs.has(exec.name) ? denial(exec.name, exec.agent, exec.arguments) : undefined));
   register({
     name: 'codex_persistent',
     description: 'Check or change persistent mode in this root session. Only openai-codex / gpt-6.3-astra can turn it on.',
@@ -125,4 +124,15 @@ export async function apply(ctx, {
       properties: { seconds: { type: 'number', minimum: 0, maximum: 86400 }, reason: { type: 'string' } },
     },
   }, (args, exec) => clockSleep(ctx, sleep, shutdown.signal, args, exec));
+  ctx.effect(() => ctx.tools.include({
+    get(name, scope) {
+      const tool = defs.get(name);
+      if (!tool) return undefined;
+      return scope === undefined || !denial(name, scope) ? tool : undefined;
+    },
+    getAll(scope) {
+      if (scope === undefined) return [...defs.values()];
+      return [...defs.values()].filter(tool => !denial(tool.name, scope));
+    },
+  }));
 }

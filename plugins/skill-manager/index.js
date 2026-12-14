@@ -42,7 +42,7 @@ export function createCatalog(ctx, Provider, secret = randomBytes(32)) {
       const value = target[key];
       return typeof value === 'function' ? value.bind(target) : value;
     } });
-    return { get: key => key === 'fs' ? fs : undefined, logger: { warn: message => warnings.push(String(message)) } };
+    return { get: key => key === 'fs' ? fs : undefined, inject: () => {}, logger: { warn: message => warnings.push(String(message)) } };
   }
   async function roots(signal) {
     const roots = [
