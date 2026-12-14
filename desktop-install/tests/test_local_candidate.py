@@ -57,7 +57,7 @@ class CandidateFixture:
             json.dumps(
                 {
                     "name": "@deepseek-ai/dsh-desktop",
-                    "version": "0.2.2-alpha.2",
+                    "version": "0.2.3-alpha.3",
                     "packageManager": "pnpm@11.28.5",
                 }
             ) + "\n",
@@ -90,12 +90,12 @@ class CandidateFixture:
         self.commit = self.git_main("rev-parse", "HEAD").strip()
         self.git_main("worktree", "add", "--detach", str(self.worktree), self.commit)
         self.node = root / "fake-node"
-        self.pnpm = root / "fake-pnpm"
+        self.pnpm = root / "fake-pnpm.cjs"
         self.marker = root / "build-invoked"
         _write_executable(
             self.node,
             "#!/bin/sh\n"
-            "if [ \"$1\" = --version ]; then echo v24.9.0; exit 0; fi\n"
+            "if [ \"$1\" = --version ]; then echo v24.22.3; exit 0; fi\n"
             "exec /opt/homebrew/bin/node \"$@\"\n",
         )
         _write_executable(
@@ -130,13 +130,13 @@ class CandidateFixture:
         electron = desktop_modules / "electron"
         electron.mkdir()
         (electron / "package.json").write_text(json.dumps({"version": "1.2.3"}) + "\n", encoding="utf-8")
-        self.ready_headers = self.root / "headers" / "24.9.0" / "include" / "node"
+        self.ready_headers = self.root / "headers" / "24.22.3" / "include" / "node"
         self.ready_headers.mkdir(parents=True)
         (self.ready_headers / "node.h").write_text("/* fixture */\n", encoding="utf-8")
         (self.ready_headers / "node_api.h").write_text("/* Node-API fixture */\n", encoding="utf-8")
         (self.ready_headers / "config.gypi").write_text("{}\n", encoding="utf-8")
         (self.ready_headers / "node_version.h").write_text(
-            "#define NODE_MAJOR_VERSION 24\n#define NODE_MINOR_VERSION 9\n#define NODE_PATCH_VERSION 0\n",
+            "#define NODE_MAJOR_VERSION 24\n#define NODE_MINOR_VERSION 22\n#define NODE_PATCH_VERSION 3\n",
             encoding="utf-8",
         )
         self.cache = self.root / "cache"
@@ -159,7 +159,7 @@ class CandidateFixture:
         return types.SimpleNamespace(
             worktree=self.worktree,
             commit=self.commit,
-            version="0.2.2-alpha.2.local.1.0",
+            version="0.2.3-alpha.3.local.1.0",
             output=None,
             cache_root=self.cache,
             scratch_root=None,
@@ -170,6 +170,16 @@ class CandidateFixture:
             pnpm=self.pnpm,
             headers=self.ready_headers,
         )
+
+    def add_cua_source(self) -> Path:
+        native = self.worktree / "packages/computer-use/cua-macos/native"
+        native.mkdir(parents=True)
+        (native / "build_app.py").touch()
+        (native / ".gitignore").write_text("bin/\n")
+        self.git("add", "packages")
+        self.git("commit", "-m", "CUA fixture")
+        self.commit = self.git("rev-parse", "HEAD").strip()
+        return native
 
     def env(self) -> dict[str, str]:
         return {
@@ -188,7 +198,7 @@ class CandidateFixture:
             mode,
             "--worktree", str(worktree or self.worktree),
             "--commit", self.commit,
-            "--version", "0.2.2-alpha.2.local.1.0",
+            "--version", "0.2.3-alpha.3.local.1.0",
             "--node", str(self.node),
             "--pnpm", str(self.pnpm),
             "--headers", str(self.headers),
@@ -242,6 +252,32 @@ class LocalCandidateContractTest(unittest.TestCase):
         args.pnpm = str(self.fx.root / "missing-pnpm")
         self._check_error(args, "does not exist|not an executable")
 
+    def test_node_requires_supported_24_release(self) -> None:
+        self.fx.make_ready()
+        for version in ("v24.22.2", "v24.22.3-rc.1", "v26.13.1"):
+            with self.subTest(version=version):
+                _write_executable(self.fx.node, f"#!/bin/sh\necho {version}\n")
+                self._check_error(self.fx.args(), r"Node 24\.22\.3\+")
+
+    def test_local_version_format_unchanged(self) -> None:
+        module = self._module()
+        validate = module.validate_version
+        for product, candidate in (("0.2.3-alpha.3", "0.2.3-alpha.3.local.1.0"), ("0.2.3", "0.2.3-test.local.1.0")):
+            with self.subTest(candidate=candidate):
+                self.assertEqual(validate(candidate, product), candidate)
+        with self.assertRaises(module.PreflightError):
+            validate("0.2.3-alpha.3.20261202.1.1", "0.2.3-alpha.3")
+
+    def test_cua_preflight_requires_source_and_no_stale_output(self) -> None:
+        self.fx.make_ready()
+        args = self.fx.args()
+        args.include_cua = True
+        self._check_error(args, "CUA native build script is missing")
+        native = self.fx.add_cua_source()
+        args.commit = self.fx.commit
+        (native / "bin").mkdir()
+        self._check_error(args, "stale/shared CUA native output")
+
     def _module(self):
         spec = importlib.util.spec_from_file_location("local_candidate_under_test", CLI)
         module = importlib.util.module_from_spec(spec)
@@ -268,7 +304,7 @@ class LocalCandidateContractTest(unittest.TestCase):
             plistlib.dumps(
                 {
                     "CFBundleIdentifier": "com.deepseek.harness",
-                    "CFBundleShortVersionString": "0.2.2-alpha.2.local.1.0",
+                    "CFBundleShortVersionString": "0.2.3-alpha.3.local.1.0",
                     "CFBundleExecutable": "DeepSeek Harness",
                 }
             )
@@ -283,10 +319,14 @@ class LocalCandidateContractTest(unittest.TestCase):
         return subprocess.CompletedProcess(["/usr/bin/codesign"], rc, "", err)
 
     def test_cua_bundle_policy_and_receipt(self):
-        m = self._module(); app = self._fake_app(); ver = '0.2.2-alpha.2.local.1.0'
-        base = app / 'Contents/Resources/app.asar.unpacked/dsh/node_modules/@deepseek-ai/dsh-experimental-cua-macos/native/bin/darwin-arm64'
-        helper = base / 'generation/DSH Computer Use.app'
+        m = self._module(); app = self._fake_app(); ver = '0.2.3-alpha.3.local.1.0'
+        base = app / 'Contents/Resources/app.asar.unpacked/dsh/node_modules/@deepseek-ai/dsh-cua-macos/native/bin/darwin-arm64'
+        generation = 'a' * 64
+        helper = base / generation / 'DSH Computer Use.app'
+        current = base / 'current.json'
         exe = helper / 'Contents/MacOS/dsh-cua-native'
+        cast = helper / 'Contents/Helpers/dsh-app-cast-helper'
+        cast_arch = 'arm64'; cast_signature = 'Signature=adhoc'
         info = helper / 'Contents/Info.plist'
         bid = 'com.deepseek.harness.computer-use'
         meta = dict(CFBundleIdentifier=bid, CFBundleExecutable=exe.name)
@@ -295,19 +335,43 @@ class LocalCandidateContractTest(unittest.TestCase):
             path = Path(args[-1]); tool = args[0]
             if tool == '/usr/bin/lipo':
                 self.assertIn('-archs',args)
-                return subprocess.CompletedProcess(args, 0, arch if path == exe else 'arm64', '')
+                return subprocess.CompletedProcess(args, 0, arch if path == exe else cast_arch if path == cast else 'arm64', '')
             self.assertEqual(tool, '/usr/bin/codesign')
             if '--verify' in args:
                 self.assertIn('--strict',args); checked.append(path)
                 return subprocess.CompletedProcess(args,0,'','')
-            return subprocess.CompletedProcess(args,0,'',signature if path == helper else 'Signature=adhoc')
+            return subprocess.CompletedProcess(args,0,'',signature if path == helper else cast_signature if path == cast else 'Signature=adhoc')
         with mock.patch.object(m.subprocess,'run',side_effect=native):
             self.assertIsNone(m.verify_app(app,ver))
             with self.assertRaises(RuntimeError):m.verify_app(app,ver,True)
             exe.parent.mkdir(parents=True); exe.write_bytes(bytes.fromhex('cffaedfe')+bytes(32)); exe.chmod(0o755)
             info.write_bytes(plistlib.dumps(meta))
-            self.assertEqual(m.verify_app(app,ver,True),{'bundleId':bid,'arch':'arm64','executableSha256':hashlib.sha256(exe.read_bytes()).hexdigest()})
+            with self.assertRaisesRegex(RuntimeError, 'CUA helper receipt'):
+                m.verify_app(app, ver, True)
+            current.write_text(json.dumps({'bundle': 'b' * 64}))
+            with self.assertRaisesRegex(RuntimeError, 'does not select'):
+                m.verify_app(app, ver, True)
+            for selection in ([], {'bundle': 'bad'}, {'bundle': generation, 'extra': True}):
+                current.write_text(json.dumps(selection))
+                with self.assertRaisesRegex(RuntimeError, 'invalid CUA helper generation receipt'):
+                    m.verify_app(app, ver, True)
+            current.write_text(json.dumps({'bundle': generation}))
+            with self.assertRaisesRegex(RuntimeError, 'real packaged files'):
+                m.verify_app(app, ver, True)
+            cast.parent.mkdir(); cast.write_bytes(exe.read_bytes()); cast.chmod(0o755)
+            cast_arch = 'x86_64'
+            with self.assertRaisesRegex(RuntimeError, 'thin arm64'):
+                m.verify_app(app, ver, True)
+            cast_arch = 'arm64'; cast_signature = 'Authority=Developer ID Application'
+            with self.assertRaisesRegex(RuntimeError, 'not ad-hoc'):
+                m.verify_app(app, ver, True)
+            cast_signature = 'Signature=adhoc'
+            self.assertEqual(m.verify_app(app, ver, True), {
+                'bundleId': bid, 'arch': 'arm64', 'executableSha256': hashlib.sha256(exe.read_bytes()).hexdigest(),
+                'generation': generation,
+            })
             self.assertIn(helper,checked)
+            self.assertIn(cast, checked)
             with self.assertRaises(RuntimeError):m.verify_app(app,ver)
             for k in meta:
                 info.write_bytes(plistlib.dumps(dict(meta, **{k:'wrong'})))
@@ -332,7 +396,7 @@ class LocalCandidateContractTest(unittest.TestCase):
         app = self._fake_app()
         with mock.patch.object(module.subprocess, "run", side_effect=[self._lipo_arm64(app), self._codesign(app, 1, "bad signature")]):
             with self.assertRaisesRegex(RuntimeError, "codesign verification failed"):
-                module.verify_app(app, "0.2.2-alpha.2.local.1.0")
+                module.verify_app(app, "0.2.3-alpha.3.local.1.0")
 
     def test_app_update_source_is_rejected(self) -> None:
         module = self._module()
@@ -341,7 +405,7 @@ class LocalCandidateContractTest(unittest.TestCase):
         (app / "Contents" / "Resources" / "app-update.yml").write_text("feed: bad\n", encoding="utf-8")
         with mock.patch.object(module.subprocess, "run", side_effect=[self._lipo_arm64(app)]):
             with self.assertRaisesRegex(RuntimeError, "app-update.yml"):
-                module.verify_app(app, "0.2.2-alpha.2.local.1.0")
+                module.verify_app(app, "0.2.3-alpha.3.local.1.0")
 
     def test_dangling_app_update_symlink_is_rejected(self) -> None:
         module = self._module()
@@ -351,7 +415,7 @@ class LocalCandidateContractTest(unittest.TestCase):
         (resources / "app-update.yml").symlink_to(self.fx.root / "missing-update-source")
         with mock.patch.object(module.subprocess, "run", side_effect=[self._lipo_arm64(app)]):
             with self.assertRaisesRegex(RuntimeError, "app-update.yml"):
-                module.verify_app(app, "0.2.2-alpha.2.local.1.0")
+                module.verify_app(app, "0.2.3-alpha.3.local.1.0")
 
     def test_non_arm64_executable_is_rejected(self) -> None:
         module = self._module()
@@ -359,7 +423,7 @@ class LocalCandidateContractTest(unittest.TestCase):
         non_arm = subprocess.CompletedProcess(["/usr/bin/lipo"], 0, "x86_64\n", "")
         with mock.patch.object(module.subprocess, "run", side_effect=[non_arm]):
             with self.assertRaisesRegex(RuntimeError, "arm64"):
-                module.verify_app(app, "0.2.2-alpha.2.local.1.0")
+                module.verify_app(app, "0.2.3-alpha.3.local.1.0")
 
     def test_wrong_commit_is_preflight_no_go(self) -> None:
         proc = self.fx.run("check", "--commit", "0" * 40)
@@ -404,7 +468,7 @@ class LocalCandidateContractTest(unittest.TestCase):
         self.assertFalse(self.fx.marker.exists(), "output conflict must be refused before a build")
 
     def test_invalid_local_version_is_preflight_no_go(self) -> None:
-        proc = self.fx.run("check", "--version", "0.2.2-alpha.2")
+        proc = self.fx.run("check", "--version", "0.2.3-alpha.3")
         self.assert_no_go(proc)
 
     def test_check_is_read_only_and_never_invokes_build(self) -> None:
@@ -429,6 +493,22 @@ class LocalCandidateContractTest(unittest.TestCase):
         self.assertFalse(target.exists())
         self.assertFalse(self.fx.marker.exists(), "preflight failure must not start a build")
 
+    def test_scratch_socket_path_uses_bytes_and_fails_read_only(self) -> None:
+        module = self._module()
+        tail = f"/r00000000/t/tsx-{os.geteuid()}/999999.pipe"
+        name_length = 103 - len(tail) - 1
+        module.check_scratch_socket(Path("/" + "s" * name_length))
+        with self.assertRaisesRegex(module.PreflightError, r"104 > 103 bytes"):
+            module.check_scratch_socket(Path("/" + "s" * (name_length - 1) + "é"))
+        self.fx.make_ready()
+        scratch = self.fx.root / ("s" * 90)
+        scratch.mkdir(mode=0o700)
+        args = self.fx.args()
+        args.scratch_root = scratch
+        self._check_error(args, "--scratch-root is too long")
+        self.assertEqual(list(scratch.iterdir()), [])
+        self.assertFalse(self.fx.marker.exists())
+
     def test_build_missing_scratch_root_is_preflight_no_go(self) -> None:
         self.fx.make_ready()
         target = self.fx.root / "new-output" / "new-candidate.zip"
@@ -440,7 +520,7 @@ class LocalCandidateContractTest(unittest.TestCase):
         self.assertFalse(self.fx.marker.exists())
 
     def test_builder_cache_check_is_read_only_and_pinned(self):
-        self.fx.make_ready(); m = self._module(); args = self.fx.args()
+        self.fx.make_ready(); native = self.fx.add_cua_source(); m = self._module(); args = self.fx.args()
         builder = self.fx.cache / 'electron-builder'; icons = builder / 'icons@1.2.3/icons-bundle.tar.gz'
         with mock.patch.object(m.shutil,'disk_usage',return_value=types.SimpleNamespace(free=25*1024**3)):
             cfg = m.check_exclusive(args,build=False)[1]
@@ -454,6 +534,7 @@ class LocalCandidateContractTest(unittest.TestCase):
                     self.assertEqual(m.main(argv), 0)
                 accepted = json.loads(report.call_args.args[0]);self.assertEqual(accepted['loopbackProxy'],url)
                 self.assertTrue(accepted['includeCua']);self.assertFalse(builder.exists())
+                self.assertFalse((native / 'bin').exists())
             icons.parent.mkdir(parents=True); icons.write_bytes(b'synthetic icons')
             self.assertEqual(m.ICONS_ARCHIVE_SHA256,'4e5bb546c9d3ab0c2bbacc22857467bf415f742a34c2be9dd138779d2fc066f9')
             with self.assertRaises(m.PreflightError):m.check_exclusive(args,build=False)
@@ -484,6 +565,9 @@ class LocalCandidateContractTest(unittest.TestCase):
             env = m.private_env(run, self.fx.cache, '/n', '/bin')
         finally:
             os.umask(previous)
+        self.assertEqual(env['CFFIXED_USER_HOME'], env['HOME'])
+        for key in ('CLANG_MODULE_CACHE_PATH', 'SWIFTPM_MODULECACHE_OVERRIDE'):
+            self.assertEqual(env[key], str(run / 'cua-clang-cache'))
         self.assertEqual(marker.stat().st_mode & 0o7777, 0o600)
         self.assertEqual(marker.read_bytes(), b'{"type":"commonjs"}\n')
         m.inspect_electron_builder_cache(self.fx.cache)
@@ -583,8 +667,8 @@ class LocalCandidateContractTest(unittest.TestCase):
                     {
                         "commit": self.fx.commit,
                         "dirty": False,
-                        "node": "v24.9.0",
-                        "version": "0.2.2-alpha.2.local.1.0",
+                        "node": "v24.22.3",
+                        "version": "0.2.3-alpha.3.local.1.0",
                         "target": "mac-arm64",
                         "unsigned": True,
                         "directory": True,
@@ -600,7 +684,7 @@ class LocalCandidateContractTest(unittest.TestCase):
                     plistlib.dumps(
                         {
                             "CFBundleIdentifier": "com.deepseek.harness",
-                            "CFBundleShortVersionString": "0.2.2-alpha.2.local.1.0",
+                            "CFBundleShortVersionString": "0.2.3-alpha.3.local.1.0",
                             "CFBundleExecutable": "DeepSeek Harness",
                         }
                     )
@@ -631,7 +715,7 @@ class LocalCandidateContractTest(unittest.TestCase):
         return types.SimpleNamespace(
             worktree=self.fx.worktree,
             commit=self.fx.commit,
-            version="0.2.2-alpha.2.local.1.0",
+            version="0.2.3-alpha.3.local.1.0",
             output=str(output),
             provenance=str(output) + ".provenance.json",
             cache_root=self.fx.cache,
@@ -650,11 +734,11 @@ class LocalCandidateContractTest(unittest.TestCase):
             "output": str(output),
             "scratchRoot": str(scratch),
             "commit": self.fx.commit,
-            "version": "0.2.2-alpha.2.local.1.0",
-            "productVersion": "0.2.2-alpha.2",
+            "version": "0.2.3-alpha.3.local.1.0",
+            "productVersion": "0.2.3-alpha.3",
             "lockSha256": "fixture-lock",
             "tools": {
-                "node": "v24.9.0",
+                "node": "v24.22.3",
                 "nodePath": str(self.fx.node),
                 "pnpmPath": str(self.fx.pnpm),
                 "headers": str(self.fx.ready_headers),
@@ -675,7 +759,7 @@ class LocalCandidateContractTest(unittest.TestCase):
         module = self._module()
         app = self._publish_app()
         outdir = self.fx.root / "deliver"
-        output = outdir / "DeepSeekHarness-0.2.2-alpha.2.local.1.0-fixture.zip"
+        output = outdir / "DeepSeekHarness-0.2.3-alpha.3.local.1.0-fixture.zip"
         args = self._publish_args(output)
         preflight = self._publish_preflight(output)
         with mock.patch.object(module, "run_checked", self._run_checked_mock()), \
@@ -692,12 +776,13 @@ class LocalCandidateContractTest(unittest.TestCase):
         self.assertEqual(provenance["source"]["commit"], self.fx.commit)
         self.assertEqual(provenance["artifact"]["path"], str(output))
         self.assertIs(provenance["packaging"]["includeCua"], False)
+        self.assertNotIn("cuaPreparedGeneration", provenance["packaging"])
         self.assertIsNone(provenance["artifact"]["cuaHelper"])
         self.assertIsNone(provenance["toolchain"]["loopbackProxy"])
         with zipfile.ZipFile(output) as archive:
             self.assertIsNone(archive.testzip())
 
-    def _run_checked_record(self, write_run_json: bool = True, node: str = "v24.9.0", success: bool = True, bad_stage: bool = False, create_app: bool = False):
+    def _run_checked_record(self, write_run_json: bool = True, node: str = "v24.22.3", success: bool = True, bad_stage: bool = False, create_app: bool = False):
         def fake(command, cwd, env, log, guard=None):
             run_dir = self.fx.worktree / "apps/desktop/.desktop-build/packaging-runs" / f"run-{os.getpid()}-{write_run_json}"
             run_dir.mkdir(parents=True)
@@ -708,7 +793,7 @@ class LocalCandidateContractTest(unittest.TestCase):
                     plistlib.dumps(
                         {
                             "CFBundleIdentifier": "com.deepseek.harness",
-                            "CFBundleShortVersionString": "0.2.2-alpha.2.local.1.0",
+                            "CFBundleShortVersionString": "0.2.3-alpha.3.local.1.0",
                             "CFBundleExecutable": "DeepSeek Harness",
                         }
                     )
@@ -723,7 +808,7 @@ class LocalCandidateContractTest(unittest.TestCase):
                             "commit": self.fx.commit,
                             "dirty": False,
                             "node": node,
-                            "version": "0.2.2-alpha.2.local.1.0",
+                            "version": "0.2.3-alpha.3.local.1.0",
                             "target": "mac-arm64",
                             "unsigned": True,
                             "directory": True,
@@ -757,7 +842,7 @@ class LocalCandidateContractTest(unittest.TestCase):
         good = runs / "run-good"
         later = runs / "run-later-bad"
         good.mkdir(parents=True)
-        (good / "run.json").write_text(json.dumps({"node": "v24.9.0"}) + "\n", encoding="utf-8")
+        (good / "run.json").write_text(json.dumps({"node": "v24.22.3"}) + "\n", encoding="utf-8")
         (good / "result.json").write_text(json.dumps({"success": True}) + "\n", encoding="utf-8")
         event = {
             "type": "stage-end",
@@ -782,7 +867,7 @@ class LocalCandidateContractTest(unittest.TestCase):
         runs = self.fx.worktree / "apps/desktop/.desktop-build/packaging-runs"
         run = runs / "run-missing-flag"
         run.mkdir(parents=True)
-        (run / "run.json").write_text(json.dumps({"node": "v24.9.0"}) + "\n", encoding="utf-8")
+        (run / "run.json").write_text(json.dumps({"node": "v24.22.3"}) + "\n", encoding="utf-8")
         (run / "result.json").write_text(json.dumps({"success": True}) + "\n", encoding="utf-8")
         event = {
             "type": "stage-end",
@@ -925,7 +1010,7 @@ class LocalCandidateContractTest(unittest.TestCase):
         module = self._module()
         preflight = {
             "tools": {
-                "node": "v24.9.0",
+                "node": "v24.22.3",
                 "nodePath": str(self.fx.node),
                 "pnpmPath": str(self.fx.pnpm),
                 "pnpmPin": "11.28.5",
@@ -979,12 +1064,12 @@ class LocalCandidateContractTest(unittest.TestCase):
         with mock.patch.dict(os.environ, dict.fromkeys(keys+skip+extra, 'untrusted')):
             env = m.private_env(run,self.fx.cache,'/n','/bin')
             self.assertTrue(set(keys+skip+extra).isdisjoint(env))
-            env = m.private_env(run,self.fx.cache,'/n','/bin',include_cua=True,proxy=url)
+            env = m.private_env(run,self.fx.cache,'/n','/bin',proxy=url)
             for k in keys: self.assertEqual(env[k], url, k)
             for k in skip: self.assertEqual(env[k], '127.0.0.1,localhost,::1', k)
             self.assertEqual(env['NODE_USE_ENV_PROXY'], '1')
             self.assertEqual(env['ELECTRON_GET_USE_PROXY'], 'true')
-            self.assertEqual(env['DSH_DESKTOP_INCLUDE_CUA'], '1')
+            self.assertNotIn('DSH_DESKTOP_INCLUDE_CUA', env)
             self.assertNotIn('ALL_PROXY',env)
         builder = self.fx.cache / 'electron-builder'
         self.assertEqual(env['ELECTRON_BUILDER_CACHE'], str(builder))
@@ -1024,7 +1109,7 @@ class LocalCandidateContractTest(unittest.TestCase):
         """
         self.fx.make_ready()
         deliver = self.fx.root / "deliver"
-        output = deliver / "DeepSeekHarness-0.2.2-alpha.2.local.1.0-cli.zip"
+        output = deliver / "DeepSeekHarness-0.2.3-alpha.3.local.1.0-cli.zip"
         scratch = self.fx.root / "scratch"
         scratch.mkdir(mode=0o700)
         module = self._module()
@@ -1032,7 +1117,7 @@ class LocalCandidateContractTest(unittest.TestCase):
             "build",
             "--worktree", str(self.fx.worktree),
             "--commit", self.fx.commit,
-            "--version", "0.2.2-alpha.2.local.1.0",
+            "--version", "0.2.3-alpha.3.local.1.0",
             "--output", str(output),
             "--scratch-root", str(scratch),
             "--cache-root", str(self.fx.cache),
@@ -1040,23 +1125,59 @@ class LocalCandidateContractTest(unittest.TestCase):
             "--pnpm", str(self.fx.pnpm),
             "--headers", str(self.fx.ready_headers),
         ]
+        native = self.fx.add_cua_source()
+        argv[argv.index("--commit") + 1] = self.fx.commit
         proxy = "http://localhost:65535"
         argv.extend(["--include-cua", "--proxy", proxy])
-        helper = {"bundleId":"com.deepseek.harness.computer-use", "executableSha256":"c" * 64, "arch":"arm64"}
+        generation = "a" * 64
+        helper = {"bundleId": "com.deepseek.harness.computer-use", "executableSha256": "c" * 64,
+                  "arch": "arm64", "generation": generation}
+        stages = []
         def package(command, cwd, env, log, guard=None):
+            self.assertEqual(env["HTTPS_PROXY"], proxy)
+            self.assertNotIn("DSH_DESKTOP_INCLUDE_CUA", env)
+            if log.name == "cua-build.log":
+                stages.append("cua")
+                self.assertEqual(command, [
+                    "/usr/bin/xcrun", "python3", str(native / "build_app.py"),
+                    "--arch", "arm64", "--variant", "release", "--identity", "-",
+                    "--scratch-path", str(log.parent.parent / "cua-swift"),
+                    "--output-directory", str(native / "bin/darwin-arm64"),
+                ])
+                self.assertEqual(Path(env["HOME"]), log.parent.parent / "home")
+                self.assertEqual(Path(env["TMPDIR"]), log.parent.parent / "t")
+                self.assertEqual(env["CFFIXED_USER_HOME"], env["HOME"])
+                for key in ("CLANG_MODULE_CACHE_PATH", "SWIFTPM_MODULECACHE_OVERRIDE"):
+                    self.assertEqual(Path(env[key]), log.parent.parent / "cua-clang-cache")
+                self.assertNotIn("CSC_LINK", env)
+                self.assertNotIn("APPLE_ID", env)
+                self.assertEqual(cwd, self.fx.worktree)
+                self.assertIsNotNone(guard)
+                native_output = native / "bin/darwin-arm64"
+                native_output.mkdir(parents=True)
+                (native_output / "current.json").write_text(json.dumps({"bundle": generation}))
+                return
+            stages.append("package")
+            self.assertEqual(env["CFFIXED_USER_HOME"], env["HOME"])
+            for key in ("CLANG_MODULE_CACHE_PATH", "SWIFTPM_MODULECACHE_OVERRIDE"):
+                self.assertEqual(Path(env[key]), log.parent.parent / "cua-clang-cache")
+            self.assertEqual(Path(env["TMPDIR"]), log.parent.parent / "t")
+            self.assertRegex(log.parent.parent.name, r"^r[a-z0-9_]{8}$")
             node = Path(command[0]); self.assertEqual(node, log.parent.parent / "node-prefix/bin/node")
             self.assertEqual(Path(env["PATH"].split(":")[0]), node.parent)
-            self.assertEqual(env["DSH_DESKTOP_INCLUDE_CUA"], "1"); self.assertEqual(env["HTTPS_PROXY"], proxy)
             self._run_checked_mock(create_app=True)(command, cwd, env, log, guard)
         def verified(app, version, include_cua=False):
             self.assertTrue(include_cua)
             return helper
         with mock.patch.object(module.shutil, "disk_usage", return_value=types.SimpleNamespace(total=0, used=0, free=25 * 1024 ** 3)), \
              mock.patch.object(module, "run_checked", package), \
+             mock.patch.object(module, "check_scratch_socket") as socket_preflight, \
              mock.patch.object(module, "find_app", lambda worktree, node: worktree / "apps/desktop/.desktop-build/targets/mac-arm64/unsigned-artifacts/mac-arm64/DeepSeek Harness.app"), \
              mock.patch.object(module, "verify_app", verified):
             rc = module.main(argv)
         self.assertEqual(rc, 0)
+        self.assertEqual(stages, ["cua", "package"])
+        socket_preflight.assert_called_once_with(scratch)
         self.assertTrue(output.is_file())
         self.assertFalse(deliver.exists() and not output.exists())
         digest = hashlib.sha256(output.read_bytes()).hexdigest()
@@ -1065,12 +1186,42 @@ class LocalCandidateContractTest(unittest.TestCase):
         self.assertEqual(provenance["source"]["commit"], self.fx.commit)
         self.assertEqual(provenance["artifact"]["sha256"], digest)
         self.assertIs(provenance["packaging"]["includeCua"], True)
+        self.assertEqual(provenance["packaging"]["cuaPreparedGeneration"], generation)
         self.assertEqual(provenance["artifact"]["cuaHelper"], helper)
         self.assertEqual(provenance["toolchain"]["loopbackProxy"], proxy)
         self.assertEqual(Path(provenance["toolchain"]["nodeStagedPrefix"]), Path(provenance["runRoot"]) / "node-prefix")
         self.assertEqual(provenance["toolchain"]["electronBuilderCache"], {"path":str(self.fx.cache / "electron-builder"),"iconsArchive":None})
         with zipfile.ZipFile(output) as archive:
             self.assertIsNone(archive.testzip())
+
+    def test_cua_generation_mismatch_blocks_archive(self) -> None:
+        self.fx.make_ready()
+        native = self.fx.add_cua_source()
+        module = self._module()
+        output = self.fx.root / "deliver" / "candidate.zip"
+        args, preflight = self._publish_args(output), self._publish_preflight(output)
+        preflight["includeCua"] = True
+        source_receipt = native / "bin/darwin-arm64/current.json"
+        prepared = "a" * 64
+        packaged = "b" * 64
+
+        def run(command, cwd, env, log, guard=None):
+            if log.name == "cua-build.log":
+                source_receipt.parent.mkdir(parents=True)
+                source_receipt.write_text(json.dumps({"bundle": prepared}))
+            else:
+                # Capture must occur before packaging, not by re-reading the source afterward.
+                source_receipt.write_text(json.dumps({"bundle": packaged}))
+
+        with mock.patch.object(module, "run_checked", run), \
+             mock.patch.object(module, "find_app", return_value=self._fake_app()), \
+             mock.patch.object(module, "verify_app", return_value={"generation": packaged}), \
+             mock.patch.object(module, "archive_zip") as archive, \
+             mock.patch("sys.stderr") as stderr:
+            self.assertEqual(module.run_build(args, self.fx.worktree, preflight), module.EXIT_BUILD)
+        self.assertIn("packaged CUA helper generation does not match", stderr.write.call_args_list[0].args[0])
+        archive.assert_not_called()
+        self.assertFalse(output.parent.exists())
 
     def test_synthetic_positive_check_is_non_product(self) -> None:
         """NON-PRODUCT: in-process positive check with mocked capacity only."""
@@ -1081,7 +1232,7 @@ class LocalCandidateContractTest(unittest.TestCase):
         args = types.SimpleNamespace(
             worktree=self.fx.worktree,
             commit=self.fx.commit,
-            version="0.2.2-alpha.2.local.1.0",
+            version="0.2.3-alpha.3.local.1.0",
             output=None,
             cache_root=self.fx.cache,
             scratch_root=None,

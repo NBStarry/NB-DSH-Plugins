@@ -39,12 +39,17 @@ TARGET = "mac-arm64"
 BUNDLE_ID = "com.deepseek.harness"
 CUA_BUNDLE_ID = BUNDLE_ID + ".computer-use"
 CUA_APP_NAME = "DSH Computer Use.app"
-CUA_HELPER_ROOT = Path("Contents/Resources/app.asar.unpacked/dsh/node_modules/@deepseek-ai/dsh-experimental-cua-macos/native/bin/darwin-arm64")
+CUA_NATIVE_SOURCE = Path("packages/computer-use/cua-macos/native")
+CUA_HELPER_ROOT = Path("Contents/Resources/app.asar.unpacked/dsh/node_modules/@deepseek-ai/dsh-cua-macos/native/bin/darwin-arm64")
+MIN_NODE = (24, 22, 3)
 ICONS_ARCHIVE = Path("icons@1.2.3/icons-bundle.tar.gz")
 # Pinned by electron-builder 26.17's app-builder-lib/out/toolsets/icons.js.
 ICONS_ARCHIVE_SHA256 = "4e5bb546c9d3ab0c2bbacc22857467bf415f742a34c2be9dd138779d2fc066f9"
 BUILDER_CACHE_PACKAGE_JSON = b'{"type":"commonjs"}\n'
 LOOPBACK_NO_PROXY = "127.0.0.1,localhost,::1"
+RUN_PREFIX = "r"
+RUN_TMP = "t"
+DARWIN_SOCKET_PATH_BYTES = 103
 SYSTEM_RESERVE_GIB = 8
 KNOWN_PHASE_GIB = 4.82
 # Conservative floor: unknown App/aggregation/ZIP/cache peak, not a user override.
@@ -273,11 +278,11 @@ def tool_version(path: Path, label: str) -> tuple[str, tuple[int, ...]]:
 def validate_toolchain(args: argparse.Namespace, worktree: Path) -> dict:
     node = resolved_dir(args.node, "--node") if args.node else shutil.which("node")
     if not node:
-        raise PreflightError("--node is required (or a Node 24 executable on PATH)")
+        raise PreflightError("--node is required (or a Node 24.22.3+ executable on PATH)")
     node_path = Path(node).resolve(strict=True)
     node_raw, node_ver = tool_version(node_path, "node")
-    if node_ver[0] != 24 or node_ver < (24, 9, 0):
-        raise PreflightError(f"Node 24.9+ required, found {node_raw}")
+    if node_ver[0] != MIN_NODE[0] or node_ver < MIN_NODE or node_raw != "v" + ".".join(map(str, node_ver)):
+        raise PreflightError(f"Node 24.22.3+ on the 24.x release line required, found {node_raw}")
 
     pnpm = args.pnpm
     if pnpm:
@@ -359,6 +364,26 @@ def check_capacity(paths: list[Path], minimum_gib: float) -> dict:
     return {label: {"freeGiB": round(free / GIB, 2), "requiredGiB": minimum_gib} for _, (label, free) in volumes.items()}
 
 
+def check_scratch_socket(scratch: Path) -> None:
+    # mkdtemp adds eight random characters; tsx 4.23 uses tsx-<euid>/<pid>.pipe.
+    socket = scratch / (RUN_PREFIX + "0" * 8) / RUN_TMP / f"tsx-{os.geteuid()}" / "999999.pipe"
+    length = len(os.fsencode(socket))
+    if length > DARWIN_SOCKET_PATH_BYTES:
+        raise PreflightError(f"--scratch-root is too long for the macOS tsx socket ({length} > {DARWIN_SOCKET_PATH_BYTES} bytes); use a shorter real private path: {scratch}")
+
+
+def cua_native_source(worktree: Path) -> Path:
+    native_root = worktree / CUA_NATIVE_SOURCE
+    script = native_root / "build_app.py"
+    output = native_root / "bin"
+    assert_private_target(script, "CUA native build script")
+    if not script.is_file():
+        raise PreflightError(f"candidate CUA native build script is missing: {script}")
+    if os.path.lexists(output):
+        raise PreflightError(f"refusing stale/shared CUA native output: {output}")
+    return native_root
+
+
 def check_exclusive(args: argparse.Namespace, build: bool) -> tuple[Path, dict]:
     proxy = validate_proxy(args.proxy)
     for label, supplied in (("--worktree", args.worktree), ("--scratch-root", args.scratch_root), ("--cache-root", args.cache_root)):
@@ -401,6 +426,7 @@ def check_exclusive(args: argparse.Namespace, build: bool) -> tuple[Path, dict]:
     if args.scratch_root:
         scratch_root = resolved_dir(args.scratch_root, "--scratch-root")
         validate_private_dir(scratch_root, "--scratch-root", must_exist=True)
+        check_scratch_socket(scratch_root)
     elif build:
         raise PreflightError("--scratch-root is required for build; final --output may be an ignored local-packages directory")
 
@@ -477,6 +503,8 @@ def check_exclusive(args: argparse.Namespace, build: bool) -> tuple[Path, dict]:
     assert_disjoint({**resources, **({"output": output.parent} if output is not None else {})})
     capacity = check_capacity(list(resources.values()), args.min_free_gib)
     tools = validate_toolchain(args, top)
+    if args.include_cua:
+        cua_native_source(top)
     return top, {
         "worktree": str(top),
         "commit": args.commit,
@@ -495,10 +523,10 @@ def check_exclusive(args: argparse.Namespace, build: bool) -> tuple[Path, dict]:
 
 
 def private_env(run_root: Path, cache_root: Path, node_dir: str, node_bin: str, *,
-                include_cua: bool = False, proxy: str | None = None) -> dict:
+                proxy: str | None = None) -> dict:
     proxy = validate_proxy(proxy)
     home = run_root / "home"
-    tmp = run_root / "tmp"
+    tmp = run_root / RUN_TMP
     builder_cache = cache_root / "electron-builder"
     for directory in (home, tmp, builder_cache):
         directory.mkdir(mode=0o700, exist_ok=True)
@@ -508,6 +536,9 @@ def private_env(run_root: Path, cache_root: Path, node_dir: str, node_bin: str, 
     env = {
         "PATH": f"{node_bin}:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin",
         "HOME": str(home),
+        "CFFIXED_USER_HOME": str(home),
+        "CLANG_MODULE_CACHE_PATH": str(run_root / "cua-clang-cache"),
+        "SWIFTPM_MODULECACHE_OVERRIDE": str(run_root / "cua-clang-cache"),
         "TMPDIR": str(tmp),
         "LANG": "C.UTF-8",
         "LC_ALL": "C.UTF-8",
@@ -528,8 +559,6 @@ def private_env(run_root: Path, cache_root: Path, node_dir: str, node_bin: str, 
         "npm_config_fund": "false",
         "npm_config_update_notifier": "false",
     }
-    if include_cua:
-        env["DSH_DESKTOP_INCLUDE_CUA"] = "1"
     if proxy is not None:
         env.update(dict.fromkeys(("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy",
                                  "GLOBAL_AGENT_HTTP_PROXY", "GLOBAL_AGENT_HTTPS_PROXY"), proxy))
@@ -650,6 +679,19 @@ def verify_app(app: Path, version: str, include_cua: bool = False) -> dict | Non
     return verify_cua_helper(app, include_cua)
 
 
+def read_cua_generation(current: Path) -> str:
+    if not current.is_file() or current.resolve(strict=True) != current:
+        raise RuntimeError(f"missing or linked CUA helper receipt: {current}")
+    try:
+        selection = json.loads(current.read_text())
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f"cannot read CUA helper receipt: {current}") from exc
+    generation = selection.get("bundle") if isinstance(selection, dict) else None
+    if not isinstance(generation, str) or not re.fullmatch(r"[a-f0-9]{64}", generation) or selection != {"bundle": generation}:
+        raise RuntimeError(f"invalid CUA helper generation receipt: {current}")
+    return generation
+
+
 def verify_cua_helper(app: Path, include_cua: bool) -> dict | None:
     helpers = [Path(directory) / CUA_APP_NAME
                for directory, dirs, files in os.walk(app, onerror=propagate_walk_error)
@@ -661,28 +703,33 @@ def verify_cua_helper(app: Path, include_cua: bool) -> dict | None:
     if len(helpers) != 1 or helpers[0].parent.parent != app / CUA_HELPER_ROOT:
         raise RuntimeError("expected exactly one DSH Computer Use.app in the packaged darwin-arm64 helper generation")
     helper = helpers[0]
+    generation = read_cua_generation(app / CUA_HELPER_ROOT / "current.json")
+    if generation != helper.parent.name:
+        raise RuntimeError("CUA helper receipt does not select its packaged generation")
     info = helper / "Contents/Info.plist"
     executable = helper / "Contents/MacOS/dsh-cua-native"
+    companion = helper / "Contents/Helpers/dsh-app-cast-helper"
     if (not helper.is_dir() or helper.resolve(strict=True) != helper
-            or any(not p.is_file() or p.resolve(strict=True) != p for p in (info, executable))
-            or not os.access(executable, os.X_OK)):
+            or any(not p.is_file() or p.resolve(strict=True) != p for p in (info, executable, companion))
+            or any(not os.access(p, os.X_OK) for p in (executable, companion))):
         raise RuntimeError("CUA helper bundle, plist and executable must be real packaged files")
     if plist_value(info, "CFBundleIdentifier") != CUA_BUNDLE_ID or plist_value(info, "CFBundleExecutable") != executable.name:
         raise RuntimeError("unexpected CUA helper bundle identifier or executable")
-    with executable.open("rb") as stream:
-        thin_macho = stream.read(4) == b"\xcf\xfa\xed\xfe"
-    arch = subprocess.run(["/usr/bin/lipo", "-archs", str(executable)], text=True, capture_output=True)
-    if not thin_macho or arch.returncode != 0 or arch.stdout.strip() != "arm64":
-        raise RuntimeError("CUA helper executable is not thin arm64")
-    for path in (helper, executable):
+    for binary in (executable, companion):
+        with binary.open("rb") as stream:
+            thin_macho = stream.read(4) == b"\xcf\xfa\xed\xfe"
+        arch = subprocess.run(["/usr/bin/lipo", "-archs", str(binary)], text=True, capture_output=True)
+        if not thin_macho or arch.returncode != 0 or arch.stdout.strip() != "arm64":
+            raise RuntimeError(f"CUA helper executable is not thin arm64: {binary.name}")
+    for path in (helper, executable, companion):
         signed = subprocess.run(["/usr/bin/codesign", "--verify", "--strict", str(path)], text=True, capture_output=True)
         if signed.returncode != 0:
             raise RuntimeError(f"CUA helper codesign verification failed: {signed.stderr.strip()}")
-    details = subprocess.run(["/usr/bin/codesign", "-dv", "--verbose=2", str(helper)], text=True, capture_output=True)
-    signatures = [line for line in (details.stdout + details.stderr).splitlines() if line.startswith("Signature=")]
-    if details.returncode != 0 or signatures != ["Signature=adhoc"]:
-        raise RuntimeError("CUA helper is not ad-hoc signed")
-    return {"bundleId": CUA_BUNDLE_ID, "executableSha256": sha256_file(executable), "arch": "arm64"}
+        details = subprocess.run(["/usr/bin/codesign", "-dv", "--verbose=2", str(path)], text=True, capture_output=True)
+        signatures = [line for line in (details.stdout + details.stderr).splitlines() if line.startswith("Signature=")]
+        if details.returncode != 0 or signatures != ["Signature=adhoc"]:
+            raise RuntimeError(f"CUA helper is not ad-hoc signed: {path.name}")
+    return {"bundleId": CUA_BUNDLE_ID, "executableSha256": sha256_file(executable), "arch": "arm64", "generation": generation}
 
 
 def sha256_file(path: Path) -> str:
@@ -724,7 +771,7 @@ def run_build(args: argparse.Namespace, top: Path, preflight: dict) -> int:
     if os.path.lexists(provenance_path):
         raise RuntimeError(f"provenance already exists; refusing to clobber: {provenance_path}")
     scratch_root = Path(preflight["scratchRoot"])
-    run_root = Path(tempfile.mkdtemp(prefix=f".{output.stem}.run-", dir=str(scratch_root)))
+    run_root = Path(tempfile.mkdtemp(prefix=RUN_PREFIX, dir=str(scratch_root)))
     os.chmod(run_root, 0o700)
     logs = run_root / "logs"
     logs.mkdir(mode=0o700)
@@ -740,7 +787,7 @@ def run_build(args: argparse.Namespace, top: Path, preflight: dict) -> int:
     version = preflight["version"]
     include_cua, proxy = preflight["includeCua"], preflight["loopbackProxy"]
     env = private_env(run_root, cache_root, str(node_prefix) if node_prefix else tools["nodeDir"],
-                      str(node_path.parent), include_cua=include_cua, proxy=proxy)
+                       str(node_path.parent), proxy=proxy)
     try:
         verify_pnpm_runtime(preflight, env, node)
     except PreflightError as exc:
@@ -774,12 +821,24 @@ def run_build(args: argparse.Namespace, top: Path, preflight: dict) -> int:
 
     try:
         print(f"local-candidate: building {version} from {preflight['commit']}")
+        if include_cua:
+            native_root = cua_native_source(top)
+            native_output = native_root / "bin/darwin-arm64"
+            run_checked([
+                "/usr/bin/xcrun", "python3", str(native_root / "build_app.py"),
+                "--arch", "arm64", "--variant", "release", "--identity", "-",
+                "--scratch-path", str(run_root / "cua-swift"),
+                "--output-directory", str(native_output),
+            ], top, env, logs / "cua-build.log", guard)
+            prepared_generation = read_cua_generation(native_output / "current.json")
         run_checked([
             node, pnpm, "--dir", "apps/desktop", "run", "package:mac:arm64:unsigned",
             "--", "--dir", "--build-version", version,
         ], top, env, logs / "package.log", guard)
         app = find_app(top, node)
         cua_helper = verify_app(app, version, include_cua)
+        if include_cua and (cua_helper is None or cua_helper.get("generation") != prepared_generation):
+            raise RuntimeError("packaged CUA helper generation does not match this run's prepared receipt")
         with (logs / "package.log").open(errors="replace") as log:
             records = [line.split(" ", 1)[1].strip() for line in log if line.startswith("DESKTOP_PACKAGING_RECORD ")]
         if len(records) != 1:
@@ -849,6 +908,7 @@ def run_build(args: argparse.Namespace, top: Path, preflight: dict) -> int:
             },
             "packaging": {
                 "includeCua": include_cua,
+                **({"cuaPreparedGeneration": prepared_generation} if include_cua else {}),
                 "entry": "pnpm --dir apps/desktop run package:mac:arm64:unsigned -- --dir --build-version <version>",
                 "builtInPackagedHostSmoke": True,
                 "smokeReceipt": receipt,
@@ -989,7 +1049,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--version", required=True, help="candidate local build version")
     parser.add_argument("--output", help="new .zip path (required for build)")
     parser.add_argument("--provenance", help="provenance JSON path (default OUT.provenance.json)")
-    parser.add_argument("--node", help="absolute Node 24 executable")
+    parser.add_argument("--node", help="absolute Node 24.22.3+ executable on the 24.x release line")
     parser.add_argument("--pnpm", help="absolute pnpm entry")
     parser.add_argument("--headers", help="absolute Node headers include/node directory")
     parser.add_argument("--cache-root", help="private prepared packaging cache directory")

@@ -17,7 +17,7 @@
 
 - 计算与状态：[local-version.py](local-version.py)，状态存 `desktop-install/local-version.json`。
 - `python3 desktop-install/local-version.py show` 查看当前状态；`build.sh <worktree> --print-version` 只算不构建。
-- 预发布基线追加点号字段：`0.2.2-alpha.2` → `0.2.2-alpha.2.local.1.0`；稳定基线按打包校验要求先出现 `test`：`0.2.3` → `0.2.3-test.local.1.0`。
+- 预发布基线追加点号字段：`0.2.3-alpha.3` → `0.2.3-alpha.3.local.1.0`；稳定基线按打包校验要求先出现 `test`：`0.2.3` → `0.2.3-test.local.1.0`。上游自动编号使用日期和序号，但 `dsh-v0.2.3-alpha.3` 的 `--build-version` 校验仍接受这两种 `.local` 格式；本工具不使用上游自动编号。
 - 递增只发生在**打包成功后**；构建失败不会消耗序号。
 - 这是桌面应用版本；自研插件 bundle 的版本仍由各自仓库维护。
 
@@ -31,8 +31,8 @@
 
 1. 从候选源仓库创建独立可写 worktree，检出精确 `FALLBACK_SHA`，并确认 `git status --porcelain` 为空。不得复用正在开发或只读的候选。
 2. 按该候选的 `pnpm-lock.yaml` 预置私有依赖与 cache；`FALLBACK_CACHE_ROOT` 必须已含 `pnpm-store/` 和 `downloads/`。Electron Builder 使用同一根下的 `electron-builder/`，不读日用 HOME 的缓存。可以只在该私有目录预置 [`icons@1.2.3/icons-bundle.tar.gz`](https://github.com/electron-userland/electron-builder-binaries/releases/download/icons@1.2.3/icons-bundle.tar.gz)，SHA-256 必须为 `4e5bb546c9d3ab0c2bbacc22857467bf415f742a34c2be9dd138779d2fc066f9`；不要复制宿主缓存整树、解包目录或 `.state`。缓存须由当前用户拥有、不可由组或其他用户写入；拒绝 Electron Builder 缓存中的符号链接和已有归档摘要错误。`check` 只读报告归档有无及摘要；`build` 才创建缺少的 `electron-builder/`（`0700`）和固定的 CommonJS `package.json`，避免仓库的 ESM 设置影响图标工具。若已有不符的 `package.json`，会拒绝而非覆盖。未预置归档时下载器仍可能联网。
-3. 用同一 Node 24 版本准备 `FALLBACK_HEADERS`，须含 `node.h`、`node_api.h`、`node_version.h` 和 `config.gypi`，直接指向该版本的 `include/node`。使用绝对路径的 Node/pnpm。若实际 Node 相邻的 `../include/node/node_api.h` 缺失，`build` 会在私有 run 内逐字节复制 Node、复算 SHA-256，并将 `node-prefix/include/node` 链接到已验 headers，从该副本运行；不会改原安装。需要暂存时应使用可独立运行的 Node（如 DSH 自带的二进制），而不是依赖安装前缀内动态库的版本。
-4. 准备绝对、已存在、私有且独占的 `FALLBACK_SCRATCH_ROOT`；scratch 只放本次运行日志、私有工具和临时 ZIP，不接管 `.desktop-build`。在 macOS 上使用短的实际路径（不经 `/tmp` 符号链接）及短输出文件名，避免打包器创建的 Unix socket 超出路径限制。
+3. 使用 Node 24.22.3 或更新的 24.x 正式版（上游 primary runtime 锁定 24.22.3，候选 Electron 由锁文件确定，`dsh-v0.2.3-alpha.3` 为 44.11.5，[Electron 44 要求 macOS 13+](https://www.electronjs.org/docs/latest/breaking-changes#removed-macos-12-support)；不要替换 Electron），用与所选 Node 完全一致的版本准备 `FALLBACK_HEADERS`，须含 `node.h`、`node_api.h`、`node_version.h` 和 `config.gypi`，直接指向该版本的 `include/node`。使用绝对路径的 Node/pnpm。若实际 Node 相邻的 `../include/node/node_api.h` 缺失，`build` 会在私有 run 内逐字节复制 Node、复算 SHA-256，并将 `node-prefix/include/node` 链接到已验 headers，从该副本运行；不会改原安装。需要暂存时应使用可独立运行的 Node（如 DSH 自带的二进制），而不是依赖安装前缀内动态库的版本。
+4. 准备绝对、已存在、私有且独占的 `FALLBACK_SCRATCH_ROOT`；scratch 只放本次运行日志、私有工具和临时 ZIP，不接管 `.desktop-build`。在 macOS 上使用短的实际路径，不经 `/tmp` 或其他符号链接。每次运行独占创建 `<scratch>/r<随机八位>/t` 作为 `TMPDIR`；预检按 `<TMPDIR>/tsx-<euid>/<pid>.pipe` 计算 103 字节上限（预留六位 PID）。输出文件名不再影响 socket 长度。
 5. 根 `local-packages/` 只作为最终交付目录；不要用它扩容或放临时依赖/App。
 
 **先做只读预检，再决定是否备料。** 在插件根目录设置已有源码工作树、完整提交和协调版本。以下检查不要求先准备数 GiB 新依赖。可用 `load_workspace_dependencies` 查询本机 Node/pnpm；不要用全局 Node 25 替代。
@@ -69,7 +69,11 @@ FALLBACK_PNPM="${FALLBACK_PNPM:-/Users/hanzebei/.dsh/dsh-runtimes/dsh-primary-ru
 
 以下完整命令从工具仓库根执行；用于交付时，选择 `local-packages/` 下不存在的新子目录。工具开发实证可显式指向独立验证目录并使用非交付测试版本，不进留号或 `local-packages/`。
 
-`--include-cua` 默认关闭；启用时调用上游无签名打包的 CUA 路径，并要求包内唯一正确位置的 `DSH Computer Use.app`：bundle ID 为 `com.deepseek.harness.computer-use`，`dsh-cua-native` 为 thin arm64，严格验签且为 ad-hoc。未启用时拒绝意外 helper。
+`--include-cua` 默认关闭，它控制是否预编原生 helper，而不是 CUA JS 包或 profile 的开关。上游会携带 CUA 组合包和 macOS 可选 provider，但 `package-target` 不编译 Swift helper。启用参数时，包装器先在私有环境内调用该候选的 `packages/computer-use/cua-macos/native/build_app.py --arch arm64 --variant release --identity -`，Swift 的 HOME、TMP、模块缓存与编译输出放私有 run，helper 暂存到独占候选 worktree 中 Git 忽略的 `native/bin/darwin-arm64`。需现有 Xcode/CLT 的 Swift 6 工具链（helper 声明 macOS 14+）；拒绝已有 `native/bin`，不会覆盖或删除旧输出，也不读取发行签名/公证凭据。
+
+打包后，`Contents/Resources/app.asar.unpacked/dsh/node_modules/@deepseek-ai/dsh-cua-macos/native/bin/darwin-arm64/current.json` 必须指向唯一的 `<generation>/DSH Computer Use.app`，且代际必须与本次预编完成、打包开始前读取的 `current.json` 一致；不一致则不归档。provenance 分别记录 `packaging.cuaPreparedGeneration` 和 `artifact.cuaHelper.generation`。这是收据比对，不是签名前后的整包逐字节比较。另检查 bundle ID `com.deepseek.harness.computer-use`、`dsh-cua-native` 与 `Contents/Helpers/dsh-app-cast-helper` 的 thin arm64、严格验签和 ad-hoc 签名，并记录主可执行文件 SHA-256；未指定该参数时拒绝意外原生 helper。上游正式签名 workflow 另行使用 `scripts/cua-helper/package.ts` 与 `stage.ts` 准备 Developer ID 签名、公证后的载荷；本流程不替代它。
+
+构建与验包不启用 profile 的 CUA bundle、不启动 GUI 或原生 helper，也不证明 macOS 权限、应用授权、`cua_run_code` 或 PTC 的 `run_code → tools.cua` 可用。运行验收须在独立获准环境确认：标准/非 PTC Agent 上注册 `cua_run_code`；默认 PTC 根的模型直接入口仍只有 `run_code`，其绑定才是 `tools.cua`。ToolRegistry Roots 的旧配置/API 迁移、真实启动保护、GUI 和授权均不能由 packaged-host smoke 代验。
 
 `--proxy` 默认关闭且不继承外层代理设置。可显式指定 `http://127.0.0.1:PORT` 或 `http://localhost:PORT`（端口 `1..65535`，不带凭据、路径、查询或片段），仅注入私有构建进程，绕过 loopback 目的地，不修改系统网络。它给支持代理变量的 Node/Electron 和依赖下载器使用，不保证所有子进程的流量经过代理，也不保证离线。建议只连接自己信任的本机监听器。
 
@@ -100,7 +104,7 @@ test -d "$FALLBACK_SCRATCH_ROOT" && test -w "$FALLBACK_SCRATCH_ROOT"
 test ! -e "$FALLBACK_SUBDIR"
 
 feature_flags=()
-# 需要与云端含 CUA 的构建配置对齐时取消下一行注释：
+# 需要验证本机 ad-hoc CUA 原生 helper 时取消下一行注释：
 # feature_flags+=(--include-cua)
 if [ -n "${FALLBACK_PROXY:-}" ]; then feature_flags+=(--proxy "$FALLBACK_PROXY"); fi
 
