@@ -1,10 +1,11 @@
 /** Resolve existing source-checkout dependencies without installing local copies. */
 import { createRequire, registerHooks } from 'node:module';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const source = new URL('../../dsh-upstream/package.json', import.meta.url);
-const require = createRequire(source);
+const config = process.env.TSX_TSCONFIG_PATH;
+if (!config) throw new Error('Set TSX_TSCONFIG_PATH to the DSH source checkout config');
+const require = createRequire(resolve(dirname(config), 'package.json'));
 const zod = pathToFileURL(join(dirname(require.resolve('zod')), 'index.js')).href;
 const project = new URL('../', import.meta.url).href;
 registerHooks({

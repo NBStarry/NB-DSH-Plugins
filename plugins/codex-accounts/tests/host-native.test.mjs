@@ -7,9 +7,12 @@ import { pathToFileURL } from 'node:url';
 import { Context } from '@deepseek-ai/cordis';
 import Loader from '@deepseek-ai/cordis-plugin-loader';
 import Include from '@deepseek-ai/cordis-plugin-include';
-import LlmRuntime from '@deepseek-ai/dsh-llm';
+import LlmRuntime, { LlmRequestScope } from '@deepseek-ai/dsh-llm';
 import AuthorizationService from '@deepseek-ai/dsh-authorization';
 import LocalCredentialProvider from '@deepseek-ai/dsh-credentials-local';
+import Storage from '@deepseek-ai/dsh-storage';
+import * as JsonStorage from '@deepseek-ai/dsh-storage-json';
+import * as StorageDomain from '@deepseek-ai/dsh-storage-domain';
 import TypertRegistry from '@deepseek-ai/dsh-typert-registry';
 import RemoteAccessService from '@deepseek-ai/dsh-api-remote-access';
 import TypertGateway from '@deepseek-ai/dsh-api-gateway';
@@ -33,6 +36,7 @@ function fakeTransport(t) {
   const original = globalThis.fetch;
   const inference = [];
   const deviceToken = Promise.withResolvers();
+  let failAfterSend;
   t.after(() => { deviceToken.resolve(); globalThis.fetch = original; });
   globalThis.fetch = async (input, init) => {
     const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
@@ -46,8 +50,15 @@ function fakeTransport(t) {
       await deviceToken.promise;
       return Response.json({ authorization_code: 'FAKE_AUTHORIZATION', code_verifier: 'FAKE_VERIFIER' });
     }
-    assert.equal(url.origin, 'https://offline.invalid', 'all outbound requests must belong to the fake transport');
-    inference.push(new Headers(init?.headers));
+    assert.equal(url.href, 'https://chatgpt.com/backend-api/codex/responses', 'all model traffic is intercepted by the fake transport');
+    inference.push(new Headers(init?.headers).get('chatgpt-account-id'));
+    if (failAfterSend !== undefined) {
+      const switchAccount = failAfterSend;
+      failAfterSend = undefined;
+      await switchAccount();
+      // An in-stream failure leaves the next attempt to the Harness retry caller.
+      return new Response('data: {"type":"response.failed"}\n\n', { headers: { 'content-type': 'text/event-stream' } });
+    }
     const item = { type: 'message', id: 'offline-message', role: 'assistant', content: [{ type: 'output_text', text: 'ok', annotations: [] }] };
     const events = [
       { type: 'response.created', response: { id: 'offline-response' } },
@@ -57,7 +68,7 @@ function fakeTransport(t) {
     ];
     return new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''), { headers: { 'content-type': 'text/event-stream' } });
   };
-  return { inference, deviceToken };
+  return { inference, deviceToken, failOnceAfterSend(switchAccount) { failAfterSend = switchAccount; } };
 }
 
 async function load(t) {
@@ -75,18 +86,22 @@ async function load(t) {
     '- id: llm', '  name: test-llm',
     '- id: credentials', '  name: test-credentials', '  config:', `    path: ${JSON.stringify(credentialPath)}`, '    watch: false',
     '- id: authorization', '  name: test-authorization',
+    '- id: storage', '  name: test-storage',
+    '- id: storage-json', '  name: test-storage-json', '  config:', `    root: ${JSON.stringify(resolve(root, 'storages'))}`,
+    '- id: storage-domain', '  name: test-storage-domain', '  config:', '    backend: json',
     '- id: typert', '  name: test-typert',
     '- id: access', '  name: test-access',
     '- id: gateway', '  name: test-gateway', '  config: {}',
     '- id: bridge', '  name: test-bridge', '  config: {}',
-    '- id: llm-pi-ai', '  name: test-pi-ai', '  config:', '    providers:', '      openai-codex:',
-    '        baseURL: https://offline.invalid', '        transport: sse', '',
+    '- id: llm-pi-ai', '  name: test-pi-ai', '  config:', '    codexAccounts: true', '    providers:', '      openai-codex:',
+    '        transport: sse', '',
   ].join('\n'));
   ctx.baseUrl = pathToFileURL(root).href + '/';
   await ctx.plugin(Loader);
   ctx.loader.builtins.include = Include;
   const modules = new Map([
     ['test-llm', LlmRuntime], ['test-credentials', LocalCredentialProvider], ['test-authorization', AuthorizationService],
+    ['test-storage', Storage], ['test-storage-json', JsonStorage], ['test-storage-domain', StorageDomain],
     ['test-typert', TypertRegistry], ['test-access', RemoteAccessService], ['test-gateway', TypertGateway],
     ['test-bridge', Bridge], ['test-pi-ai', PiAi],
   ]);
@@ -119,8 +134,8 @@ async function load(t) {
   return { ctx, call, watch, until, credentialPath };
 }
 
-test('actual native owner crosses strict bridge for B login, stale denials, explicit next-prepare selection and grant-preserving disposal', async t => {
-  const { inference, deviceToken } = fakeTransport(t);
+test('native bridge adds B without switching, rejects stale mutations, and binds first send and retry to the correct account', { timeout: 15_000 }, async t => {
+  const { inference, deviceToken, failOnceAfterSend } = fakeTransport(t);
   const { ctx, call, watch, until, credentialPath } = await load(t);
   await ctx.credentials.modifyRecord(recordKeyFor(PROVIDER), async () => ({ kind: 'grant', payload: {
     type: 'oauth', access: jwt('issuer-a'), refresh: 'FAKE_REFRESH_A', expires: Date.now() + 3600000, accountId: 'issuer-a',
@@ -157,20 +172,45 @@ test('actual native owner crosses strict bridge for B login, stale denials, expl
   assert.equal('error' in authorized.attempt, false);
   assert.deepEqual(inference, [], 'login must never dispatch inference');
   const config = { provider: PROVIDER, model: MODEL };
-  const preparedA = await ctx.llm.prepareCall(config);
   const stale = await call('accounts');
   await ctx.settings.mutate('llm-pi-ai', [{ op: 'set', path: ['providers', PROVIDER, 'headers'], value: { 'x-offline': 'changed' } }],
     ctx.settings.describe().find(entry => entry.ns === 'llm-pi-ai').revision);
   await assert.rejects(call('selectAccount', { ref: b.ref, expectedRevision: stale.revision }), error => error.code === 'PI_AI_ACCOUNTS_REVISION_CONFLICT');
+  const preparedBeforeSwitch = await ctx.llm.prepareCall(config);
   const current = await call('accounts');
   const selected = await call('selectAccount', { ref: b.ref, expectedRevision: current.revision });
   assert.equal(selected.activeRef, b.ref);
   const switched = await observer.iterator.next();
   assert.equal(snapshotSchema.parse(switched.value).activeRef, b.ref);
-  for await (const _chunk of preparedA.stream({ ...config, messages: [] })) { /* Fake inference transport only. */ }
-  const preparedB = await ctx.llm.prepareCall(config);
-  for await (const _chunk of preparedB.stream({ ...config, messages: [] })) { /* Fake inference transport only. */ }
-  assert.deepEqual(inference.map(headers => headers.get('chatgpt-account-id')), ['issuer-a', 'issuer-b']);
+  const stream = async (prepared, scope) => {
+    let finish;
+    for await (const chunk of prepared.stream({ ...prepared.config, messages: [] }, scope)) {
+      if (chunk.type === 'finish') finish = chunk.reason;
+    }
+    return finish;
+  };
+  const expectFinish = async (prepared, kind, scope) => {
+    const finish = await stream(prepared, scope);
+    assert.equal(finish?.kind, kind, `Expected ${kind}; got ${finish?.kind} (${finish?.failure?.code ?? 'no error code'}); synthetic dispatches: ${inference.join(', ')}`);
+  };
+  assert.deepEqual(inference, [], 'preparation must not send a request');
+  await expectFinish(preparedBeforeSwitch, 'stop');
+  await expectFinish(await ctx.llm.prepareCall(config), 'stop');
+  assert.deepEqual(inference, ['issuer-b', 'issuer-b']);
+
+  const select = async ref => {
+    const { revision } = await call('accounts');
+    const snapshot = await call('selectAccount', { ref, expectedRevision: revision });
+    assert.equal(snapshot.activeRef, ref);
+  };
+  await select('legacy');
+  const scope = new LlmRequestScope();
+  failOnceAfterSend(() => select(b.ref));
+  await expectFinish(await ctx.llm.prepareCall(config), 'error', scope);
+  assert.deepEqual(inference.slice(2), ['issuer-a']);
+  await expectFinish(await ctx.llm.prepareCall(config), 'stop', scope);
+  await expectFinish(await ctx.llm.prepareCall(config), 'stop');
+  assert.deepEqual(inference.slice(2), ['issuer-a', 'issuer-a', 'issuer-b']);
   observer.controller.abort(); await observer.iterator.return?.();
   const recordsBefore = await ctx.credentials.listRecords();
   await ctx.fiber.dispose();

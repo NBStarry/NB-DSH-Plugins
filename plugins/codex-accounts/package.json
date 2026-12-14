@@ -1,6 +1,7 @@
 {
   "name": "@nbstarry/dsh-codex-accounts",
   "version": "0.1.0-alpha.1",
+  "engines": { "dsh": "^0.3.0-alpha.1" },
   "description": "Human-operated Codex account management over a native multi-account owner.",
   "type": "module",
   "license": "MIT",

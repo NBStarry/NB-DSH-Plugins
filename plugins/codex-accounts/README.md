@@ -23,7 +23,7 @@ The native owner must provide:
 | `cancel` | `providerId, { attemptId }` | Snapshot or typed error |
 | `watch` | `providerId, { signal }` | Bounded first-frame/change Snapshot stream; abort/disposal releases its observer |
 
-The bridge fixes `providerId` to `openai-codex`; its public API never accepts a provider id. Missing or unloaded native support produces `codex-accounts/unavailable`; it never calls the legacy `codexAuth.signIn()` or accesses credential records.
+The bridge fixes `providerId` to `openai-codex`; its public API never accepts a provider id. On the patched 0.3 base, opt in with `codexAccounts: true` in the `llm-pi-ai` row's config alongside `providers`. Only the native `openai-codex` route is eligible, without API, base URL, or API-key environment overrides. Missing or unloaded native support produces `codex-accounts/unavailable`; the bridge never calls the legacy `codexAuth.signIn()` or accesses credential records.
 
 A Snapshot contains opaque `revision`, nullable `activeRef`, `writable`, account rows `{ ref, label, maskedAccountId, status }`, and optional attempt `{ id, targetLabel, phase, notice?, prompt? }`. Masked account ids may be null. Account status is `ready`, `expired`, or `unavailable`: ready includes credentials the native owner can refresh; expired means reauthorization is known to be required. Attempt ids and account references are opaque identities, not token data.
 
@@ -32,6 +32,10 @@ A Snapshot contains opaque `revision`, nullable `activeRef`, `writable`, account
 Adding account B creates an independent native login target. Completing B's login saves it without selecting it: account A remains active until the user explicitly selects B. Switching sends the Snapshot's `expectedRevision`; a conflict retains the active account. Answers and cancellation name the exact attempt id, so an old form cannot answer or cancel a newer login.
 
 添加 B 账号不会覆盖或自动切换当前 A 账号。B 授权完成后仍需明确选中才能使用；旧 revision 或 attemptId 会被拒绝，不会命中新登录。没有删除账号、自动选择、失败切换、负载均衡或配额轮换功能。
+
+The native adapter binds each logical request to the selected account when it sends its first HTTP request, not when it prepares the call. A switch can affect a prepared call that has not sent yet. Once a request is sent, its automatic retries use the same account or fail without switching; later logical requests use the latest selection.
+
+原生适配器在逻辑请求首次发出 HTTP 时绑定所选账号，而不是在准备调用时。切换可以影响已准备但尚未发出的请求。发出后，同一请求自动重试仍用原账号；原账号无法使用时直接失败，不会换号。后续逻辑请求使用最新选择。
 
 Host endpoints are registered as strict Typert contributions in the package-owned `codexAccounts` namespace. Only the owner may read account state; all mutations additionally require an interactive Peer (`interactions: 'answer'`). The actual Host executor enforces this Peer capability rule: owner Peers with `interactions: 'none'` cannot mutate. This is not proof of a human operator; a client holding the launch credential can declare interactive capability, under the same trust model as native DSH sign-in/account settings. No model tool or agent lifecycle hook is registered. 仅 owner 交互客户端可调用，不提供模型工具；此能力检查不证明请求一定来自真人。
 
@@ -51,18 +55,17 @@ Unload removes this plugin's Remote contribution, UI, Client state and observers
 
 The bundle inserts one row. Optional native plugin Config `firstSnapshotTimeoutMs` defaults to 10000 (positive integer, at most 120000) and bounds the Client's first Snapshot wait. Its load-owned deadline withdraws only the watcher, settles loading as unavailable, and leaves Refresh available; it never cancels a native login or model request. The Host entry imports the shared browser-safe strict definitions. Client ESM sources are bundled into the single published `lib/client.js`; its only runtime module requests are the Harness baseline `react` and `@deepseek-ai/cordis`. Zod is bundled privately for Client parsing and is a declared Host dependency. Its MIT notice is retained in LICENSE; the original package icon is MIT artwork, not an official OpenAI/DeepSeek logo.
 
-From this workspace root, with the adjacent source checkout's dependencies already installed:
+From this package directory, set `DSH_SOURCE` to the patched DSH source checkout with dependencies already installed. Run under Node 24 with a private, empty test HOME and no provider credentials:
 
 ```sh
-node codex-accounts/tests/host-build.mjs
-TSX_TSCONFIG_PATH="$PWD/dsh-upstream/tsconfig.json" \
-node --import ./codex-accounts/tests/host-deps.mjs \
---import ./dsh-upstream/node_modules/tsx/dist/esm/index.mjs \
---test codex-accounts/tests/host*.test.mjs
-node --experimental-vm-modules --test codex-accounts/tests/client.test.mjs
+TSX_TSCONFIG_PATH="$DSH_SOURCE/tsconfig.base.json" TSX_DISABLE_CACHE=1 \
+node --import ./tests/host-deps.mjs \
+  --import "$DSH_SOURCE/node_modules/tsx/dist/esm/index.mjs" \
+  --test tests/host*.test.mjs
+node --experimental-vm-modules --test tests/client.test.mjs
 ```
 
-The source resolver uses only existing checkout dependencies; it does not install or copy dependencies. Test artifacts use atomically allocated plugin-local directories, registered for cleanup before boot and removed after the actual contexts settle.
+The source resolver uses only existing checkout dependencies; it does not install or copy dependencies. The native test mounts its own Cordis profile, storage domains and credential records in an atomically allocated test directory, then removes it after the contexts settle.
 
 ## Third-party licenses
 
@@ -74,6 +77,6 @@ No prompts, tools, Session events or request interception are added. This plugin
 
 ## Known limitations and deferred work
 
-The bridge is verified both with fake native accounts and with the actual source native owner through a private test-only profile, real Loader/Settings/CredentialProvider/OAuth SDK, and a fake issuer/inference fetch. The native integration case covers initial legacy A, B login with strict prompt/notice Snapshot acceptance, no automatic switch, stale revision/attempt rejection, explicit B selection affecting the next prepared fake request, watch changes, and disposal preserving private fake grants. No real credentials, OAuth network or provider calls are used. The plugin is not installed or enabled in the running profile; source test success does not establish that the current app has the required capability.
+The tests exercise both a fake native service and the real native owner in a private Loader composition, with fake OAuth and HTTP responses. The native test covers masked snapshots, adding B without switching from A, stale revision and attempt rejection, watch changes, first-send binding for an already prepared call, identity reuse across separate attempts in the same request scope, and disposal without deleting the fake grants. The test drives the retry attempt itself; the core AgentLoop suite exercises automatic retry. Neither test uses real credentials, OAuth or provider calls, or the running app.
 
 Live Client inspection timed out; Client Remote contracts were checked against the source checkout and exercised through a real Client Gateway with an in-process fake Connection. This is not browser rendering, visual/light-dark/mobile QA, live plugin HMR or real multi-account acceptance. The built module factory and package file list are checked offline. No running server, current login, user profile configuration, real model request or real token was used for these tests. The native integration test owns a private temporary profile and explicitly fake grants, issuer responses and inference fetch.
