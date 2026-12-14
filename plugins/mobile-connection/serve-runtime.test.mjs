@@ -1,8 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import net from 'node:net';
+import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
-import { classifyStatus, createServeRuntime, createTailscaleAdapter } from './serve-runtime.mjs';
+import { spawnSync } from 'node:child_process';
+import { classifyStatus, createOrphanReclaimer, createServeRuntime, createTailscaleAdapter } from './serve-runtime.mjs';
 
 const authority = 'device.example.test:18443';
 const socketPath = '/tmp/synthetic-private/s';
@@ -296,4 +300,358 @@ test('CLI adapter bounds status output and terminates only status child', async 
   } });
   await assert.rejects(adapter.status(), /Serve unavailable/);
   assert.deepEqual(child.kills, ['SIGKILL']);
+});
+
+test('monitor tolerates transient status timeouts/failures, resets streak on match, and fails after threshold', async () => {
+  let calls = 0;
+  const seq = [
+    async () => ({}),
+    async () => ({}),
+    async () => matching(),
+    () => new Promise(() => {}), // monitor #1: timeout (1/3)
+    async () => { throw Error('SECRET transient'); }, // monitor #2: failed (2/3)
+    async () => matching(), // monitor #3: match -> resets streak to 0
+    () => new Promise(() => {}), // monitor #4: timeout (1/3)
+    () => new Promise(() => {}), // monitor #5: timeout (2/3)
+    async () => matching(), // monitor #6: match -> resets streak to 0
+  ];
+  const child = new Child();
+  let stopped = 0;
+  const runtime = createServeRuntime({
+    authority,
+    timeoutMs: 15,
+    statusTimeoutMs: 15,
+    pollMs: 2,
+    monitorPollMs: 5,
+    monitorMaxFailures: 3,
+    createProxy: async () => ({ socketPath, stop: async () => { stopped++; }, failed: new Promise(() => {}) }),
+    adapter: { status: () => seq[Math.min(calls++, seq.length - 1)](), launch: () => child },
+  });
+  try {
+    await runtime.start();
+    const deadline = Date.now() + 1000;
+    while (calls < seq.length && Date.now() < deadline) await pause(10);
+    assert.ok(calls >= seq.length, 'all transient monitor polls should have executed');
+    assert.equal(runtime.phase, 'ready');
+    assert.equal(runtime.diagnostic, null);
+    assert.equal(stopped, 0);
+    assert.deepEqual(child.kills, []);
+  } finally { await runtime.stop(); }
+
+  // Three consecutive timeouts must fail closed with monitor/status-timeout.
+  let tCalls = 0;
+  const tChild = new Child();
+  let tStopped = 0;
+  const tRuntime = createServeRuntime({
+    authority,
+    timeoutMs: 15,
+    statusTimeoutMs: 12,
+    pollMs: 2,
+    monitorPollMs: 5,
+    monitorMaxFailures: 3,
+    createProxy: async () => ({ socketPath, stop: async () => { tStopped++; }, failed: new Promise(() => {}) }),
+    adapter: {
+      status: () => {
+        tCalls++;
+        if (tCalls <= 2) return Promise.resolve({});
+        if (tCalls === 3) return Promise.resolve(matching());
+        return new Promise(() => {});
+      },
+      launch: () => tChild,
+    },
+  });
+  await tRuntime.start();
+  assert.equal(await Promise.race([tRuntime.failed, pause(1000).then(() => 'timeout')]), 'serve-failed');
+  await tRuntime.stop();
+  assert.deepEqual(tRuntime.diagnostic, { stage: 'monitor', code: 'status-timeout' });
+  assert.equal(tCalls, 6); // preflight, prelaunch, readiness, + 3 consecutive monitor timeouts
+  assert.equal(tStopped, 1);
+  assert.deepEqual(tChild.kills, ['SIGTERM']);
+});
+
+test('mapping-mismatch fails closed immediately even after tolerated transient monitor timeout', async () => {
+  let calls = 0;
+  const child = new Child();
+  const runtime = createServeRuntime({
+    authority,
+    timeoutMs: 15,
+    statusTimeoutMs: 12,
+    pollMs: 2,
+    monitorPollMs: 5,
+    monitorMaxFailures: 3,
+    createProxy: async () => ({ socketPath, stop: async () => {}, failed: new Promise(() => {}) }),
+    adapter: {
+      status: () => {
+        calls++;
+        if (calls <= 2) return Promise.resolve({});
+        if (calls === 3) return Promise.resolve(matching());
+        if (calls === 4) return new Promise(() => {}); // 1 tolerated timeout (must not poison diagnostic)
+        return Promise.resolve({}); // immediate mapping-mismatch on next check
+      },
+      launch: () => child,
+    },
+  });
+  await runtime.start();
+  assert.equal(await Promise.race([runtime.failed, pause(1000).then(() => 'timeout')]), 'serve-failed');
+  await runtime.stop();
+  assert.deepEqual(runtime.diagnostic, { stage: 'monitor', code: 'mapping-mismatch' });
+  assert.equal(calls, 5);
+});
+
+test('monitorPollMs decouples steady-state interval from startup pollMs and validates options', async () => {
+  let calls = 0;
+  const runtime = createServeRuntime({
+    authority,
+    timeoutMs: 15,
+    statusTimeoutMs: 60,
+    pollMs: 2,
+    monitorPollMs: 80,
+    createProxy: async () => ({ socketPath, stop: async () => {}, failed: new Promise(() => {}) }),
+    adapter: {
+      status: async () => {
+        calls++;
+        if (calls === 1) await pause(25); // slower than timeoutMs(15) but within statusTimeoutMs(60)
+        return calls <= 2 ? {} : matching();
+      },
+      launch: () => new Child(),
+    },
+  });
+  try {
+    await runtime.start();
+    assert.equal(calls, 3);
+    await pause(35);
+    assert.equal(calls, 3, 'steady-state monitor should wait for monitorPollMs rather than pollMs');
+    await pause(70);
+    assert.ok(calls >= 4, 'monitor should fire once monitorPollMs elapses');
+  } finally { await runtime.stop(); }
+
+  for (const bad of [
+    { monitorPollMs: 0 },
+    { monitorPollMs: 60001 },
+    { statusTimeoutMs: 0 },
+    { monitorMaxFailures: 0 },
+    { monitorMaxFailures: 21 },
+    { reclaimOrphan: 'not-a-fn' },
+  ]) {
+    assert.throws(() => createServeRuntime({ authority, createProxy: async () => ({}), adapter: { status: async () => ({}), launch: () => new Child() }, ...bad }), /Serve unavailable/);
+  }
+});
+
+test('process exit guard terminates owned child on abrupt exit and detaches cleanly without leaks', async () => {
+  const before = new Set(process.listeners('exit'));
+  const child = new Child();
+  const x = setup({ child, pollMs: 50 });
+  await x.runtime.start();
+  const added = process.listeners('exit').filter(fn => !before.has(fn));
+  assert.equal(added.length, 1);
+  // Invoke the added handler directly without emitting global process exit.
+  added[0]();
+  assert.deepEqual(child.kills, ['SIGTERM']);
+  await x.runtime.failed;
+  await x.runtime.stop();
+  assert.deepEqual(process.listeners('exit').filter(fn => !before.has(fn)), []);
+
+  // Also verify normal stop() detaches the exit guard.
+  const y = setup({ pollMs: 50 });
+  await y.runtime.start();
+  assert.equal(process.listeners('exit').filter(fn => !before.has(fn)).length, 1);
+  await y.runtime.stop();
+  assert.deepEqual(process.listeners('exit').filter(fn => !before.has(fn)), []);
+});
+
+test('preflight orphan reclaim recovers stale foreground unix entry and stays fail-closed on conflicts', async () => {
+  const orphanSocket = '/private/tmp/mp-0123456789abcdef0123456789abcdef/s';
+  const orphanStatus = { Foreground: { old: { TCP: { 18443: { HTTPS: true } }, Web: { [authority]: { Handlers: { '/': { Proxy: `unix:${orphanSocket}` } } } } } } };
+  const reclaimedArgs = [];
+  let calls = 0;
+  const child = new Child();
+  const proxy = { socketPath, stop: async () => {}, failed: new Promise(() => {}) };
+  const runtime = createServeRuntime({
+    authority,
+    timeoutMs: 100,
+    startupMs: 300,
+    pollMs: 5,
+    createProxy: async () => proxy,
+    adapter: {
+      status: async () => {
+        calls++;
+        if (calls <= 2) return orphanStatus; // #1 preflight sees orphan, #2 brief settle before tailscaled clears
+        if (calls <= 4) return {}; // #3 preflight empty, #4 prelaunch empty
+        return matching(); // #5 readiness matching
+      },
+      launch: () => child,
+    },
+    reclaimOrphan: async args => { reclaimedArgs.push(args); return true; },
+  });
+  await runtime.start();
+  assert.deepEqual(reclaimedArgs, [{ port: '18443', socketPath: orphanSocket }]);
+  assert.equal(runtime.phase, 'ready');
+  await runtime.stop();
+
+  // Unrelated HTTP foreground entry or AllowFunnel must NEVER invoke reclaimOrphan.
+  let invoked = 0;
+  for (const conflict of [
+    { Foreground: { u: { TCP: { 18443: { HTTPS: true } }, Web: { [authority]: { Handlers: { '/': { Proxy: 'http://127.0.0.1:8080' } } } } } } },
+    { ...orphanStatus, AllowFunnel: { [authority]: true } },
+    background('18443'),
+  ]) {
+    const r = createServeRuntime({
+      authority,
+      timeoutMs: 50,
+      createProxy: async () => { throw Error('must not create proxy'); },
+      adapter: { status: async () => conflict, launch: () => { throw Error('must not launch'); } },
+      reclaimOrphan: async () => { invoked++; return true; },
+    });
+    await assert.rejects(r.start(), /Serve unavailable/);
+    assert.deepEqual(r.diagnostic, { stage: 'preflight', code: 'status-conflict' });
+  }
+  assert.equal(invoked, 0);
+
+  // Prelaunch conflict must NEVER invoke reclaimOrphan.
+  let prelaunchCalls = 0, prelaunchReclaim = 0;
+  const r2 = createServeRuntime({
+    authority,
+    timeoutMs: 50,
+    createProxy: async () => proxy,
+    adapter: { status: async () => (++prelaunchCalls === 1 ? {} : orphanStatus), launch: () => child },
+    reclaimOrphan: async () => { prelaunchReclaim++; return true; },
+  });
+  await assert.rejects(r2.start(), /Serve unavailable/);
+  assert.deepEqual(r2.diagnostic, { stage: 'prelaunch', code: 'status-conflict' });
+  assert.equal(prelaunchReclaim, 0);
+
+  // Failed or false reclaimOrphan must fail closed with preflight/status-conflict.
+  for (const fn of [async () => false, async () => { throw Error('SECRET'); }]) {
+    const r3 = createServeRuntime({
+      authority,
+      timeoutMs: 50,
+      createProxy: async () => { throw Error('must not create proxy'); },
+      adapter: { status: async () => orphanStatus, launch: () => { throw Error('must not launch'); } },
+      reclaimOrphan: fn,
+    });
+    await assert.rejects(r3.start(), /Serve unavailable/);
+    assert.deepEqual(r3.diagnostic, { stage: 'preflight', code: 'status-conflict' });
+  }
+});
+
+test('createOrphanReclaimer verifies all 6 ownership and liveness checks before sending SIGTERM', async t => {
+  const parent = await mkdtemp('/tmp/mcr-');
+  const realParent = await realpath(parent);
+  t.after(async () => { await rm(parent, { recursive: true, force: true }); });
+  const uid = process.getuid();
+  const exe = '/opt/homebrew/bin/tailscale';
+  const hexA = '0123456789abcdef0123456789abcdef';
+  const hexB = 'fedcba9876543210fedcba9876543210';
+  const hexC = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  const fakePs = output => (cmd, args, opts) => {
+    assert.equal(cmd, '/bin/ps');
+    assert.deepEqual(args, ['-U', String(uid), '-ww', '-o', 'pid=,ppid=,uid=,args=']);
+    assert.equal(opts.shell, false);
+    const child = new Child();
+    child.stdout = new PassThrough();
+    queueMicrotask(() => { child.stdout.end(output); child.stdout.on('end', () => child.emit('close', 0)); });
+    return child;
+  };
+
+  // 1. Dead socket file (ECONNREFUSED) + PPID=1 + UID=self + exact argv -> sends SIGTERM only to verified PID.
+  const deadDir = join(realParent, `mp-${hexA}`);
+  await mkdir(deadDir, { mode: 0o700 });
+  const deadSocket = join(deadDir, 's');
+  // Create a real stale Unix socket (ECONNREFUSED) by binding in a short-lived child that exits via SIGKILL.
+  spawnSync(process.execPath, ['-e', `require('node:net').createServer().listen(${JSON.stringify(deadSocket)}, () => process.kill(process.pid, 'SIGKILL'))`], { timeout: 5000 });
+  const signals = [];
+  let alive = true;
+  const reclaimerDead = createOrphanReclaimer({
+    socketParent: parent,
+    tailscaleExecutable: exe,
+    timeoutMs: 200,
+    spawn: fakePs(`  4242     1   ${uid} ${exe} serve --https=18443 unix:${deadSocket}\n`),
+    killProcess: (pid, sig) => {
+      signals.push([pid, sig]);
+      if (sig === 'SIGTERM') { alive = false; return true; }
+      if (!alive) { const e = new Error('gone'); e.code = 'ESRCH'; throw e; }
+      return true;
+    },
+  });
+  assert.equal(await reclaimerDead({ port: '18443', socketPath: deadSocket }), true);
+  assert.deepEqual(signals, [[4242, 'SIGTERM'], [4242, 0]]);
+
+  // 2. Removed socket directory (ENOENT) + verified orphan process -> also succeeds safely.
+  const missingSocket = join(realParent, `mp-${hexB}`, 's');
+  const signals2 = [];
+  let alive2 = true;
+  const reclaimerMissing = createOrphanReclaimer({
+    socketParent: parent,
+    tailscaleExecutable: exe,
+    timeoutMs: 200,
+    spawn: fakePs(`  5151     1   ${uid} ${exe} serve --https=18443 unix:${missingSocket}\n`),
+    killProcess: (pid, sig) => {
+      signals2.push([pid, sig]);
+      if (sig === 'SIGTERM') { alive2 = false; return true; }
+      if (!alive2) { const e = new Error('gone'); e.code = 'ESRCH'; throw e; }
+      return true;
+    },
+  });
+  assert.equal(await reclaimerMissing({ port: '18443', socketPath: missingSocket }), true);
+  assert.deepEqual(signals2, [[5151, 'SIGTERM'], [5151, 0]]);
+
+  // 3. Live socket -> MUST REFUSE (never kill a live instance!).
+  const liveDir = join(realParent, `mp-${hexC}`);
+  await mkdir(liveDir, { mode: 0o700 });
+  const liveSocket = join(liveDir, 's');
+  const liveServer = net.createServer(sock => sock.end());
+  await new Promise(resolve => liveServer.listen(liveSocket, resolve));
+  t.after(() => new Promise(resolve => liveServer.close(resolve)));
+  const killedLive = [];
+  const reclaimerLive = createOrphanReclaimer({
+    socketParent: parent,
+    tailscaleExecutable: exe,
+    timeoutMs: 200,
+    spawn: fakePs(`  6161     1   ${uid} ${exe} serve --https=18443 unix:${liveSocket}\n`),
+    killProcess: (pid, sig) => { killedLive.push([pid, sig]); return true; },
+  });
+  assert.equal(await reclaimerLive({ port: '18443', socketPath: liveSocket }), false);
+  assert.deepEqual(killedLive, []);
+
+  // 4. Security refusals: non-orphan PPID, wrong UID, wrong argv, duplicate matches, self PID, bad dir mode, symlink, foreign path.
+  const refusedKills = [];
+  const runNegative = async (psOut, targetSocket = missingSocket) => {
+    const r = createOrphanReclaimer({
+      socketParent: parent,
+      tailscaleExecutable: exe,
+      timeoutMs: 200,
+      spawn: fakePs(psOut),
+      killProcess: (pid, sig) => { refusedKills.push([pid, sig]); return true; },
+    });
+    return r({ port: '18443', socketPath: targetSocket });
+  };
+  assert.equal(await runNegative(`  7001   999   ${uid} ${exe} serve --https=18443 unix:${missingSocket}\n`), false); // PPID !== 1
+  assert.equal(await runNegative(`  7002     1   ${uid + 1} ${exe} serve --https=18443 unix:${missingSocket}\n`), false); // wrong UID
+  assert.equal(await runNegative(`  7003     1   ${uid} ${exe} serve --https=18443 unix:${missingSocket} --extra\n`), false); // extra arg
+  assert.equal(await runNegative(`  7004     1   ${uid} /other/tailscale serve --https=18443 unix:${missingSocket}\n`), false); // wrong exe
+  assert.equal(await runNegative(`  7005     1   ${uid} ${exe} serve --https=18443 unix:${missingSocket}\n  7006     1   ${uid} ${exe} serve --https=18443 unix:${missingSocket}\n`), false); // ambiguous >1 match
+  assert.equal(await runNegative(`  ${process.pid}     1   ${uid} ${exe} serve --https=18443 unix:${missingSocket}\n`), false); // currentPid
+  assert.equal(await runNegative(`     1     1   ${uid} ${exe} serve --https=18443 unix:${missingSocket}\n`), false); // pid 1
+  assert.equal(await runNegative(`  7007     1   ${uid} ${exe} serve --https=18443 unix:${join(realParent, 'other', 's')}\n`, join(realParent, 'other', 's')), false); // non-mp dir name
+
+  // Bad mode (0o755) directory and symlink directory must be refused.
+  const badModeDir = join(realParent, 'mp-11111111111111111111111111111111');
+  await mkdir(badModeDir, { mode: 0o755 });
+  await chmod(badModeDir, 0o755);
+  const badModeSocket = join(badModeDir, 's');
+  assert.equal(await runNegative(`  7008     1   ${uid} ${exe} serve --https=18443 unix:${badModeSocket}\n`, badModeSocket), false);
+
+  const symDir = join(realParent, 'mp-22222222222222222222222222222222');
+  await symlink(deadDir, symDir);
+  const symSocket = join(symDir, 's');
+  assert.equal(await runNegative(`  7009     1   ${uid} ${exe} serve --https=18443 unix:${symSocket}\n`, symSocket), false);
+
+  // Regular file in place of socket must be refused.
+  const fileDir = join(realParent, 'mp-33333333333333333333333333333333');
+  await mkdir(fileDir, { mode: 0o700 });
+  const fakeFileSocket = join(fileDir, 's');
+  await writeFile(fakeFileSocket, 'not-a-socket');
+  assert.equal(await runNegative(`  7010     1   ${uid} ${exe} serve --https=18443 unix:${fakeFileSocket}\n`, fakeFileSocket), false);
+
+  assert.deepEqual(refusedKills, []);
 });
