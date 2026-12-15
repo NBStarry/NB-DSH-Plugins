@@ -4,6 +4,7 @@ import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setImmediate as nextTick, setTimeout as delay } from 'node:timers/promises';
+import { inject } from '../index.js';
 import { callBridgeRpc, createMcpHandler } from '../mcp-server.mjs';
 import { makeHostFixture } from './host-fixture.mjs';
 
@@ -56,6 +57,21 @@ function conflict(error, peer = alpha) {
   assert.match(error.message ?? error.error, new RegExp(peer.title));
   return true;
 }
+
+test('owner status route injects Connection authentication and forwards request facts to admit', async t => {
+  assert.ok(inject.includes('connection.authentication'));
+  const f = await fixture(t);
+  const request = new Request(`http://127.0.0.1${base}/status`, { headers: { accept: 'application/json' } });
+  const admit = f.ctx.connection.admit;
+  let facts;
+  f.ctx.connection.admit = input => { facts = input; return admit(input); };
+  const response = await f.routes.get(`${base}/status`).fetch(request);
+  assert.equal(response.status, 200);
+  assert.equal(facts.headers, request.headers);
+  assert.equal(facts.method, request.method);
+  assert.equal(facts.url, request.url);
+  assert.equal(facts.signal, request.signal);
+});
 
 test('owner UI binds only eligible authorized sessions and requires force to replace a binding', async t => {
   const f = await fixture(t);

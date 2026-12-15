@@ -14,7 +14,7 @@ import { isRelaySurface } from './push-transport.js';
 import { resolveSocketPath, startSocketServer } from './socket-server.js';
 
 export const name = 'external-bridge';
-export const inject = ['agents', 'sessionQuery', 'sessionController', 'workspaceRegistry', 'connection'];
+export const inject = ['agents', 'sessionQuery', 'sessionController', 'workspaceRegistry', 'connection', 'connection.authentication'];
 
 const API_PREFIX = '/api/external-bridge';
 const MAX_UI_BODY = 32 * 1024;
@@ -450,7 +450,9 @@ export function apply(ctx, config = {}) {
   function ownerOnly(route) {
     return async request => {
       // Exact Fetch callbacks do not receive the admitted Peer; re-admit through Connection.
-      const admission = ctx.connection.admit?.({ headers: request.headers });
+      const admission = ctx.connection.admit?.({
+        headers: request.headers, method: request.method, url: request.url, signal: request.signal,
+      });
       if (admission?.peer?.principal?.kind !== 'owner' || admission.peer.signal?.aborted) {
         return jsonResponse(admission?.rejection ?? 403, { ok: false, error: 'Owner access required' });
       }
