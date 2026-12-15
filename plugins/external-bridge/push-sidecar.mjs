@@ -1,0 +1,163 @@
+import http from 'node:http';
+import { randomUUID } from 'node:crypto';
+import { constants, closeSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { setTimeout as pause } from 'node:timers/promises';
+import { callBridgeRpc } from './mcp-server.mjs';
+import { classifyPushError, deliverAgentapi, isRelaySurface } from './push-transport.js';
+import { conversationTitles, createMemoryTitleJournal, createTitleSync, openTitleJournal } from './title-sync.mjs';
+
+const unavailable = () => new Error('Private bridge endpoint unavailable.');
+function privateOwner(stat) {
+  return typeof process.getuid === 'function' && stat.uid === process.getuid() && (stat.mode & 0o077) === 0;
+}
+function privateFile(path, maxBytes) {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || !privateOwner(stat) || stat.size > maxBytes) throw unavailable();
+    return readFileSync(fd, 'utf8');
+  } finally { closeSync(fd); }
+}
+
+export function sidecarTarget(endpointPath) {
+  try {
+    if (typeof endpointPath !== 'string' || !isAbsolute(endpointPath)) throw unavailable();
+    const privateDir = path => {
+      const stat = lstatSync(dirname(path));
+      if (!stat.isDirectory() || !privateOwner(stat)) throw unavailable();
+    };
+    privateDir(endpointPath);
+    const { socketPath, tokenPath } = JSON.parse(privateFile(endpointPath, 8192));
+    if (!isAbsolute(socketPath) || tokenPath !== join(dirname(endpointPath), 'bridge.token')) throw unavailable();
+    privateDir(socketPath);
+    const socket = lstatSync(socketPath);
+    if (!socket.isSocket() || !privateOwner(socket)) throw unavailable();
+    const token = privateFile(tokenPath, 256).trim();
+    if (!/^[A-Za-z0-9_-]{32,256}$/.test(token)) throw unavailable();
+    return { socketPath, token };
+  } catch { throw unavailable(); }
+}
+
+// A watch grants exactly one start. Its socket must stay open until ack or cancellation.
+function watchLease(target, leaseId, workerId, lifecycle) {
+  const live = new AbortController();
+  const signal = AbortSignal.any([live.signal, lifecycle]);
+  let req;
+  const firstFrame = new Promise((resolve, reject) => {
+    const lost = () => { live.abort(); reject(new Error('Bridge watch ended.')); };
+    req = http.request({ socketPath: target.socketPath, path: '/rpc', method: 'POST', agent: false,
+      signal, headers: { authorization: `Bearer ${target.token}`, 'content-type': 'application/json' },
+      timeout: 30_000,
+    }, res => {
+      res.on('error', lost); res.once('close', lost); res.once('end', lost);
+      if (res.statusCode !== 200 || res.headers['content-type'] !== 'application/x-ndjson') return lost();
+      let pending = '', complete = false;
+      res.setEncoding('utf8');
+      res.on('data', chunk => {
+        if (complete) return lost();
+        pending += chunk;
+        if (pending.length > 1024 * 1024) return lost();
+        if (!pending.includes('\n')) return;
+        try {
+          const frame = JSON.parse(pending);
+          if (!pending.endsWith('\n') || frame?.leaseId !== leaseId || !frame.job) return lost();
+          complete = true; pending = ''; resolve(frame.job);
+        } catch { lost(); }
+      });
+    });
+    req.on('error', lost); req.once('close', lost); req.once('timeout', lost);
+    req.end(JSON.stringify({ method: 'push_watch', params: { leaseId, workerId } }));
+  });
+  return { firstFrame, signal, close: () => { live.abort(); req.destroy(); } };
+}
+
+const workerId = randomUUID();
+
+export function relayOptions(argv = [], env = {}) {
+  let surface;
+  if (argv.length === 2 && argv[0] === '--surface') surface = argv[1];
+  else if (argv.length === 1 && argv[0].startsWith('--surface=')) surface = argv[0].slice(10);
+  else if (argv.length) throw new Error('Invalid --surface option.');
+  const dataDir = env.ANTIGRAVITY_APP_DATA_DIR;
+  const name = dataDir && basename(dataDir);
+  surface ??= env.DSH_BRIDGE_SURFACE ?? (name === 'antigravity-cli' ? 'cli' : name === 'antigravity-ide' ? 'ide' : 'app');
+  if (!isRelaySurface(surface)) throw new Error('Invalid --surface option.');
+  const agentapiPath = env.DSH_BRIDGE_AGENTAPI_PATH ??
+    (dataDir && isAbsolute(dataDir) ? join(dataDir, 'bin', 'agentapi') : undefined);
+  return { surface, agentapiPath };
+}
+
+export async function processOne(target, signal, { surface = 'app', agentapiPath } = {}) {
+  const rpc = (method, params) => callBridgeRpc(method, params, { target, signal, timeoutMs: 30_000 });
+  const { leaseId } = await rpc('push_pull', { surface, workerId });
+  if (leaseId === null) return false;
+  if (typeof leaseId !== 'string' || !leaseId || leaseId.length > 256) throw unavailable();
+  const watch = watchLease(target, leaseId, workerId, signal);
+  try {
+    const job = await watch.firstFrame;
+    if (watch.signal.aborted) return false;
+    let code = 'OK';
+    try { await deliverAgentapi({ ...job, agentapiPath: agentapiPath ?? job.agentapiPath }, watch.signal); }
+    catch (error) { code = classifyPushError(error); }
+    if (watch.signal.aborted) return false;
+    const receipt = await rpc('push_ack', { leaseId, code, workerId });
+    return receipt?.accepted === true;
+  } finally { watch.close(); }
+}
+
+function startTitles(endpoint, surface, env, signal) {
+  if (surface === 'cli' || env.DSH_BRIDGE_TITLE_SYNC === '0' || !env.ANTIGRAVITY_LS_ADDRESS || !env.ANTIGRAVITY_CSRF_TOKEN) return () => {};
+  let client;
+  try { client = conversationTitles(env.ANTIGRAVITY_LS_ADDRESS, env.ANTIGRAVITY_CSRF_TOKEN); } catch { return () => {}; }
+  if (!client) return () => {};
+  const sync = (async () => {
+    const dataDir = env.ANTIGRAVITY_EXECUTABLE_DATA_DIR;
+    const journal = dataDir && isAbsolute(dataDir)
+      ? await openTitleJournal(dataDir, surface).catch(() => createMemoryTitleJournal()) : createMemoryTitleJournal();
+    return createTitleSync({ journal, ...client,
+      snapshot: signal => callBridgeRpc('push_wait_state', { surface }, {
+        target: sidecarTarget(endpoint), signal: AbortSignal.any([signal, AbortSignal.timeout(3000)]), timeoutMs: 3000,
+      }) });
+  })().catch(() => null);
+  let running = false, fresh = false;
+  async function tick(afterAck = false) {
+    if (signal.aborted) return;
+    // An in-flight snapshot may predate the ACK; coalesce ACKs into one fresh read.
+    if (running) { if (afterAck) fresh = true; return; }
+    running = true;
+    try {
+      const titles = await sync;
+      do {
+        fresh = false;
+        if (!signal.aborted) await titles?.tick(signal);
+      } while (fresh && !signal.aborted);
+    } catch { /* Titles do not affect message leases. */ }
+    finally { running = false; }
+  }
+  const timer = setInterval(() => void tick(), 2000);
+  timer.unref();
+  signal.addEventListener('abort', () => clearInterval(timer), { once: true });
+  void tick();
+  return () => void tick(true);
+}
+
+async function main() {
+  const options = relayOptions(process.argv.slice(2), process.env);
+  const endpoint = process.env.DSH_BRIDGE_ENDPOINT;
+  if (!endpoint || !isAbsolute(endpoint)) throw unavailable();
+  const lifecycle = new AbortController();
+  const stop = () => lifecycle.abort();
+  process.once('SIGINT', stop); process.once('SIGTERM', stop); process.once('SIGHUP', stop); process.once('exit', stop);
+  const refreshTitles = startTitles(endpoint, options.surface, process.env, lifecycle.signal);
+  while (!lifecycle.signal.aborted) {
+    try { if (await processOne(sidecarTarget(endpoint), lifecycle.signal, options)) { refreshTitles(); continue; } }
+    catch { /* Reopen the endpoint after restart/rotation; never replay a leased job. */ }
+    await pause(1000, undefined, { signal: lifecycle.signal }).catch(() => {});
+  }
+}
+
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
+  main().catch(() => { process.stderr.write('Invalid sidecar configuration: check DSH_BRIDGE_ENDPOINT and surface.\n'); process.exitCode = 1; });
+}

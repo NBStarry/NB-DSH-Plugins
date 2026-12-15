@@ -1,0 +1,58 @@
+{
+  "name": "@local/dsh-external-bridge",
+  "version": "0.5.0",
+  "private": true,
+  "type": "module",
+  "description": "Private local MCP bridge for authorized DSH sessions, with Team member control and opt-in replies to Antigravity.",
+  "engines": {
+    "node": ">=20.0.0",
+    "dsh": "^0.2.2-alpha.2"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./mcp": "./mcp-server.mjs",
+    "./sidecar": "./push-sidecar.mjs",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "core.js",
+    "team-access.js",
+    "dispatch-state.js",
+    "store.js",
+    "socket-server.js",
+    "client.js",
+    "mcp-server.mjs",
+    "reverse-push.js",
+    "push-content.js",
+    "push-queue.js",
+    "push-transport.js",
+    "push-sidecar.mjs",
+    "title-sync.mjs",
+    "ui/send-status.html",
+    "ui/THIRD_PARTY_NOTICES.txt",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test tests/*.test.mjs"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-chat",
+        "@deepseek-ai/dsh-client-ui-settings"
+      ]
+    }
+  }
+}

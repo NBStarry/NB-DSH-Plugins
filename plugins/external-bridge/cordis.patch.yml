@@ -1,0 +1,4 @@
+- insert:
+    - id: external-bridge
+      name: '@local/dsh-external-bridge'
+      config: {}

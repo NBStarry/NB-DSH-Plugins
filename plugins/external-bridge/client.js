@@ -1,0 +1,890 @@
+window.__ModuleLoader__.load({
+  id: '@local/dsh-external-bridge',
+  factory(require) {
+    const React = require('react');
+    const { createPortal } = require('react-dom');
+    const h = React.createElement;
+    const NS = 'local-external-bridge';
+    const SOURCE = 'plugin:@local/dsh-external-bridge';
+    const API = '/api/external-bridge';
+
+    const dictionaries = {
+      zh: {
+        nav: '外部会话控制桥',
+        headerDesc: '允许本机受控 MCP 客户端指挥你显式授权的 DSH 会话（默认 steer、可中止失控回合、可代审审批），绝不允许新建会话。',
+        badgePrefix: '来自外部 MCP',
+        agyBadge: '来自 Antigravity',
+        recentPeers: '最近联系的 AGY 会话',
+        noPeers: '暂无联系记录',
+        onlineRelays: '在线中继',
+        noRelays: '暂无在线中继',
+        surface_app: '应用',
+        surface_cli: '命令行',
+        surface_ide: 'IDE',
+        triggerOff: '外部控制',
+        triggerOn: '外部已授权',
+        panelTitle: '当前会话的外部控制授权',
+        bridgeOffHint: '全局桥接尚未开启。请先到「设置 → 外部会话控制桥」开启总开关。',
+        ineligibleHint: '只有普通未归档的主会话允许外部控制（不支持 subagent 或已归档会话）。',
+        authorizedStatus: '已授权外部控制（持续有效，直到你手动撤销）',
+        unauthorizedStatus: '未授权（外部 MCP 无法看到或操作本会话）',
+        authorizeBtn: '显式授权本会话',
+        revokeBtn: '撤销本会话授权',
+        allowApproval: '允许外部代为审批工具调用与交互提问',
+        scopeHint: '仅授权会话对外部可见；外部可默认 steer 发指令、读取输出、中止失控回合及处理审批，但不能新建会话。',
+        globalEnable: '启用私有 Unix Socket 桥接',
+        globalEnableHint: '仅监听本机私有 Unix 套接字（0700 目录 / 0600 套接字），不开放任何 TCP 端口。关闭或卸载立即断开。',
+        enableBridge: '开启桥接',
+        disableBridge: '关闭桥接',
+        statusListening: '已监听',
+        statusStopped: '已停止',
+        socketLabel: '私有套接字路径',
+        endpointLabel: 'Endpoint 文件路径',
+        tokenLabel: '当前桥接 Token',
+        tokenSet: '已配置',
+        pushTitle: '推送到 Antigravity 会话',
+        pushStart: '立即启用全局推送',
+        pushStop: '立即关闭全局推送',
+        rowStart: '立即使用全局设置',
+        rowStop: '立即关闭本会话推送',
+        switchHint: '开关立即生效，仅使用已保存的设置，不会保存下方草稿。',
+        appliedEnabled: '推送总开关',
+        appliedMode: '已保存的传输方式',
+        onValue: '已开启',
+        offValue: '已关闭',
+        pausedLabel: '暂停的投递渠道',
+        yesValue: '是',
+        noValue: '否',
+        CONNECT_UNAVAILABLE: 'agentapi 未能建立连接，消息尚未投递。',
+        LEASE_UNUSED: 'sidecar 未打开投递通道，租约已过期。消息尚未投递。',
+        pushHint: '启用后可将所选通知发回派单的 AGY 会话。replyTo 指定原会话；使用原路回推无需填写全局或逐会话的静态目标。',
+        pushMode: '传输方式',
+        direct: '直连（direct）',
+        sidecar: '伴随进程（sidecar）',
+        transportHint: '直连需要 DSH 继承 AGY 环境。独立启动的桌面端请选择 sidecar，并在目标 AGY 环境中启动它。',
+        agentapiPath: 'agentapi 可执行文件路径（以 / 或 ~/ 开头）',
+        defaultConversationId: '默认静态 AGY 目标 ID（可选）',
+        eventsLabel: '推送事件',
+        turnEnd: '回合结束',
+        approvalRequest: '审批请求',
+        questionRequest: '交互提问',
+        sessionPush: '本会话推送',
+        inherit: '使用全局设置',
+        off: '关闭本会话推送',
+        conversationId: '本会话的静态 AGY 目标 ID（可选）',
+        idFormat: '最多 128 个字符，以英文字母或数字开头，其余可用英文字母、数字、点、下划线、冒号或连字符。',
+        pushSave: '保存推送设置',
+        pushDiscard: '放弃草稿',
+        pushSaved: '推送设置已保存。',
+        pushFailed: '推送设置未保存。请检查配置和会话授权后重试。',
+        pushReady: '此会话允许原路回推。能否投递取决于对应的 AGY 连接。',
+        pushNotReady: '此会话不允许原路回推。请检查桥接、推送和会话开关。',
+        sidecarTitle: 'AGY sidecar 配置（sidecar.json）',
+        sidecarHint: '将片段保存到 ~/.gemini/config/sidecars/dsh-external-bridge-push/sidecar.json，然后在 AGY 的 Automations → Sidecars 中手动启用。无需复制任何密钥。',
+        copyFailed: '未能复制。请手动复制下方片段。',
+        pushStatus: '推送状态',
+        queueLength: '队列长度',
+        backoffUntil: '退避至',
+        lastSuccessAt: '最近成功',
+        lastError: '最近错误',
+        INVALID_JOB: 'agentapi 路径、目标、标题或消息无效。',
+        MISSING_ENV: '可能缺少 ANTIGRAVITY_LS_ADDRESS 或 ANTIGRAVITY_CSRF_TOKEN。请在 Antigravity 中启动 sidecar，不要复制认证值。',
+        CLI_NOT_FOUND: '找不到 agentapi。请检查可执行文件路径。',
+        CLI_DENIED: '没有执行 agentapi 的权限。',
+        SPAWN_BUSY: '本机资源不足，agentapi 未能启动。',
+        CLI_FAILED: 'agentapi 返回错误，无法确认是否已投递。',
+        DELIVERY_UNKNOWN: '无法确定是否已投递，请先检查目标会话再重发。',
+        ABORTED: '已取消投递。已被接收的消息无法撤回。',
+        CURSOR_UNAVAILABLE: '推送游标不可用。',
+        CURSOR_FULL: '推送游标已达容量上限。',
+        QUEUE_FULL: '推送队列已满。',
+        recent: '最近投递',
+        pushEmpty: '暂无投递记录。',
+        sent: '已发送',
+        retry: '待重试',
+        failed: '失败',
+        cancelled: '已取消',
+        dropped: '已丢弃',
+        auditOk: '成功',
+        auditDenied: '拒绝',
+        approval: '审批',
+        question: '提问',
+        tokenUnset: '尚未生成（开启桥接后自动生成）',
+        rotateToken: '轮换 Token',
+        rotateHint: '轮换后立即写入 0600 独立文件，旧 Token 立刻失效，MCP 无需重启。',
+        mcpTitle: 'Antigravity MCP 配置（mcp_config.json）',
+        mcpHint: '不含明文密钥；复制到 ~/.gemini/config/mcp_config.json 即可让 Antigravity 接入。',
+        copy: '复制配置',
+        copied: '已复制',
+        sessionsTitle: '已显式授权的会话',
+        sessionsEmpty: '暂无已授权会话。请在目标会话顶栏点击「外部控制」进行逐会话授权。',
+        revokeAll: '一键撤销全部授权',
+        revokeOne: '撤销',
+        approvalAllowed: '允许代审',
+        approvalDenied: '禁止代审',
+        pendingTitle: '当前挂起的审批 / 提问',
+        pendingNone: '无挂起项',
+        auditTitle: '最近外部调用审计',
+        auditEmpty: '暂无外部调用记录。',
+        refresh: '刷新',
+        close: '关闭',
+        loading: '正在读取状态…',
+        error: '操作失败',
+        status_running: '运行中',
+        status_idle: '空闲',
+        status_persisted: '已休眠',
+      },
+      en: {
+        nav: 'External session bridge',
+        headerDesc: 'Allow a local MCP client to steer, cancel, inspect, and approve explicitly authorized DSH sessions. Never creates new sessions.',
+        badgePrefix: 'From external MCP',
+        agyBadge: 'From Antigravity',
+        recentPeers: 'Recent AGY conversations',
+        noPeers: 'No recent contacts',
+        onlineRelays: 'Online relays',
+        noRelays: 'No relays online',
+        surface_app: 'App',
+        surface_cli: 'CLI',
+        surface_ide: 'IDE',
+        triggerOff: 'External',
+        triggerOn: 'External ON',
+        panelTitle: 'External control for this session',
+        bridgeOffHint: 'Global bridge is currently off. Enable it under Settings → External session bridge.',
+        ineligibleHint: 'Only ordinary non-archived sessions can be authorized (subagents and archived sessions are blocked).',
+        authorizedStatus: 'Authorized for external control (persists until manually revoked)',
+        unauthorizedStatus: 'Not authorized (invisible and unreachable to external MCP)',
+        authorizeBtn: 'Authorize this session',
+        revokeBtn: 'Revoke authorization',
+        allowApproval: 'Allow external agent to decide tool approvals & questions',
+        scopeHint: 'Only authorized sessions are visible. External MCP defaults to steer, may cancel runaway turns and resolve approvals, and can never create new sessions.',
+        globalEnable: 'Enable private Unix socket bridge',
+        globalEnableHint: 'Listens only on a private local Unix socket (0700 dir / 0600 socket) with no TCP ports. Disabling closes immediately.',
+        enableBridge: 'Enable bridge',
+        disableBridge: 'Disable bridge',
+        statusListening: 'Listening',
+        statusStopped: 'Stopped',
+        socketLabel: 'Private socket path',
+        endpointLabel: 'Endpoint file path',
+        tokenLabel: 'Bridge token',
+        tokenSet: 'Configured',
+        pushTitle: 'Push to an Antigravity conversation',
+        pushStart: 'Enable global push now',
+        pushStop: 'Disable global push now',
+        rowStart: 'Use global settings now',
+        rowStop: 'Disable push for this session now',
+        switchHint: 'Switches apply immediately using saved settings. Changes below remain drafts.',
+        appliedEnabled: 'Global push switch',
+        appliedMode: 'Applied transport',
+        onValue: 'On',
+        offValue: 'Off',
+        pausedLabel: 'Paused delivery channels',
+        yesValue: 'Yes',
+        noValue: 'No',
+        CONNECT_UNAVAILABLE: 'agentapi could not connect. The message was not delivered.',
+        LEASE_UNUSED: 'The lease expired before the sidecar opened the delivery channel. The message was not delivered.',
+        pushHint: 'Send selected notifications back to the originating AGY conversation identified by replyTo. Neither a global nor a per-session static destination is required for replies.',
+        pushMode: 'Transport',
+        direct: 'Direct',
+        sidecar: 'Sidecar',
+        transportHint: 'Direct requires DSH to inherit the AGY environment. For a standalone desktop, choose sidecar and start it in the target AGY environment.',
+        agentapiPath: 'agentapi executable path (starting with / or ~/)',
+        defaultConversationId: 'Default static AGY destination ID (optional)',
+        eventsLabel: 'Events to send',
+        turnEnd: 'Turn ended',
+        approvalRequest: 'Approval request',
+        questionRequest: 'Question request',
+        sessionPush: 'Push for this session',
+        inherit: 'Use global settings',
+        off: 'Off for this session',
+        conversationId: 'Static AGY destination ID for this session (optional)',
+        idFormat: 'Up to 128 characters. Start with an ASCII letter or number; dots, underscores, colons and hyphens are also allowed after it.',
+        pushSave: 'Save push settings',
+        pushDiscard: 'Discard changes',
+        pushSaved: 'Push settings saved.',
+        pushFailed: 'Push settings were not saved. Check the configuration and session authorization, then retry.',
+        pushReady: 'Replies to the originating AGY conversation are permitted. Delivery depends on a matching AGY connection.',
+        pushNotReady: 'Replies are disabled for this session. Check the bridge, push and session switches.',
+        sidecarTitle: 'AGY sidecar config (sidecar.json)',
+        sidecarHint: 'Save this snippet to ~/.gemini/config/sidecars/dsh-external-bridge-push/sidecar.json, then enable it manually under AGY Automations → Sidecars. No secrets are needed in the file.',
+        copyFailed: 'Copy failed. Select and copy the snippet below.',
+        pushStatus: 'Push status',
+        queueLength: 'Queue length',
+        backoffUntil: 'Backoff until',
+        lastSuccessAt: 'Last success',
+        lastError: 'Last error',
+        INVALID_JOB: 'Invalid agentapi path, destination, title or message.',
+        MISSING_ENV: 'ANTIGRAVITY_LS_ADDRESS or ANTIGRAVITY_CSRF_TOKEN may be missing. Start the sidecar from Antigravity; do not copy credentials.',
+        CLI_NOT_FOUND: 'agentapi executable not found. Check its configured path.',
+        CLI_DENIED: 'Permission to execute agentapi was denied.',
+        SPAWN_BUSY: 'Local resources unavailable before agentapi started.',
+        CLI_FAILED: 'agentapi returned an error. Delivery was not confirmed.',
+        DELIVERY_UNKNOWN: 'Delivery outcome unknown. Check the destination before resending.',
+        ABORTED: 'Delivery cancelled. An already accepted message cannot be recalled.',
+        CURSOR_UNAVAILABLE: 'Push cursor unavailable.',
+        CURSOR_FULL: 'Push cursor capacity reached.',
+        QUEUE_FULL: 'Push queue is full.',
+        recent: 'Recent deliveries',
+        pushEmpty: 'No deliveries yet.',
+        sent: 'Sent',
+        retry: 'Retry scheduled',
+        failed: 'Failed',
+        cancelled: 'Cancelled',
+        dropped: 'Dropped',
+        auditOk: 'OK',
+        auditDenied: 'Denied',
+        approval: 'Approval',
+        question: 'Question',
+        tokenUnset: 'Not generated yet (created on enable)',
+        rotateToken: 'Rotate token',
+        rotateHint: 'Writes a new 0600 token file immediately; old tokens stop working at once.',
+        mcpTitle: 'Antigravity MCP config (mcp_config.json)',
+        mcpHint: 'Contains no plaintext secret; add to ~/.gemini/config/mcp_config.json.',
+        copy: 'Copy config',
+        copied: 'Copied',
+        sessionsTitle: 'Explicitly authorized sessions',
+        sessionsEmpty: 'No authorized sessions yet. Open a session and click "External" in its header to authorize it.',
+        revokeAll: 'Revoke all sessions',
+        revokeOne: 'Revoke',
+        approvalAllowed: 'Approvals ON',
+        approvalDenied: 'Approvals OFF',
+        pendingTitle: 'Pending approvals / questions',
+        pendingNone: 'None',
+        auditTitle: 'Recent external audit log',
+        auditEmpty: 'No external calls recorded yet.',
+        refresh: 'Refresh',
+        close: 'Close',
+        loading: 'Loading status…',
+        error: 'Operation failed',
+        status_running: 'Running',
+        status_idle: 'Idle',
+        status_persisted: 'Persisted',
+      },
+    };
+
+    const css = `
+.eb-root{color:var(--dsw-alias-label-primary);max-width:760px;font-size:13px;line-height:1.6;display:flex;flex-direction:column;gap:14px}
+.eb-root *{box-sizing:border-box}
+.eb-root{overflow-wrap:anywhere}
+.eb-form,.eb-field{display:grid;gap:6px;min-width:0}
+.eb-form{border:0;margin:0;padding:0;gap:10px}
+.eb-field input,.eb-field select{width:100%;min-width:0;padding:6px 8px;border-radius:6px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit}
+.eb-events{display:flex;gap:12px;flex-wrap:wrap;min-width:0;margin:0;border:1px solid var(--dsw-alias-border-l1);border-radius:8px}
+.eb-row.eb-start{justify-content:flex-start}
+.eb-stats{display:grid;gap:8px 16px;grid-template-columns:repeat(auto-fit,minmax(min(140px,100%),1fr));margin:0}
+.eb-stats dd{margin:0}
+.eb-card{border:1px solid var(--dsw-alias-border-l1);border-radius:12px;padding:16px;background:var(--dsw-alias-bg-layer-1);display:flex;flex-direction:column;gap:10px}
+.eb-row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.eb-title{margin:0;font-size:15px;font-weight:600}
+.eb-muted{color:var(--dsw-alias-label-secondary);font-size:12px;margin:0}
+.eb-code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;overflow-wrap:anywhere;background:var(--dsw-alias-bg-base);border:1px solid var(--dsw-alias-border-l1);border-radius:8px;padding:8px 10px;margin:0;white-space:pre-wrap}
+.eb-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:32px;padding:4px 12px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;cursor:pointer}
+.eb-btn:hover:not(:disabled){background:var(--dsw-alias-bg-layer-2)}
+.eb-btn:disabled{opacity:.45;cursor:not-allowed}
+.eb-btn-primary{border-color:var(--dsw-alias-brand-primary);font-weight:600}
+.eb-btn-danger{border-color:var(--dsw-alias-state-error-primary);color:var(--dsw-alias-state-error-primary)}
+.eb-pill{display:inline-flex;align-items:center;gap:6px;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-base)}
+.eb-dot{width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-label-secondary)}
+.eb-pill[data-on=true] .eb-dot{background:var(--dsw-alias-state-success-primary)}
+.eb-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+.eb-item{border:1px solid var(--dsw-alias-border-l1);border-radius:8px;padding:10px;background:var(--dsw-alias-bg-base);display:flex;flex-direction:column;gap:6px}
+.eb-alert{color:var(--dsw-alias-state-error-primary);font-size:12px;margin:0}
+.eb-check{display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer}
+`;
+
+    async function apiFetch(path, options = {}) {
+      const res = await fetch(`${API}${path}`, {
+        credentials: 'same-origin',
+        cache: 'no-store',
+        ...options,
+        headers: {
+          accept: 'application/json',
+          ...(options.body ? { 'content-type': 'application/json' } : {}),
+          ...(options.headers ?? {}),
+        },
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data || data.ok !== true) {
+        throw new Error(data?.error || `HTTP ${res.status}`);
+      }
+      return data;
+    }
+
+    function senderId(source) {
+      const id = source?.senderConversationId;
+      return source?.kind === SOURCE && typeof id === 'string' && id.length > 0 && id.length <= 128
+        && /^[a-z0-9]/i.test(id) && !/[^a-z0-9._:-]/i.test(id) ? id : null;
+    }
+
+    function displayedContent({ source, content }) {
+      const id = senderId(source);
+      if (!id || !Array.isArray(content)) return content;
+      const i = content.findIndex(block => block?.type === 'text');
+      const text = content[i]?.text;
+      const prefix = `[From Antigravity: ${id}]\n\n`;
+      if (typeof text !== 'string' || !text.startsWith(prefix)) return content;
+      const displayed = content.slice();
+      displayed[i] = { ...content[i], text: text.slice(prefix.length) };
+      return displayed;
+    }
+
+    function surfaceName(surface, t) {
+      return ['app', 'cli', 'ide'].includes(surface) ? t(`surface_${surface}`) : '';
+    }
+
+    function RecentPeers({ peers, t }) {
+      if (!peers) return null;
+      return h('details', { style: { fontSize: 12, overflowWrap: 'anywhere' } },
+        h('summary', null, `${t('recentPeers')} (${peers.length})`),
+        peers.length === 0 ? h('p', null, t('noPeers')) : h('ul', null, peers.slice(0, 5).map(p =>
+          h('li', { key: p.conversationId }, [p.title, p.conversationId, surfaceName(p.surface, t),
+            Number.isFinite(p.lastAt) && new Date(p.lastAt).toLocaleString()].filter(Boolean).join(' · ')))));
+    }
+
+    const chatEventDefinition = {
+      kind: 'external-bridge-input',
+      target: 'chat',
+      match(event) {
+        return event.type === 'user/message' && event.surfaceOp === 'append' && event.data?.source?.kind === SOURCE
+          ? { id: String(event.data.id), role: 'start', exclusive: true }
+          : null;
+      },
+      start(_context, match) {
+        const event = match.event;
+        return {
+          kind: 'user',
+          messageId: event.data.id,
+          seq: event.seq,
+          time: event.time,
+          content: displayedContent(event.data),
+          source: event.data.source,
+        };
+      },
+      update(context) { return context.state; },
+      buildViewNode(context) {
+        if (!context.state) return null;
+        const location = context.start?.location ?? context.matches[0]?.location ?? { kind: 'unresolved' };
+        return {
+          key: context.key,
+          id: context.id,
+          target: 'chat',
+          kind: 'user',
+          anchorSeq: context.state.seq,
+          location,
+          visibility: 'visible',
+          groupTree: location.kind === 'step' && location.step.step === 1 ? 'exchange' : 'input',
+          data: context.state,
+        };
+      },
+    };
+
+    function formatTime(ms) {
+      try {
+        return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      } catch {
+        return '';
+      }
+    }
+
+    function SessionHeaderControl({ sessionId, t }) {
+      const [open, setOpen] = React.useState(false);
+      const [info, setInfo] = React.useState(null);
+      const [busy, setBusy] = React.useState(false);
+      const [error, setError] = React.useState('');
+      const [position, setPosition] = React.useState(null);
+      const triggerRef = React.useRef(null);
+      const panelRef = React.useRef(null);
+      const aliveRef = React.useRef(true);
+      const busyRef = React.useRef(false);
+      const panelId = React.useId();
+
+      const refresh = React.useCallback(async () => {
+        if (!sessionId) return;
+        try {
+          const data = await apiFetch(`/session?sessionId=${encodeURIComponent(sessionId)}`);
+          if (aliveRef.current) {
+            setInfo(data);
+            setError('');
+          }
+        } catch (err) {
+          if (aliveRef.current) setError(err.message || t('error'));
+        }
+      }, [sessionId]);
+
+      React.useEffect(() => {
+        aliveRef.current = true;
+        void refresh();
+        return () => { aliveRef.current = false; };
+      }, [refresh]);
+
+      React.useEffect(() => {
+        if (!open) return;
+        function reposition() {
+          if (!triggerRef.current) return;
+          const rect = triggerRef.current.getBoundingClientRect();
+          const width = Math.min(360, Math.max(240, window.innerWidth - 16));
+          const top = Math.min(Math.max(8, rect.bottom + 6), Math.max(8, window.innerHeight - 180));
+          const left = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8));
+          setPosition({ left, top, width });
+        }
+        function onPointerDown(event) {
+          if (!panelRef.current?.contains(event.target) && !triggerRef.current?.contains(event.target)) {
+            setOpen(false);
+          }
+        }
+        function onKeyDown(event) {
+          if (event.key === 'Escape') {
+            event.preventDefault();
+            setOpen(false);
+            triggerRef.current?.focus();
+          }
+        }
+        reposition();
+        void refresh();
+        window.addEventListener('resize', reposition);
+        document.addEventListener('pointerdown', onPointerDown);
+        document.addEventListener('keydown', onKeyDown);
+        return () => {
+          window.removeEventListener('resize', reposition);
+          document.removeEventListener('pointerdown', onPointerDown);
+          document.removeEventListener('keydown', onKeyDown);
+        };
+      }, [open, refresh]);
+
+      const mutate = async (payload) => {
+        if (busyRef.current || !sessionId) return;
+        busyRef.current = true;
+        setBusy(true);
+        setError('');
+        try {
+          await apiFetch('/sessions/authorize', {
+            method: 'POST',
+            body: JSON.stringify({ sessionId, ...payload }),
+          });
+          await refresh();
+        } catch (err) {
+          if (aliveRef.current) setError(err.message || t('error'));
+        } finally {
+          busyRef.current = false;
+          if (aliveRef.current) setBusy(false);
+        }
+      };
+
+      const authorized = info?.authorized === true;
+      return h(React.Fragment, null,
+        h('button', {
+          ref: triggerRef,
+          type: 'button',
+          'aria-expanded': open,
+          'aria-controls': panelId,
+          'aria-haspopup': 'dialog',
+          onClick: () => setOpen((v) => !v),
+          style: {
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 6,
+            padding: '4px 8px',
+            border: authorized ? '1px solid var(--dsw-alias-state-success-primary)' : 0,
+            borderRadius: 6,
+            background: authorized ? 'var(--dsw-alias-bg-layer-2)' : 'transparent',
+            color: authorized ? 'var(--dsw-alias-state-success-primary)' : 'var(--dsw-alias-label-secondary)',
+            font: 'inherit',
+            fontSize: 12,
+            whiteSpace: 'nowrap',
+            cursor: 'pointer',
+          },
+        },
+        h('span', { 'aria-hidden': true }, authorized ? '●' : '○'),
+        h('span', null, t(authorized ? 'triggerOn' : 'triggerOff'))),
+        open && position && createPortal(
+          h('section', {
+            id: panelId,
+            ref: panelRef,
+            role: 'dialog',
+            tabIndex: -1,
+            'aria-label': t('panelTitle'),
+            style: {
+              position: 'fixed',
+              zIndex: 1100,
+              left: position.left,
+              top: position.top,
+              width: position.width,
+              maxHeight: `calc(100vh - ${position.top + 8}px)`, overflowY: 'auto',
+              boxSizing: 'border-box',
+              padding: 14,
+              borderRadius: 12,
+              background: 'var(--dsw-alias-bg-overlay, var(--dsw-alias-bg-layer-2))',
+              border: '1px solid var(--dsw-alias-border-l1)',
+              color: 'var(--dsw-alias-label-primary)',
+              fontSize: 13,
+              lineHeight: 1.5,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10,
+              boxShadow: '0 10px 28px rgba(0,0,0,.2)',
+            },
+          },
+          h('strong', null, t('panelTitle')),
+          !info && !error && h('div', { style: { color: 'var(--dsw-alias-label-secondary)' } }, t('loading')),
+          info && !info.enabled && h('div', { style: { color: 'var(--dsw-alias-state-warn-primary)', fontSize: 12 } }, t('bridgeOffHint')),
+          info && !info.eligible && h('div', { style: { color: 'var(--dsw-alias-state-error-primary)', fontSize: 12 } }, t('ineligibleHint')),
+          info && info.eligible && h(React.Fragment, null,
+            h('div', { style: { fontSize: 12, color: authorized ? 'var(--dsw-alias-state-success-primary)' : 'var(--dsw-alias-label-secondary)' } },
+              t(authorized ? 'authorizedStatus' : 'unauthorizedStatus')),
+            authorized && info.sessionPush && h('div', { style: { fontSize: 12 } }, t(info.pushEnabled ? 'pushReady' : 'pushNotReady')),
+            authorized && h(RecentPeers, { peers: info.recentPeers, t }),
+            authorized && h('label', { style: { display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: 'pointer' } },
+              h('input', {
+                type: 'checkbox',
+                checked: info.allowApproval === true,
+                disabled: busy,
+                onChange: (e) => mutate({ authorized: true, requireAuthorized: true, allowApproval: e.target.checked }),
+              }),
+              h('span', null, t('allowApproval'))),
+            h('div', { style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, t('scopeHint')),
+            h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
+              h('button', {
+                type: 'button',
+                disabled: busy,
+                onClick: () => mutate({ authorized: !authorized, allowApproval: authorized ? undefined : true }),
+                style: {
+                  padding: '6px 12px',
+                  borderRadius: 8,
+                  border: `1px solid ${authorized ? 'var(--dsw-alias-state-error-primary)' : 'var(--dsw-alias-brand-primary)'}`,
+                  background: 'var(--dsw-alias-bg-base)',
+                  color: authorized ? 'var(--dsw-alias-state-error-primary)' : 'var(--dsw-alias-label-primary)',
+                  font: 'inherit',
+                  fontSize: 12,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                },
+              }, t(authorized ? 'revokeBtn' : 'authorizeBtn')),
+              h('button', {
+                type: 'button',
+                onClick: () => setOpen(false),
+                style: {
+                  padding: '6px 10px',
+                  borderRadius: 8,
+                  border: '1px solid var(--dsw-alias-border-l2)',
+                  background: 'transparent',
+                  color: 'var(--dsw-alias-label-secondary)',
+                  font: 'inherit',
+                  fontSize: 12,
+                  cursor: 'pointer',
+                },
+              }, t('close')))),
+          error && h('div', { role: 'alert', style: { color: 'var(--dsw-alias-state-error-primary)', fontSize: 12 } }, error)),
+          document.body));
+    }
+
+    const pushEvents = ['turnEnd', 'approvalRequest', 'questionRequest'];
+
+    function PushForm({ t, settings, sessionId, busy, post }) {
+      const [draft, setDraft] = React.useState(null);
+      const [notice, setNotice] = React.useState('');
+      // Overlay only edited fields: polling still updates everything else.
+      const values = { ...settings, ...draft };
+      const events = { ...settings.events, ...draft?.events };
+      function change(patch) {
+        setDraft((prev) => ({ ...prev, ...patch }));
+        setNotice('');
+      }
+      async function save(e) {
+        e.preventDefault();
+        if (!draft || busy) return;
+        const ok = sessionId
+          ? await post('/sessions/push', { sessionId, conversationId: values.conversationId })
+          : await post('/push/config', { ...draft, ...(draft.events && { events }) });
+        if (ok) setDraft(null);
+        setNotice(ok ? 'pushSaved' : 'pushFailed');
+      }
+      function field(key, control) {
+        return h('label', { className: 'eb-field' }, t(key), control);
+      }
+      function text(key, extra = {}) {
+        return field(key, h('input', { type: 'text', name: key, spellCheck: false, autoComplete: 'off',
+          value: values[key] ?? '', onChange: (e) => change({ [key]: e.target.value }), ...extra }));
+      }
+      function check(key, checked, onChange) {
+        return h('label', { key, className: 'eb-check' }, h('input', {
+          type: 'checkbox', name: key, checked: !!checked, onChange: (e) => onChange(e.target.checked),
+        }), t(key));
+      }
+      const enabled = sessionId ? settings.mode === 'inherit' : settings.enabled;
+      async function toggle() {
+        setNotice('');
+        const ok = sessionId
+          ? await post('/sessions/push', { sessionId, mode: enabled ? 'off' : 'inherit' })
+          : await post('/push/config', { enabled: !enabled });
+        if (!ok) setNotice('pushFailed');
+      }
+      const mode = !sessionId && field('pushMode', h('select', {
+        name: 'mode', value: values.mode, onChange: (e) => change({ mode: e.target.value }),
+      }, ['direct', 'sidecar'].map((m) => h('option', { key: m, value: m }, t(m)))));
+      return h('form', { onSubmit: save, 'aria-label': t(sessionId ? 'sessionPush' : 'pushTitle') },
+        h('fieldset', { className: 'eb-form', disabled: busy },
+          h('div', { className: 'eb-row eb-start' },
+            sessionId && h('span', null, t('sessionPush') + ': ' + t(settings.mode)),
+            h('button', { type: 'button', name: 'pushSwitch', className: 'eb-btn', onClick: toggle },
+              t(sessionId ? (enabled ? 'rowStop' : 'rowStart') : (enabled ? 'pushStop' : 'pushStart')))),
+          h('p', { className: 'eb-muted' }, t('switchHint')),
+          mode,
+          !sessionId && h('p', { className: 'eb-muted' }, t('transportHint')),
+          !sessionId && text('agentapiPath', { maxLength: 1024 }),
+          text(sessionId ? 'conversationId' : 'defaultConversationId', { maxLength: 128, pattern: '[A-Za-z0-9][A-Za-z0-9._:\\-]{0,127}', title: t('idFormat') }),
+          !sessionId && h('fieldset', { className: 'eb-events' }, h('legend', null, t('eventsLabel')),
+            pushEvents.map((key) => check(key, events[key], (checked) => change({ events: { ...draft?.events, [key]: checked } })))),
+          h('div', { className: 'eb-row eb-start' },
+            h('button', { type: 'submit', disabled: !draft, className: 'eb-btn eb-btn-primary' }, t('pushSave')),
+            draft && h('button', { type: 'button', className: 'eb-btn', onClick: () => { setDraft(null); setNotice(''); } }, t('pushDiscard')))),
+        notice && h('p', { role: notice === 'pushFailed' ? 'alert' : 'status', className: notice === 'pushFailed' ? 'eb-alert' : 'eb-muted' }, t(notice)));
+    }
+
+    function PushStatus({ t, status, push }) {
+      const time = (at) => Number.isFinite(at) ? new Date(at).toLocaleString() : '—';
+      const relays = (status.relays ?? []).filter(r => r.count > 0 && surfaceName(r.surface, t));
+      const paused = (status.pausedChannels ?? []).map(c => c === 'direct' ? t('direct') : surfaceName(c, t)).filter(Boolean);
+      return h('section', { className: 'eb-card' },
+        h('h3', { className: 'eb-title' }, t('pushStatus')),
+        h('dl', { className: 'eb-stats' }, [
+          ['appliedEnabled', t(push.enabled ? 'onValue' : 'offValue')], ['appliedMode', t(push.mode)],
+          ['onlineRelays', relays.length ? relays.map(r => surfaceName(r.surface, t) + ': ' + r.count).join(' · ') : t('noRelays')],
+          ['pausedLabel', paused.join(' · ') || t(status.paused ? 'yesValue' : 'noValue')], ['queueLength', status.queueLength], ['backoffUntil', time(status.backoffUntil)],
+          ['lastSuccessAt', time(status.lastSuccessAt)], ['lastError', status.lastErrorCode && Object.hasOwn(dictionaries.en, status.lastErrorCode)
+            ? t(status.lastErrorCode) : status.lastError || '—'],
+        ].map(([key, value]) => h('div', { key }, h('dt', { className: 'eb-muted' }, t(key)), h('dd', null, value)))),
+        h('strong', null, t('recent')),
+        status.recent.length === 0 ? h('p', { className: 'eb-muted' }, t('pushEmpty'))
+          : h('ul', { className: 'eb-list' }, status.recent.slice(0, 20).map((e, i) => h('li', { key: `${e.at}-${i}`, className: 'eb-muted' },
+            `${time(e.at)} · ${e.sessionId} · ${t(e.type)} · ${t(e.status)}`))));
+    }
+
+    function ConfigSnippet({ t, title, hint, snippet }) {
+      const [feedback, setFeedback] = React.useState('');
+      const text = typeof snippet === 'string' ? snippet : JSON.stringify(snippet, null, 2);
+      async function copy() {
+        try {
+          await navigator.clipboard.writeText(text);
+          setFeedback('copied');
+        } catch {
+          setFeedback('copyFailed');
+        }
+      }
+      return h('section', { className: 'eb-card' }, h('div', { className: 'eb-row' },
+        h('div', null, h('h3', { className: 'eb-title' }, t(title)), h('p', { className: 'eb-muted' }, t(hint))),
+        h('button', { type: 'button', className: 'eb-btn', disabled: !text, onClick: copy }, t('copy'))),
+        h('pre', { className: 'eb-code' }, text), feedback && h('p', { role: 'status', className: 'eb-muted' }, t(feedback)));
+    }
+
+    function SettingsPanel({ ctx, t }) {
+      React.useSyncExternalStore((fn) => ctx.locale.subscribe(fn), () => ctx.locale.getSnapshot());
+      const [data, setData] = React.useState(null);
+      const [busy, setBusy] = React.useState(false);
+      const [error, setError] = React.useState('');
+      const requestSeq = React.useRef(0);
+      const aliveRef = React.useRef(true);
+      const busyRef = React.useRef(false);
+
+      const load = React.useCallback(async () => {
+        if (busyRef.current) return;
+        const seq = ++requestSeq.current;
+        try {
+          const next = await apiFetch('/status');
+          if (aliveRef.current && seq === requestSeq.current) {
+            setData(next);
+            setError('');
+          }
+        } catch (err) {
+          if (aliveRef.current && seq === requestSeq.current) setError(err.message || t('error'));
+        }
+      }, []);
+
+      React.useEffect(() => {
+        aliveRef.current = true;
+        void load();
+        const timer = setInterval(() => {
+          if (document.visibilityState !== 'hidden') void load();
+        }, 5000);
+        return () => {
+          aliveRef.current = false;
+          clearInterval(timer);
+        };
+      }, [load]);
+
+      const post = async (path, body = {}) => {
+        if (busyRef.current) return false;
+        ++requestSeq.current; // Ignore a status poll started before this mutation.
+        busyRef.current = true;
+        setBusy(true);
+        setError('');
+        try {
+          const next = await apiFetch(path, { method: 'POST', body: JSON.stringify(body) });
+          if (aliveRef.current) setData(next);
+          return true;
+        } catch (err) {
+          if (aliveRef.current) setError(err.message || t('error'));
+          return false;
+        } finally {
+          busyRef.current = false;
+          if (aliveRef.current) setBusy(false);
+        }
+      };
+
+      const tokenText = t(data?.tokenConfigured ? 'tokenSet' : 'tokenUnset');
+
+      return h('div', { className: 'eb-root' },
+        h('style', null, css),
+        h('div', { className: 'eb-row' },
+          h('div', null,
+            h('h2', { style: { margin: '0 0 4px', fontSize: 20, fontWeight: 600 } }, t('nav')),
+            h('p', { className: 'eb-muted' }, t('headerDesc'))),
+          h('div', { className: 'eb-row' },
+            data && h('span', { className: 'eb-pill', 'data-on': String(data.listening === true) },
+              h('span', { className: 'eb-dot', 'aria-hidden': true }),
+              t(data.listening ? 'statusListening' : 'statusStopped')),
+            h('button', { type: 'button', className: 'eb-btn', disabled: busy, onClick: () => void load() }, t('refresh')))),
+        error && h('p', { className: 'eb-alert', role: 'alert' }, error),
+        !data && !error && h('p', { className: 'eb-muted' }, t('loading')),
+        data && h(React.Fragment, null,
+          h('section', { className: 'eb-card' },
+            h('div', { className: 'eb-row' },
+              h('div', null,
+                h('h3', { className: 'eb-title' }, t('globalEnable')),
+                h('p', { className: 'eb-muted' }, t('globalEnableHint'))),
+              h('button', {
+                type: 'button',
+                className: `eb-btn ${data.enabled ? 'eb-btn-danger' : 'eb-btn-primary'}`,
+                disabled: busy,
+                onClick: () => post('/toggle', { enabled: !data.enabled }),
+              }, t(data.enabled ? 'disableBridge' : 'enableBridge'))),
+            data.serverError && h('p', { className: 'eb-alert', role: 'alert' }, data.serverError),
+            h('div', null,
+              h('p', { className: 'eb-muted' }, t('socketLabel')),
+              h('pre', { className: 'eb-code' }, data.socketPath)),
+            h('div', null,
+              h('p', { className: 'eb-muted' }, t('endpointLabel')),
+              h('pre', { className: 'eb-code' }, data.endpointPath)),
+            h('div', { className: 'eb-row' },
+              h('div', null,
+                h('p', { className: 'eb-muted' }, `${t('tokenLabel')}: ${tokenText}`),
+                h('p', { className: 'eb-muted' }, t('rotateHint'))),
+              h('button', { type: 'button', className: 'eb-btn', disabled: busy, onClick: () => post('/token/rotate') }, t('rotateToken')))),
+
+          h(ConfigSnippet, { t, title: 'mcpTitle', hint: 'mcpHint', snippet: data.mcpConfigSnippet }),
+          data.push && h('section', { className: 'eb-card' },
+            h('h3', { className: 'eb-title' }, t('pushTitle')),
+            h('p', { className: 'eb-muted' }, t('pushHint')),
+            h(PushForm, { t, settings: data.push, busy, post })),
+          data.sidecarConfigSnippet && h(ConfigSnippet, { t, title: 'sidecarTitle', hint: 'sidecarHint', snippet: data.sidecarConfigSnippet }),
+          data.pushStatus && h(PushStatus, { t, status: data.pushStatus, push: data.push }),
+
+          h('section', { className: 'eb-card' },
+            h('div', { className: 'eb-row' },
+              h('h3', { className: 'eb-title' }, `${t('sessionsTitle')} (${data.authorizedSessions.length})`),
+              data.authorizedSessions.length > 0 && h('button', {
+                type: 'button',
+                className: 'eb-btn eb-btn-danger',
+                disabled: busy,
+                onClick: () => post('/sessions/revoke-all'),
+              }, t('revokeAll'))),
+            data.authorizedSessions.length === 0
+              ? h('p', { className: 'eb-muted' }, t('sessionsEmpty'))
+              : h('ul', { className: 'eb-list' },
+                data.authorizedSessions.map((item) => h('li', { key: item.sessionId, className: 'eb-item' },
+                  h('div', { className: 'eb-row' },
+                    h('div', null,
+                      h('strong', null, item.title || item.sessionId),
+                      h('div', { className: 'eb-muted' }, `${item.sessionId} · ${t(`status_${item.status}`)}`)),
+                    h('div', { className: 'eb-row' },
+                      h('label', { className: 'eb-check' },
+                        h('input', {
+                          type: 'checkbox',
+                          checked: item.allowApproval === true,
+                          disabled: busy,
+                          onChange: (e) => post('/sessions/authorize', {
+                            sessionId: item.sessionId,
+                            authorized: true,
+                            requireAuthorized: true,
+                            allowApproval: e.target.checked,
+                          }),
+                        }),
+                        t(item.allowApproval ? 'approvalAllowed' : 'approvalDenied')),
+                      h('button', {
+                        type: 'button',
+                        className: 'eb-btn eb-btn-danger',
+                        disabled: busy,
+                        onClick: () => post('/sessions/authorize', { sessionId: item.sessionId, authorized: false }),
+                      }, t('revokeOne')))),
+                  h(RecentPeers, { t, peers: item.recentPeers }),
+                  item.push && h(PushForm, { t, settings: item.push, sessionId: item.sessionId, busy, post }))))),
+
+          h('section', { className: 'eb-card' },
+            h('h3', { className: 'eb-title' }, `${t('pendingTitle')} (${(data.pending?.approvals?.length || 0) + (data.pending?.questions?.length || 0)})`),
+            (data.pending?.approvals?.length || 0) + (data.pending?.questions?.length || 0) === 0
+              ? h('p', { className: 'eb-muted' }, t('pendingNone'))
+              : h('ul', { className: 'eb-list' },
+                ...(data.pending?.approvals || []).map((item) => h('li', { key: `a-${item.approvalId}`, className: 'eb-item' },
+                  h('strong', null, `${t('approval')} · ${item.toolName}`),
+                  h('span', { className: 'eb-muted' }, `${item.sessionId.slice(0, 18)}${item.reason ? ` · ${item.reason}` : ''}`))),
+                ...(data.pending?.questions || []).map((item) => h('li', { key: `q-${item.questionRequestId}`, className: 'eb-item' },
+                  h('strong', null, `${t('question')} · ${item.questions?.length || 0}`),
+                  h('span', { className: 'eb-muted' }, item.sessionId.slice(0, 18)))))),
+
+          h('section', { className: 'eb-card' },
+            h('h3', { className: 'eb-title' }, t('auditTitle')),
+            data.audit.length === 0
+              ? h('p', { className: 'eb-muted' }, t('auditEmpty'))
+              : h('ul', { className: 'eb-list' },
+                data.audit.slice(0, 20).map((entry, idx) => h('li', { key: `${entry.at}-${idx}`, className: 'eb-muted' },
+                  `${formatTime(entry.at)} · ${t(entry.ok ? 'auditOk' : 'auditDenied')} · ${entry.action}${entry.sessionId ? ` · ${entry.sessionId.slice(0, 18)}` : ''}${entry.detail ? ` (${entry.detail})` : ''}`))))));
+    }
+
+    return {
+      inject: ['slots', 'locale', 'uiConversation'],
+      apply(ctx) {
+        ctx.effect(() => ctx.locale.register(NS, dictionaries), 'external-bridge: locale');
+        const t = ctx.locale.bind(NS);
+
+        ctx.effect(() => ctx.uiConversation.events.register(chatEventDefinition), 'external-bridge: chat event');
+
+        function ExternalMessageBadge({ matched }) {
+          React.useSyncExternalStore((fn) => ctx.locale.subscribe(fn), () => ctx.locale.getSnapshot());
+          const mode = matched?.mode === 'followup' ? 'followup' : 'steer';
+          const id = senderId(matched);
+          const label = id ? [t('agyBadge'), matched.senderTitle || id, surfaceName(matched.senderSurface, t), mode].filter(Boolean).join(' · ')
+            : t('badgePrefix') + ' · ' + mode;
+          return h('div', {
+            'data-external-bridge-source': mode,
+            title: id || undefined,
+            style: {
+              fontSize: '12px',
+              lineHeight: '18px',
+              color: 'var(--dsw-alias-brand-primary)',
+              marginBottom: '4px',
+              fontWeight: 500,
+            },
+          }, label);
+        }
+
+        ctx.slots.inject('conversation.chat.user.before', () => ctx.slots.register({
+          name: 'conversation.chat.user.before',
+          select: (owner) => (owner.kind === 'user' && owner.source?.kind === SOURCE ? owner.source : null),
+        }, ExternalMessageBadge));
+
+        ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({
+          name: 'conversation.session.header.actions',
+          id: 'external-bridge-session-auth',
+          order: 18,
+          locale: NS,
+        }, (props) => h(SessionHeaderControl, { ...props, t, key: props.sessionId })));
+
+        ctx.slots.inject('settings.section', () => ctx.slots.register({
+          name: 'settings.section',
+          id: 'external-bridge',
+          order: 78,
+          locale: NS,
+          label: () => t('nav'),
+        }, () => h(SettingsPanel, { ctx, t })));
+      },
+    };
+  },
+});
