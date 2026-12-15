@@ -220,16 +220,22 @@ export function createTitleSync({ snapshot, journal, readTitle, writeTitle }) {
     signal.throwIfAborted();
     if (row) {
       const owned = current.custom === row.applied || (row.previous !== undefined && current.custom === row.previous);
+      const priorPrefix = prefixes.find(mark => current.custom?.startsWith(mark));
       if (!owned) {
-        if (prefix) await journal.change(id, { ...row, phase: 'manual', previous: undefined });
-        else await journal.change(id, null);
-        return;
+        const stripped = priorPrefix ? current.custom.slice(priorPrefix.length) : '';
+        if (!stripped.trim() || !text(stripped) || prefixes.some(mark => stripped.startsWith(mark))) {
+          if (prefix) await journal.change(id, { ...row, phase: 'manual', previous: undefined });
+          else await journal.change(id, null);
+          return;
+        }
+        row = { original: stripped, applied: current.custom, phase: 'owned', previous: undefined };
+        await journal.change(id, row);
+        signal.throwIfAborted();
       }
       if (!prefix) {
         if (await writeTitle(id, row.original, current, signal)) await journal.change(id, null);
         return;
       }
-      const priorPrefix = prefixes.find(mark => current.custom.startsWith(mark));
       if (priorPrefix === prefix) {
         if (row.phase !== 'owned' || row.previous !== undefined) await journal.change(id, { ...row, applied: current.custom, phase: 'owned', previous: undefined });
         return;

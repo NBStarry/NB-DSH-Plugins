@@ -264,6 +264,56 @@ test('manual rename during an active dispatch survives waiting-state changes and
   assert.deepEqual(f.updates, [wait + 'Original title']);
 });
 
+test('a rename keeping the wait marker updates ownership without rewriting, then switches and restores the new title', async t => {
+  const f = await fixture(t, 'Old');
+  f.start();
+  await f.until(async () => (await f.rows())?.[0]?.phase === 'owned', 'Title was not marked');
+  assert.equal(f.custom, wait + 'Old');
+  f.custom = wait + 'New';
+  await f.until(async () => (await f.rows())?.[0]?.original === 'New', 'Marked rename was not adopted');
+  assert.deepEqual(await f.rows(), [{ id, original: 'New', applied: wait + 'New', phase: 'owned' }]);
+  assert.deepEqual(f.updates, [wait + 'Old']);
+
+  f.snapshot = active('waiting_approval');
+  await f.until(async () => {
+    const row = (await f.rows())?.[0];
+    return row?.phase === 'owned' && row.applied === input + 'New';
+  }, 'Approval did not switch the renamed title marker');
+  assert.equal(f.custom, input + 'New');
+  f.snapshot = empty;
+  await f.until(async () => (await f.rows())?.length === 0, 'Renamed title ownership was not released');
+  assert.equal(f.custom, 'New');
+  assert.deepEqual(f.updates, [wait + 'Old', input + 'New', 'New']);
+});
+
+test('the first terminal tick restores a marked rename made after the last active tick', async t => {
+  const f = await fixture(t, 'Old');
+  f.start();
+  await f.until(async () => (await f.rows())?.[0]?.phase === 'owned', 'Title was not marked');
+  const before = f.snapshots.length;
+  f.custom = wait + 'New';
+  f.snapshot = empty;
+  await f.until(async () => (await f.rows())?.length === 0, 'Terminal tick did not release the renamed title');
+  assert.deepEqual(f.snapshots.slice(before), [empty]);
+  assert.equal(f.custom, 'New');
+  assert.deepEqual(f.updates, [wait + 'Old', 'New']);
+});
+
+test('unmarked, marker-only and nested renames remain manual until terminal cleanup', { concurrency: true }, async t => {
+  await Promise.all(['Custom', wait, wait + wait + 'X'].map(title => t.test(title, async tt => {
+    const f = await fixture(tt, 'Old');
+    f.start();
+    await f.until(async () => (await f.rows())?.[0]?.phase === 'owned', 'Title was not marked');
+    f.custom = title;
+    f.snapshot = active('waiting_question');
+    await f.until(async () => (await f.rows())?.[0]?.phase === 'manual', 'Manual rename was not observed');
+    f.snapshot = empty;
+    await f.until(async () => (await f.rows())?.length === 0, 'Manual title ownership was not released');
+    assert.equal(f.custom, title);
+    assert.deepEqual(f.updates, [wait + 'Old']);
+  })));
+});
+
 test('lease and ACK finish during a stalled title read, then sync fetches fresh terminal state', async t => {
   const f = await fixture(t);
   f.stallRead = true;
