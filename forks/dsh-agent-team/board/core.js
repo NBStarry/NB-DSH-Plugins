@@ -13,11 +13,11 @@ export function parseMentions(text, members, explicit = [], author = 'lead', not
   const handles = new Set();
   if (!Array.isArray(explicit)) throw new Error('mentions must be an array');
   for (const name of explicit) {
-    if (typeof name !== 'string' || name.length > 64 || !targetPattern.test(name)) throw new Error('Invalid explicit mention');
+    if (typeof name !== 'string' || name.length > 128 || !targetPattern.test(name)) throw new Error('Invalid explicit mention');
     handles.add(name);
   }
-  for (const [, name] of text.matchAll(/(?<![\w@.+-])@([a-z0-9]+(?:-[a-z0-9]+)*)(?![\w@-])/gu)) {
-    if (name.length <= 64) handles.add(name);
+  for (const [, name] of text.matchAll(/(?<![\w@.+-])@([a-z0-9]+(?:-[a-z0-9]+)*(?:\/[a-z0-9]+(?:-[a-z0-9]+)*)*)(?![\w@/-])/gu)) {
+    if (name.length <= 128) handles.add(name);
   }
   if (!handles.size && author === null && notify) handles.add('lead');
   const recipients = new Set(), skipped = new Set();
@@ -98,7 +98,7 @@ export function createActivityTracker() {
         case 'tool/result': row.calls.delete(data.message?.toolCallId ?? data.message?.source?.callId ?? data.callId); break;
         case 'approval/asked': row.approvals.add(data.id); break;
         case 'approval/decided': row.approvals.delete(data.id); break;
-        case 'team/member': case 'team/task': case TASK_ARCHIVE_EVENT: break;
+        case 'team/mode': case 'team/member': case 'team/task': case TASK_ARCHIVE_EVENT: break;
         default: return false;
       }
       if (type === 'turn/end' || (type === 'agent/status' && !value.running)) { row.calls.clear(); row.approvals.clear(); }

@@ -4,8 +4,8 @@ function managementDictionary(source: Record<ManagementKey, string>): Record<`ma
   return Object.fromEntries(Object.entries(source).map(([key, text]) => [`manage.${key}`, text])) as Record<`manage.${ManagementKey}`, string>
 }
 
-/** Locale namespace owned by the Agent Teams Web UI. */
-export const NS = 'agent-team'
+/** Locale namespace owned by the Swarm Team Board Web UI (distinct from built-in `agent-team`). */
+export const NS = 'local.teamBoard'
 
 const boardEn = {
   'board.title': 'Team Board',
@@ -17,7 +17,7 @@ const boardEn = {
   'board.error': 'Could not load the Team Board: {message}',
   'board.unavailable': 'Team Board is unavailable. Try refreshing.',
   'board.nonTeam': 'This session is not part of a Team.',
-  'board.nonTeamGuide': 'If this session starts or joins a Team, the board will appear here automatically.',
+  'board.nonTeamGuide': 'Enable Agent Teamwork in this session (or join a Team) and the board will appear here automatically.',
   'board.readOnly': 'Read-only · You can view the Team Board but cannot make changes.',
   'board.unread': '{count} unread posts',
   'board.runningCount': '{count} running members',
@@ -109,7 +109,7 @@ const boardZh = {
   'board.error': '无法加载团队看板：{message}',
   'board.unavailable': '团队看板暂不可用，请尝试刷新。',
   'board.nonTeam': '当前会话不属于任何团队。',
-  'board.nonTeamGuide': '此会话创建或加入团队后，看板会自动显示。',
+  'board.nonTeamGuide': '在当前会话中开启「智能体团队协作」（或加入团队）后，看板会自动显示。',
   'board.readOnly': '只读 · 你可以查看团队看板，但不能修改。',
   'board.unread': '{count} 条未读帖子',
   'board.runningCount': '{count} 位成员正在运行',

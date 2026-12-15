@@ -1,7 +1,6 @@
 #!/usr/bin/env node
-/** Pre-install checks for the single-package Agent Teams fork (no install, no network). */
+/** Pre-install checks for @local/dsh-agent-team-fork 0.3.0 single-row bundle (no install, no network). */
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
-import { execFileSync } from 'node:child_process'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -87,7 +86,7 @@ export function exactPackageSpecifier(specifier) {
   return specifier.includes('/') || specifier.includes(':') ? undefined : specifier
 }
 
-/** Rows that could own the Team service or be discovered as client rows. */
+/** Rows that could own the Web client bundle or host entries. */
 export function detectTopology(entries, packageName) {
   const active = entries.filter(row => row.disabled !== true)
   const bare = active.filter(row => exactPackageSpecifier(row.name) !== undefined)
@@ -100,14 +99,9 @@ export function detectTopology(entries, packageName) {
 }
 
 /**
- * Switch preflight, independent of whether this fork is already selected:
- * a still-selected old Team bundle or a still-active old management row is a
- * conflict. A package that only sits in `dependencies` (kept for rollback) is
- * not an active owner, so it is reported, not failed. High-level overrides that
- * cannot be judged here must be verified in the official plugin manager.
- * @param profileDir - profile directory to inspect read-only.
- * @param packageName - this fork bundle's package name.
- * @returns conflicts (must stop old owners) and notes (dependencies-only).
+ * Profile preflight for DSH 0.3.0+: native `@deepseek-ai/dsh-agent-team` is
+ * expected and coexists cleanly, while legacy 0.2.x experimental Team/management
+ * bundles must be removed before installing this 0.3.0 extension.
  */
 export function detectProfileConflict(profileDir, packageName) {
   const manifestPath = join(profileDir, 'package.json')
@@ -119,26 +113,25 @@ export function detectProfileConflict(profileDir, packageName) {
   const notes = []
   const oldTeamBundle = '@deepseek-ai/dsh-experimental-agent-team-profile'
   if (bundles.includes(oldTeamBundle)) {
-    conflicts.push(`profile still selects the old Team owner ${oldTeamBundle}; stop it in an idle window before installing ${packageName}`)
+    conflicts.push(`profile still selects legacy 0.2.x Team bundle ${oldTeamBundle}; remove it before installing ${packageName}`)
   }
   const isOldManagement = name => name.includes('dsh-team-only') || name === '@local/dsh-team-capacity' || name.includes('local-team-capacity')
   for (const name of bundles) {
-    if (isOldManagement(name)) conflicts.push(`profile still selects the old Team management bundle ${name}; stop it before installing ${packageName}`)
+    if (isOldManagement(name)) conflicts.push(`profile still selects legacy Team management bundle ${name}; remove it before installing ${packageName}`)
   }
-  // Active rows can also be inserted by the profile's own patch layer.
   const patchPath = join(profileDir, 'cordis.patch.yml')
   if (existsSync(patchPath)) {
     for (const row of parsePatch(readFileSync(patchPath, 'utf8'))) {
       if (row.name === undefined || row.disabled === true) continue
       if (row.name.includes('dsh-team-only') || row.name.includes('dsh-experimental-agent-team')
         || row.name.includes('dsh-experimental-tool-agent-team') || row.name.includes('dsh-experimental-client-ui-agent-team')) {
-        conflicts.push(`profile still activates old Team row ${row.id} (${row.name}); stop it before installing ${packageName}`)
+        conflicts.push(`profile still activates legacy 0.2.x Team row ${row.id} (${row.name}); stop it before installing ${packageName}`)
       }
     }
   }
   for (const name of dependencies) {
     if (isOldManagement(name) || name === oldTeamBundle) {
-      notes.push(`profile dependency ${name} is kept for rollback but is not selected/active; it is not treated as an owner`)
+      notes.push(`profile dependency ${name} is kept for rollback but is not selected/active; it is not treated as a conflict`)
     }
   }
   return { conflicts, notes }
@@ -147,11 +140,14 @@ export function detectProfileConflict(profileDir, packageName) {
 function checkManifest() {
   const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
   if (manifest.name !== '@local/dsh-agent-team-fork') fail(`manifest name is ${manifest.name}`)
+  if (manifest.version !== '0.3.0') fail(`manifest version must be 0.3.0 (got ${manifest.version})`)
   if (manifest.private !== true) fail('manifest must stay private (local installable bundle)')
   if (manifest.type !== 'module') fail('manifest type must be module')
+  if (manifest.engines?.dsh !== '^0.3.0-alpha.1') fail(`engines.dsh must be ^0.3.0-alpha.1 (got ${manifest.engines?.dsh})`)
+  if (manifest.main !== 'dist/host/index.js') fail(`main must be dist/host/index.js (got ${manifest.main})`)
   if (manifest.dsh?.bundle?.patch !== './cordis.patch.yml') fail('dsh.bundle.patch must be ./cordis.patch.yml')
   if (typeof manifest.icon !== 'string' || !existsSync(join(root, manifest.icon))) {
-    fail('manifest icon must point at the packaged upstream profile icon')
+    fail('manifest icon must point at the packaged profile icon')
   }
   if (manifest.dsh?.client?.platform !== 'web') fail('dsh.client.platform must be web')
   const clientInject = manifest.dsh?.client?.inject
@@ -163,118 +159,103 @@ function checkManifest() {
     fail('dsh.client.inject must include primitives, api-remotes, sidebar-right, and client-ui-plugin-manager (not ui-settings-plugins)')
   }
   const expectedExports = {
-    '.': './dist/host/runtime.js',
-    './tools': './dist/host/tools.js',
-    './management': './dist/host/management.js',
-    './capacity': './dist/host/capacity.js',
-    './board': './dist/host/board.js',
+    '.': './dist/host/index.js',
     './client': './dist/client.js',
     './cordis.patch.yml': './cordis.patch.yml',
     './package.json': './package.json',
+    './icon': './packages/experimental/agent-team-profile/icon.svg',
   }
   for (const [key, value] of Object.entries(expectedExports)) {
     if (manifest.exports?.[key] !== value) fail(`exports[${key}] must be ${value}`)
+  }
+  for (const key of Object.keys(manifest.exports ?? {})) {
+    if (expectedExports[key] === undefined) fail(`unexpected export ${key} (single-row bundle ships only . and ./client)`)
   }
   if (!manifest.files?.includes('dist/**') || !manifest.files?.includes('management/**') || !manifest.files?.includes('board/**')
     || !manifest.files?.includes('LICENSE') || !manifest.files?.includes('NOTICE.md')) {
     fail('files must ship dist, board, management, LICENSE, and NOTICE')
   }
   if (JSON.stringify(manifest.files).includes('node_modules')) fail('files must not ship node_modules')
-  // The host artifacts externalize installation-provided packages plus zod.
-  // Keep this list equal to the actual build: a stale manifest is a packaging bug.
-  // Exact versions from the unmodified App manifest; a `*` range is not a
-  // reproducible install contract.
-  const expectedPeers = {
-    '@deepseek-ai/cordis': '4.0.6-alpha.1',
-    '@deepseek-ai/dsh-brand': '0.2.2-alpha.2',
-    '@deepseek-ai/dsh-llm': '0.2.2-alpha.2',
-    '@deepseek-ai/dsh-session': '0.2.2-alpha.2',
-    '@deepseek-ai/dsh-subagent': '0.2.2-alpha.2',
-    '@deepseek-ai/dsh-tools': '0.2.2-alpha.2',
-    '@deepseek-ai/dsh-typert-protocol': '0.2.2-alpha.2',
-    '@deepseek-ai/schemastery': '3.18.6-alpha.1',
-    zod: '4.4.3',
+  if (existsSync(join(root, 'node_modules'))) fail('forks/dsh-agent-team/node_modules must not exist')
+  const peers = manifest.peerDependencies ?? {}
+  if (peers.zod !== '>=4.0.0') fail(`peer zod must be >=4.0.0 (got ${peers.zod})`)
+  for (const [peer, range] of Object.entries(peers)) {
+    if (peer.startsWith('@deepseek-ai/') && range !== '>=0.0.0-0') {
+      fail(`peer ${peer} must use >=0.0.0-0 for DSH 0.3.0 compatibility (got ${range})`)
+    }
   }
-  for (const [peer, version] of Object.entries(expectedPeers)) {
-    if (manifest.peerDependencies?.[peer] !== version) fail(`peer ${peer} must be exactly ${version}`)
-  }
-  for (const peer of Object.keys(manifest.peerDependencies ?? {})) {
-    if (expectedPeers[peer] === undefined) fail(`unexpected peer ${peer}`)
-  }
-  if (manifest.dependencies !== undefined) fail('the build externalizes zod and inlines the rest; do not ship runtime dependencies')
+  if (manifest.dependencies !== undefined) fail('the build externalizes peers and inlines the rest; do not ship runtime dependencies')
   return manifest
 }
 
 function checkPatch(manifest) {
   const rows = parsePatch(readFileSync(join(root, 'cordis.patch.yml'), 'utf8'))
-  for (const id of ['tool-subagent-control', 'tool-subagent', 'tool-subagent-fork']) {
-    const row = rows.find(candidate => candidate.id === id)
-    if (!row || row.disabled !== true) fail(`patch must keep the upstream generic-delegation disable ${id}`)
+  const disabled = rows.filter(row => row.disabled === true)
+  if (disabled.length) {
+    fail(`patch must not disable any upstream rows in DSH 0.3.0 (found: ${disabled.map(r => r.id).join(', ')})`)
   }
-  // Never disable an upstream Team row: doing so disposes the old runtime and
-  // stops live child agents. The preflight/profile guard must reject a profile
-  // that still selects the old bundle instead of hot-preempting it.
-  for (const id of ['agent-team', 'tool-agent-team', 'ui-agent-team']) {
-    if (rows.some(candidate => candidate.id === id)) fail(`patch must not touch the upstream Team row ${id}`)
+  for (const id of ['tool-subagent-control', 'tool-subagent', 'tool-subagent-fork', 'agent-team', 'tool-agent-team', 'ui-agent-team']) {
+    if (rows.some(candidate => candidate.id === id)) fail(`patch must not touch upstream row ${id}`)
   }
   const inserts = rows.filter(row => row.name !== undefined)
-  const expected = [
-    ['fork-runtime', manifest.name],
-    ['fork-tools', `${manifest.name}/tools`],
-    ['fork-management', `${manifest.name}/management`],
-    ['fork-capacity', `${manifest.name}/capacity`],
-    ['fork-board', `${manifest.name}/board`],
-  ]
-  for (const [id, name] of expected) {
-    const row = inserts.find(candidate => candidate.id === id)
-    if (!row) fail(`patch missing ${id}`)
-    else if (row.name !== name) fail(`patch ${id} name must be ${name} (got ${row.name})`)
+  if (inserts.length !== 1) {
+    fail(`single-row bundle must insert strictly 1 row (found ${inserts.length}: ${inserts.map(r => r.id).join(', ')})`)
   }
-  if (inserts.find(row => row.id === 'fork-tools')?.config?.legacySendMessage !== false) {
-    fail('fork-tools must disable legacySendMessage')
+  const [row] = inserts
+  if (!row || row.id !== 'fork-board' || row.name !== manifest.name) {
+    fail(`single patch row must be id=fork-board name=${manifest.name} (got id=${row?.id} name=${row?.name})`)
   }
-  const bare = inserts.filter(row => exactPackageSpecifier(row.name) === row.name)
-  if (bare.length !== 1 || bare[0].id !== 'fork-runtime') {
-    fail('exactly one exact package-root row (fork-runtime) is allowed; sub-path rows must stay non-client')
+  if (row?.config?.unifiedBoardMessaging !== true) {
+    fail('fork-board must enable unifiedBoardMessaging: true')
   }
-  const unexpected = inserts.filter(row => !expected.some(([id]) => id === row.id))
-  if (unexpected.length) fail(`unexpected inserted rows: ${unexpected.map(row => row.id).join(', ')}`)
+  if (row?.config?.managementEnabled !== true) {
+    fail('fork-board must enable managementEnabled: true')
+  }
+  const bare = inserts.filter(r => exactPackageSpecifier(r.name) === r.name)
+  if (bare.length !== 1 || bare[0].id !== 'fork-board') {
+    fail('exactly one exact package-root row (fork-board) is required')
+  }
   return rows
 }
 
 function checkSources() {
   const markers = [
-    ['packages/experimental/agent-team/src/task-archive.ts', 'archive marker source'],
-    ['packages/experimental/tool-agent-team/src/index.ts', 'team tools source'],
-    ['packages/experimental/client-ui-agent-team/src/client/management.js', 'management panel source'],
-    ['management/index.js', 'management host source'],
-    ['management/capacity.js', 'capacity host source'],
-    ['board/index.js', 'Board host source'],
+    ['board/index.js', 'Unified Host entry source'],
     ['board/contract.js', 'Board wire contract'],
+    ['board/team-runtime.js', 'Native 0.3.0 team runtime helper'],
+    ['board/host-tools.js', 'Board tools source'],
+    ['board/host-events.js', 'Board events source'],
+    ['board/host-images.js', 'Board images source'],
+    ['management/index.js', 'Management subsystem source'],
+    ['management/config.js', 'Unified volatile Config source'],
+    ['management/model.js', 'Team model wrapper source'],
+    ['packages/experimental/client-ui-agent-team/src/client/mount.ts', 'Client mount source'],
+    ['packages/experimental/client-ui-agent-team/src/client/management.js', 'Unified settings card source'],
+    ['packages/experimental/agent-team-profile/icon.svg', 'Bundle icon'],
   ]
   for (const [path, label] of markers) {
     if (!existsSync(join(root, path))) fail(`missing ${label}: ${path}`)
   }
-  const toolSource = readFileSync(join(root, 'packages/experimental/tool-agent-team/src/index.ts'), 'utf8')
-  if (!toolSource.includes("'archive'") || !toolSource.includes('include_archived')) {
-    fail('tool-agent-team source lacks archive/unarchive or include_archived integration')
+  const boardHost = readFileSync(join(root, 'board/index.js'), 'utf8')
+  if (!boardHost.includes("name: 'local_team_board'") || !boardHost.includes('version: 1')) {
+    fail('board host must keep the original local_team_board domain at version 1')
   }
   const roleHost = readFileSync(join(root, 'management/index.js'), 'utf8')
   if (!roleHost.includes("name: 'local_team_roles'") || !roleHost.includes('version: 1')) {
     fail('management host must keep the original local_team_roles domain at version 1')
   }
   const mount = readFileSync(join(root, 'packages/experimental/client-ui-agent-team/src/client/mount.ts'), 'utf8')
-  if (!mount.includes('fork-management')) fail('client mount must reference the fork-management slot key')
-  for (const path of ['packages/experimental/agent-team/src/fork-runtime.ts', 'packages/experimental/agent-team/src/fork-capability.ts', 'management/fork-capability.js']) {
-    if (!existsSync(join(root, path))) fail(`missing cold-switch source: ${path}`)
+  if (!mount.includes('@local/dsh-agent-team-fork#fork-board')) {
+    fail('client mount must bind plugins.row.config to @local/dsh-agent-team-fork#fork-board')
   }
-  const wrapper = readFileSync(join(root, 'packages/experimental/agent-team/src/fork-runtime.ts'), 'utf8')
-  if (!wrapper.includes('teamForkCapability') || !wrapper.includes('refusing to displace')) {
-    fail('fork runtime must refuse to displace an old agentTeams owner instead of disposing it')
+  if (mount.includes('fork-management')) {
+    fail('client mount must not reference the retired fork-management row')
   }
+  const locales = readFileSync(join(root, 'packages/experimental/client-ui-agent-team/src/client/locales.ts'), 'utf8')
+  if (!locales.includes("'local.teamBoard'")) fail('client locales must use the non-conflicting local.teamBoard namespace')
 }
 
-const ALLOWED_CLIENT_EXTERNALS = new Set(['react', 'react-dom', 'react/jsx-runtime'])
+const ALLOWED_CLIENT_EXTERNALS = new Set(['react', 'react-dom', 'react/jsx-runtime', 'zod'])
 
 function fileList(dir) {
   if (!existsSync(dir)) return []
@@ -288,32 +269,28 @@ function checkDist(manifest, strict) {
   const required = Object.values(manifest.exports).filter(value => value.startsWith('./dist/'))
   const missing = required.filter(value => !existsSync(join(root, value)))
   if (missing.length) {
-    const message = `missing generated artifacts (owners: host=developer client=frontend): ${missing.join(', ')}`
+    const message = `missing generated artifacts (owners: host=host-eng client=client-eng): ${missing.join(', ')}`
     if (strict) fail(message)
     else notes.push(`pending ${message}`)
     return
   }
   ok('all exports resolve to generated artifacts')
-  const runtimeSource = readFileSync(join(root, 'dist', 'host', 'runtime.js'), 'utf8')
-  // The root Loader entry must be a real plugin module, not a bare default
-  // apply: the Loader reads `name`/`inject`/`Config` from the root export.
-  for (const required of ['name', 'inject', 'Config']) {
-    if (!new RegExp(`export\\s*\\{[^}]*\\b${required}\\b`).test(runtimeSource)
-      && !runtimeSource.includes(`${required} as `)) {
-      fail(`dist/host/runtime.js root entry does not export ${required}`)
-    }
+  const hostFiles = fileList(join(root, 'dist', 'host'))
+  const expectedHostFile = join(root, 'dist', 'host', 'index.js')
+  if (hostFiles.length !== 1 || hostFiles[0] !== expectedHostFile) {
+    fail(`dist/host must contain strictly one unified bundle dist/host/index.js (found: ${hostFiles.map(f => f.slice(root.length + 1)).join(', ')})`)
   }
-  const hostSources = fileList(join(root, 'dist', 'host')).map(file => ({ file, source: readFileSync(file, 'utf8') }))
-  if (!hostSources.some(({ source }) => source.includes('teamForkCapability') || source.includes('local-dsh-agent-team-fork/1'))) {
-    fail('host artifacts lack the fork capability marker check')
+  const hostSource = readFileSync(expectedHostFile, 'utf8')
+  if (!/export\s*\{[^}]*\bas default\b/.test(hostSource) && !hostSource.includes('export default')) {
+    fail('dist/host/index.js root entry does not export default TeamBoard service')
   }
-  for (const name of ['tools', 'management', 'capacity', 'board']) {
-    const source = readFileSync(join(root, 'dist', 'host', `${name}.js`), 'utf8')
-    if (!source.includes('isForkTeamService') && !source.includes('teamForkCapability')) {
-      fail(`dist/host/${name}.js does not consult the fork capability check`)
+  for (const marker of ['unifiedBoardMessaging', 'managementEnabled', 'local_team_board', 'local_team_roles']) {
+    if (!hostSource.includes(marker)) {
+      fail(`dist/host/index.js is missing unified single-row marker ${marker}`)
     }
   }
   const allowedInstalled = new Set(Object.keys(manifest.peerDependencies ?? {}))
+  const hostImportedPeers = new Set()
   for (const file of fileList(join(root, 'dist'))) {
     const source = readFileSync(file, 'utf8')
     for (const match of source.matchAll(/(?:from\s*|require\()\s*["']([^"']+)["']/g)) {
@@ -328,9 +305,15 @@ function checkDist(manifest, strict) {
         fail(`client bundle imports non-external ${specifier}`)
         continue
       }
+      hostImportedPeers.add(packageName)
       if (!allowedInstalled.has(packageName)) {
         fail(`host bundle imports non-peer ${specifier}`)
       }
+    }
+  }
+  for (const peer of allowedInstalled) {
+    if (!hostImportedPeers.has(peer)) {
+      fail(`peerDependencies declares unused host peer ${peer}`)
     }
   }
 }
@@ -348,7 +331,7 @@ function main() {
     const profile = detectProfileConflict(profileDir, manifest.name)
     for (const conflict of profile.conflicts) fail(conflict)
     for (const note of profile.notes) notes.push(`note ${note}`)
-    if (profile.conflicts.length === 0) ok(`profile ${profileDir} has no active old Team owner to stop`)
+    if (profile.conflicts.length === 0) ok(`profile ${profileDir} has no active legacy 0.2.x Team owner to stop`)
   }
   for (const note of notes) console.log(note)
   for (const failure of failures) console.error(failure)

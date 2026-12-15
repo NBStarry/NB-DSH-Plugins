@@ -1,6 +1,7 @@
 // Real React DOM + built fork Client. Only shell slots, transport and primitive geometry/icons are test doubles.
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
@@ -11,7 +12,10 @@ import { Script } from 'node:vm';
 const runtime = process.env.DSH_TEAM_TEST_RUNTIME;
 assert(runtime, 'Set DSH_TEAM_TEST_RUNTIME to the prepared checkout; do not install dependencies.');
 const hostRequire = createRequire(join(runtime, 'package.json'));
-const uiRequire = createRequire(join(runtime, 'packages/experimental/client-ui-agent-team/package.json'));
+const uiPkgPath = existsSync(join(runtime, 'packages/client/ui-agent-team/package.json'))
+  ? join(runtime, 'packages/client/ui-agent-team/package.json')
+  : join(runtime, 'packages/experimental/client-ui-agent-team/package.json');
+const uiRequire = createRequire(uiPkgPath);
 const { JSDOM } = hostRequire('jsdom');
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' });
 for (const key of ['window', 'document', 'HTMLElement', 'HTMLDialogElement', 'Event', 'MouseEvent']) globalThis[key] = dom.window[key];
@@ -107,12 +111,16 @@ function fixture(t, { start = sample, mountFailure = false, mountBarrier, legacy
     disconnect() { for (const [node, observer] of observed) if (observer === this) observed.delete(node); }
   }
   const events = new EventEmitter();
-  let dictionary, plugin, host = start, conflict, remoteMounted = false;
+  let dictionary, localeNamespace, plugin, host = start, conflict, remoteMounted = false;
   const namespaceScopes = new Set();
-  const listed = { byId: {} };
+  const listListeners = new Set();
+  let listed = { byId: {}, projectionsBySession: {} };
   const store = { getSnapshot: () => ({ openState: 'open', subagent: { address: { parentSessionId: 'wrong-binding-parent' } } }) };
   const retain = { getSnapshot: () => ({ retainedBy: { mainView: 1 } }) };
-  const list = { getSnapshot: () => listed, subscribe: () => () => {} };
+  const list = {
+    getSnapshot: () => listed,
+    subscribe: fn => { listListeners.add(fn); return () => { listListeners.delete(fn); }; },
+  };
   const tKey = (key, args) => (dictionary[key] ?? key).replace(/\{(\w+)\}/g, (all, name) => args?.[name] ?? all);
   const transport = (method, args) => { calls.push({ method, args: plain(args) }); };
   const remote = {
@@ -189,7 +197,7 @@ function fixture(t, { start = sample, mountFailure = false, mountBarrier, legacy
     Blob, URL: objectURL, atob, DOMException, IntersectionObserver: ImageObserver });
   const register = (options, component) => { registrations.push({ options, component }); return () => {}; };
   const ctx = {
-    locale: { register(_ns, locales) { dictionary = locales.en; return () => {}; }, bind: () => tKey },
+    locale: { register(ns, locales) { localeNamespace = ns; dictionary = locales.en; return () => {}; }, bind: () => tKey },
     logger: { warn() {} },
     effect(fn) { const dispose = fn(); disposers.push(dispose); return dispose; },
     on(name, fn) { events.on(name, fn); return ctx.effect(() => () => events.off(name, fn)); },
@@ -244,6 +252,11 @@ function fixture(t, { start = sample, mountFailure = false, mountBarrier, legacy
       useSessions: select => select(listed), useSessionStatus: select => select(new Map()) });
   };
   return { calls, portals, tabs, entry, draw, dispose, events, createdURLs, revokedURLs,
+    registrations, plugin, localeNamespace,
+    setHost: value => { host = value; },
+    async updateList(next) {
+      await act(async () => { listed = next; for (const fn of listListeners) fn(); });
+    },
     async reveal(button) {
       await act(async () => {
         const pair = [...observed].find(([node]) => button.contains(node));
@@ -268,10 +281,13 @@ const selectText = (view, name, label) => {
 const seen = (f, method) => f.calls.filter(call => call.method === method);
 const loaded = view => view.findByText('Initial goal');
 
-test('native keyed sidebar entry opens from the second conversation action', async t => {
+test('native keyed sidebar entry opens from the conversation action without clashing with built-in agent-team', async t => {
   const f = fixture(t);
-  assert.equal(f.entry(headerSlot, 'agent-team').options.order, -20);
+  assert.deepEqual([...f.plugin.inject], ['sessions', 'uiWorkspace', 'slots', 'locale', 'remote']);
+  assert.equal(f.localeNamespace, 'local.teamBoard');
+  assert.deepEqual(f.registrations.filter(r => r.options.name === headerSlot).map(r => r.options.id), ['agent-team-board']);
   assert.equal(f.entry(headerSlot, 'agent-team-board').options.order, -18);
+  assert.equal(f.entry(headerSlot, 'agent-team-board').options.locale, 'local.teamBoard');
   assert.equal(f.entry(paneSlot, sidebarKey).options.key, sidebarKey);
   assert.equal(f.entry(titleSlot, sidebarKey).options.key, sidebarKey);
   const header = render(f.draw(headerSlot, 'agent-team-board'));
@@ -523,7 +539,7 @@ test('the non-Team empty view opens the board on the same stream without refresh
   const f = fixture(t, { start: empty });
   const view = f.pane();
   assert.ok(await view.findByText('This session is not part of a Team.'));
-  assert.ok(view.getByText('If this session starts or joins a Team, the board will appear here automatically.'));
+  assert.ok(view.getByText('Enable Agent Teamwork in this session (or join a Team) and the board will appear here automatically.'));
   assert.equal(view.queryByRole('textbox', { name: 'Message' }), null);
   assert.equal(view.queryByRole('button', { name: 'Edit overview' }), null);
   assert.deepEqual(f.calls.map(call => call.method), ['mount', 'injectNamespace', 'watch']);
@@ -609,3 +625,59 @@ for (const fixtureOptions of [{ mountFailure: true }, { legacyRemote: true }]) {
     assert.deepEqual(f.calls.map(call => call.method), fixtureOptions.mountFailure ? ['mount'] : []);
   });
 }
+
+test('toggling Agent Teamwork in sessions.list immediately refreshes the Team Board', async t => {
+  const f = fixture(t, { start: empty });
+  const view = f.pane();
+  assert.ok(await view.findByText('This session is not part of a Team.'));
+  assert.equal(seen(f, 'snapshot').length, 0);
+  f.setHost(sample);
+  await f.updateList({
+    byId: { [sessionId]: { running: false } },
+    projectionsBySession: { [sessionId]: { values: { agentTeam: { enabled: true } } } },
+  });
+  assert.ok(await loaded(view));
+  assert.deepEqual(seen(f, 'snapshot').map(call => call.args), [{ sessionId }]);
+});
+
+test('nested depth-2 teammate navigates via parentId and supports slash-path @mentions', async t => {
+  const nestedId = 'checker-id';
+  const nestedStart = {
+    ...sample,
+    members: [
+      ...sample.members,
+      { ...member(nestedId, 'developer/checker', 'teammate', 'running'), parentId: sessionId },
+    ],
+    tasks: [
+      ...sample.tasks,
+      { ...task('task-3', 'Nested check', 'in_progress'), writeScopes: ['', 'src/**'] },
+    ],
+    posts: [
+      ...sample.posts,
+      { ...post(6, 'update', 'developer/checker', 'Ping @developer/checker after @lead check'), mentions: ['developer/checker', 'lead'] },
+    ],
+    latestBoardSeq: 6,
+    activity: { ...sample.activity, [nestedId]: activity({ running: true }) },
+  };
+  const f = fixture(t, { start: nestedStart });
+  const view = f.pane();
+  await loaded(view);
+  const nestedCard = within(view.getByRole('article', { name: '@developer/checker' }));
+  fireEvent.click(button(nestedCard, 'Open member conversation'));
+  assert.deepEqual(seen(f, 'openSession').map(call => call.args), [
+    { parentSessionId: sessionId, childSessionId: nestedId, mode: 'continuable' },
+  ]);
+  fireEvent.click(button(view, /^Board\b/));
+  const marks = [...view.container.querySelectorAll('mark')].map(el => el.textContent);
+  assert.ok(marks.includes('@developer/checker'), `expected highlighted @developer/checker, got ${JSON.stringify(marks)}`);
+  assert.ok(marks.includes('@lead'));
+  fireEvent.click(button(view, '@developer/checker'));
+  const message = view.getByRole('textbox', { name: 'Message' });
+  assert.equal(message.value, '@developer/checker ');
+  assert.ok(view.getByText(/Expected to notify.*@developer\/checker/));
+  fireEvent.click(button(view, 'Send'));
+  await waitFor(() => assert.equal(message.value, ''));
+  assert.deepEqual(seen(f, 'postUserMessage').map(call => call.args), [
+    { sessionId, message: '@developer/checker ', notify: true },
+  ]);
+});

@@ -1,7 +1,6 @@
 #!/usr/bin/env node
-// Build the fork's Host artifacts from the official-source snapshot plus
-// local management sources. The toolchain is read from DSH_TEAM_TEST_RUNTIME so
-// the produced files never contain a machine-specific checkout path.
+// Build the single unified DSH 0.3.0 Host entry (`dist/host/index.js`) for @local/dsh-agent-team-fork.
+// The toolchain is read from DSH_TEAM_TEST_RUNTIME so produced files never contain a machine-specific path.
 import { createRequire } from 'node:module'
 import { readdirSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -32,11 +31,7 @@ const build = esbuild.build ?? esbuild.default?.build
 if (typeof build !== 'function') throw new Error('esbuild build API is unavailable')
 
 const entries = {
-  runtime: `export { apply, name, inject, Config } from ${JSON.stringify(join(root, 'packages/experimental/agent-team/src/fork-runtime.ts'))}`,
-  tools: `export * from ${JSON.stringify(join(root, 'packages/experimental/tool-agent-team/src/index.ts'))}`,
-  board: `export { default } from ${JSON.stringify(join(root, 'board/index.js'))}`,
-  management: `export * from ${JSON.stringify(join(root, 'management/index.js'))}`,
-  capacity: `export * from ${JSON.stringify(join(root, 'management/capacity.js'))}`,
+  index: `export { default } from ${JSON.stringify(join(root, 'board/index.js'))}`,
 }
 const virtual = {
   name: 'fork-host-entries',
@@ -54,30 +49,27 @@ const virtual = {
 rmSync(join(root, 'dist/host'), { recursive: true, force: true })
 await build({
   absWorkingDir: root,
-  entryPoints: Object.fromEntries(Object.keys(entries).map(name => [name, `fork-host:${name}`])),
+  entryPoints: { index: 'fork-host:index' },
   outdir: 'dist/host',
   entryNames: '[name]',
-  chunkNames: 'chunks/[name]-[hash]',
   bundle: true,
-  splitting: true,
+  splitting: false,
   format: 'esm',
   platform: 'node',
   target: 'es2024',
-  // Vendored TypeScript configs reference the upstream monorepo.
   tsconfigRaw: {},
   external: [
     '@deepseek-ai/cordis',
     '@deepseek-ai/dsh-agent',
+    '@deepseek-ai/dsh-brand',
     '@deepseek-ai/dsh-llm',
     '@deepseek-ai/dsh-session',
     '@deepseek-ai/dsh-session-persistence',
     '@deepseek-ai/dsh-session-projection',
     '@deepseek-ai/dsh-subagent',
-    '@deepseek-ai/dsh-subagent/internal',
     '@deepseek-ai/dsh-system-prompt',
     '@deepseek-ai/dsh-tools',
     '@deepseek-ai/dsh-typert-protocol',
-    '@deepseek-ai/dsh-brand',
     '@deepseek-ai/schemastery',
     'zod',
   ],

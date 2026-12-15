@@ -3,138 +3,86 @@ import { describe, expect, it } from 'vitest'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import { SlotRegistry } from '@deepseek-ai/dsh-client-ui-renderer/client'
-import { TeamAction, type TeamActionInjected } from '../src/client/TeamAction.tsx'
 import { apply, inject } from '../src/client/index.ts'
+import { NS } from '../src/client/locales.ts'
 import { apply as nodeApply } from '../src/index.ts'
 
-const SESSION = 'team-session' as SessionId
-const CHILD = 'team-child' as SessionId
-
-async function bench(options: { addressed?: boolean } = {}) {
+async function bench(options: { withSidebar?: boolean } = {}) {
   const ctx = new Context()
-  const navigation: unknown[] = []
-  let mainSessionId = options.addressed === true ? CHILD : SESSION
+  const openedTabs: unknown[] = []
+  const registeredTabs: unknown[] = []
+  const listListeners = new Set<() => void>()
   ctx.provide('sessions', {
-    binding: (id: SessionId) => options.addressed === true && id === CHILD
-      ? { session: { getSnapshot: () => ({
-        subagent: {
-          address: {
-            parentSessionId: SESSION,
-            childSessionId: CHILD,
-            mode: 'continuable' as const,
-          },
-        },
-      }) } }
-      : undefined,
-    refreshProjections: (id: SessionId) => {
-      navigation.push(['refresh', id])
-      return Promise.resolve()
+    list: {
+      getSnapshot: () => ({ byId: {}, projectionsBySession: {} }),
+      subscribe: (fn: () => void) => { listListeners.add(fn); return () => { listListeners.delete(fn) } },
     },
-    retainInfo: (id: SessionId) => ({
-      getSnapshot: () => ({
-        referenceCount: id === mainSessionId ? 1 : 0,
-        retainedBy: id === mainSessionId ? { mainView: 1 } : {},
-      }),
-      subscribe: () => () => {},
-    }),
-  })
-  ctx.provide('uiWorkspace', {
-    openSession: (target: unknown) => { navigation.push(['open', target]) },
   } as never)
+  ctx.provide('uiWorkspace', { openSession: () => {} } as never)
   ctx.provide('remote', {})
-  ctx.provide('remote.commands', {
-    execute: () => { throw new Error('Navigation tests must not execute management commands') },
-  })
-  ctx.provide('conversation', {})
   ctx.provide('locale', new LocaleRuntime(ctx))
+  // Simulate built-in @deepseek-ai/dsh-client-ui-agent-team owning 'agent-team'.
+  ctx.locale.register('agent-team' as never, 'en', { tasks: 'Shared tasks' })
+  if (options.withSidebar !== false) {
+    ctx.provide('sidebarRight', {
+      openTabIn: (...args: unknown[]) => { openedTabs.push(args) },
+    } as never)
+    ctx.provide('sidebarRightTabs', {
+      register: (def: unknown) => {
+        registeredTabs.push(def)
+        return () => {
+          const idx = registeredTabs.indexOf(def)
+          if (idx >= 0) registeredTabs.splice(idx, 1)
+        }
+      },
+    } as never)
+  }
   await ctx.plugin(SlotRegistry).await()
-  const collapseHeader = ctx.slots.register({
+  const collapse = ctx.slots.register({
     name: 'root',
-    children: { 'conversation.session.header.actions': { kind: 'list', scope: 'session' } },
+    children: {
+      'conversation.session.header.actions': { kind: 'list', scope: 'session' },
+      'sidebar.right.pane.tab': { kind: 'keyed', scope: 'session' },
+      'sidebar.right.pane.tab.title': { kind: 'keyed', scope: 'session' },
+      'plugins.row.config': { kind: 'keyed', scope: 'root' },
+    },
   } as never, () => null)
   const fiber = ctx.plugin({ inject: [...inject], apply })
   await fiber.await()
-  const entry = () => ctx.slots.entries('conversation.session.header.actions')
-    .find(candidate => candidate.component === TeamAction)
-  const actions = (): TeamActionInjected => {
-    const injected = entry()!.inject!()
-    const { openTeammate } = injected
-    if (typeof openTeammate !== 'function') {
-      throw new Error('Team header action lacks its injected callbacks')
-    }
-    return {
-      openTeammate: openTeammate as TeamActionInjected['openTeammate'],
-    }
-  }
-  return {
-    ctx,
-    fiber,
-    navigation,
-    entry,
-    actions,
-    collapseHeader,
-    select: (sessionId: SessionId) => { mainSessionId = sessionId },
-  }
+  return { ctx, fiber, openedTabs, registeredTabs, collapse }
 }
 
-describe('ui-team browser plugin', () => {
-  it('registers one disposable header action without a Team Remote namespace', async () => {
+describe('local-team-board browser plugin (0.3.0 additive)', () => {
+  it('registers under local.teamBoard without colliding with built-in agent-team', async () => {
     const b = await bench()
-    expect(inject).toEqual(['sessions', 'uiWorkspace', 'slots', 'locale', 'remote', 'remote.commands'])
-    expect(b.entry()).toMatchObject({
-      options: { id: 'agent-team', order: -20 },
-      locale: 'agent-team',
-    })
-    const t = b.ctx.locale.bind('agent-team')
-    expect(t('trigger')).toBe('Agent team')
-
-    expect(b.navigation).toEqual([])
+    expect(inject).toEqual(['sessions', 'uiWorkspace', 'slots', 'locale', 'remote'])
+    expect(NS).toBe('local.teamBoard')
+    const headerEntries = b.ctx.slots.entries('conversation.session.header.actions')
+    expect(headerEntries.map(entry => entry.options.id)).toEqual(['agent-team-board'])
+    expect(headerEntries[0]?.options.order).toBe(-18)
+    expect(headerEntries[0]?.locale).toBe('local.teamBoard')
+    expect(b.ctx.slots.entries('plugins.row.config').map(entry => entry.options.key)).toEqual([
+      '@local/dsh-agent-team-fork#fork-board',
+    ])
+    expect(b.registeredTabs).toHaveLength(1)
+    const t = b.ctx.locale.bind('local.teamBoard')
+    expect(t('board.title')).toBe('Team Board')
 
     await b.fiber.dispose()
-    expect(b.entry()).toBeUndefined()
-    expect(t('empty')).toBe('empty')
+    expect(b.ctx.slots.entries('conversation.session.header.actions')).toEqual([])
+    expect(b.ctx.slots.entries('plugins.row.config')).toEqual([])
+    expect(b.registeredTabs).toHaveLength(0)
+    expect(t('board.title')).toBe('board.title')
   })
 
-  it('opens a continuable teammate address without touching the parent catalog', async () => {
-    const b = await bench()
-    b.actions().openTeammate(SESSION, CHILD)
-    expect(b.navigation).toEqual([
-      ['open', { parentSessionId: SESSION, childSessionId: CHILD, mode: 'continuable' }],
+  it('activates cleanly without sidebar services and still registers policy config', async () => {
+    const b = await bench({ withSidebar: false })
+    expect(b.ctx.slots.entries('conversation.session.header.actions')).toEqual([])
+    expect(b.ctx.slots.entries('plugins.row.config').map(entry => entry.options.key)).toEqual([
+      '@local/dsh-agent-team-fork#fork-board',
     ])
-  })
-
-  it('routes teammate navigation from an addressed teammate conversation back through its Lead', async () => {
-    const b = await bench({ addressed: true })
-    b.actions().openTeammate(CHILD, CHILD)
-    expect(b.navigation).toEqual([
-      ['open', { parentSessionId: SESSION, childSessionId: CHILD, mode: 'continuable' }],
-    ])
-  })
-
-  it('opens the Lead from an addressed teammate conversation', async () => {
-    const b = await bench({ addressed: true })
-    b.actions().openTeammate(CHILD, SESSION)
-    expect(b.navigation).toEqual([['open', SESSION]])
-  })
-
-  it('does not open a teammate from a conversation outside the main view', async () => {
-    const b = await bench()
-    b.select('other-session' as SessionId)
-    b.actions().openTeammate(SESSION, CHILD)
-    expect(b.navigation).toEqual([])
-  })
-
-  it('re-registers after the conversation header slot is collapsed and declared again', async () => {
-    const b = await bench()
-    expect(b.entry()).toBeDefined()
-    b.collapseHeader()
-    expect(b.entry()).toBeUndefined()
-    b.ctx.slots.register({
-      name: 'root',
-      children: { 'conversation.session.header.actions': { kind: 'list', scope: 'session' } },
-    } as never, () => null)
-    await Promise.resolve()
-    expect(b.entry()).toBeDefined()
+    expect(b.registeredTabs).toHaveLength(0)
+    await b.fiber.dispose()
   })
 
   it('keeps the node half inert', () => {

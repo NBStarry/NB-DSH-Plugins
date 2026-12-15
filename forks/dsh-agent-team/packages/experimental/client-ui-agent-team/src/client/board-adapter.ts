@@ -22,7 +22,7 @@ type Mount = (contribution: typeof remoteContribution) => Promise<{ api: BoardRe
 const INITIAL: BoardState = { status: 'loading', snapshot: null, lastError: null, unreadCount: 0 }
 const CONFLICT = 'team-board/revision-conflict'
 
-function asError(cause: unknown): Error & { code?: string } {
+function asError(cause: unknown): Error & { code?: string | undefined } {
   if (cause instanceof Error) return cause
   const error = cause as { message?: string; code?: string } | null
   return Object.assign(new Error(error?.message ?? String(cause)), { code: error?.code })
@@ -35,7 +35,7 @@ function newer(next: BoardSnapshot, current: BoardSnapshot | null) {
     && next.latestBoardSeq >= current.latestBoardSeq && next.overview.revision >= current.overview.revision
     && (next.latestBoardSeq > current.latestBoardSeq || next.overview.revision > current.overview.revision)
 }
-function isUnavailable(error: Error & { code?: string }) {
+function isUnavailable(error: Error & { code?: string | undefined }) {
   return ['team-board/unavailable', 'gateway/method-unavailable', 'gateway/service-unavailable', 'gateway/invocation-unavailable', 'gateway/endpoint-not-found'].includes(error.code ?? '')
 }
 function decode(reply: Reply): BoardSnapshot {
@@ -50,22 +50,23 @@ interface Entry {
   viewing: number
   generation: number
   watching: boolean
-  watch?: Watch
-  teamId?: string
+  watch?: Watch | undefined
+  teamId?: string | undefined
 }
 
 export function createBoardAdapter(mount: Mount | undefined) {
   const entries = new Map<string, Entry>()
-  const readCursors = new Map<string, { teamId?: string; seq: number }>()
+  const readCursors = new Map<string, { teamId?: string | undefined; seq: number }>()
   let closed = false, mounting: ReturnType<Mount> | undefined
-  const get = (id: string) => {
-    let entry = entries.get(id)
-    if (!entry) {
-      const cursor = readCursors.get(id)
-      entry = { state: INITIAL, listeners: new Set(), viewing: 0, lastRead: cursor?.seq ?? 0,
-        teamId: cursor?.teamId, generation: 0, watching: false }
-      entries.set(id, entry)
+  const get = (id: string): Entry => {
+    const existing = entries.get(id)
+    if (existing) return existing
+    const cursor = readCursors.get(id)
+    const entry: Entry = {
+      state: INITIAL, listeners: new Set(), viewing: 0, lastRead: cursor?.seq ?? 0,
+      teamId: cursor?.teamId, generation: 0, watching: false,
     }
+    entries.set(id, entry)
     return entry
   }
   function set(entry: Entry, state: BoardState) {
@@ -206,9 +207,15 @@ export function createBoardAdapter(mount: Mount | undefined) {
     postUserMessage: (id: string, req: PostRequest) => mutate(id, api => api.postUserMessage({ ...req, sessionId: id })),
     updateOverview: (id: string, req: OverviewRequest) => mutate(id, api => api.updateOverview({ ...req, sessionId: id })),
     interruptMember: (id: string, target: string) => mutate(id, api => api.interruptMember({ sessionId: id, target })),
-    sessionChanged(id: string) {
+    sessionChanged(id: string, teamEnabled?: boolean) {
       const entry = entries.get(id)
-      if (entry?.state.snapshot?.isTeam === false && !entry.watching) start(id, entry)
+      if (!entry) return
+      if (teamEnabled !== undefined) {
+        if (!entry.watching) start(id, entry)
+        else if (entry.state.snapshot?.isTeam !== teamEnabled) void refresh(id)
+        return
+      }
+      if (entry.state.snapshot?.isTeam === false && !entry.watching) start(id, entry)
     },
     reset() {
       for (const [id, entry] of entries) { stop(entry); start(id, entry) }
