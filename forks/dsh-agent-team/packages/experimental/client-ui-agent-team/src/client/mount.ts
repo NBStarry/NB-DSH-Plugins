@@ -1,6 +1,7 @@
-/** Source-safe Agent Teams browser registration. */
+/** Source-safe Swarm Team Board browser registration (DSH 0.3.0 additive extension). */
 
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-agent-team/client'
 import type {} from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
@@ -10,71 +11,41 @@ import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
 import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
-import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { createElement } from 'react'
 import { createBoardAdapter, type BoardRemote } from './board-adapter.ts'
 import { TeamBoardPane, TeamBoardShortcut, TeamBoardTitle } from './TeamBoardPane.tsx'
 import { PolicyConfig } from './management.js'
-import { TeamAction, type TeamActionInjected } from './TeamAction.tsx'
 import { en, ja, es, fr, de, ru, pt, NS, zh, type TeamKey } from './locales.ts'
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
-    /** Agent Teams roster and task-board copy. */
-    'agent-team': TeamKey
+    /** Swarm Team Board & fork policy copy (distinct from built-in `agent-team`). */
+    'local.teamBoard': TeamKey
   }
 }
 
-/** Required browser services for navigation, slots, and localized copy. */
-export const inject = ['sessions', 'uiWorkspace', 'slots', 'locale', 'remote', 'remote.commands']
+/** Required browser services for navigation, slots, localized copy, and dynamic remotes. */
+export const inject = ['sessions', 'uiWorkspace', 'slots', 'locale', 'remote']
 
 /**
- * Register the Team locale dictionaries and the conversation-header action.
- * The panel reads the Lead Session's `agentTeam` projection from the shared
- * Session store; this registration performs no Team RPC.
- * @param ctx - Client Context carrying the injected navigation, locale, slot, and Session services.
+ * Register the Team Board locale dictionaries, management policy config page,
+ * right-sidebar Team Board tab, and conversation-header shortcut cleanly alongside
+ * built-in `@deepseek-ai/dsh-client-ui-agent-team` and `@deepseek-ai/dsh-client-ui-subagent`.
+ * @param ctx - Client Context carrying the injected navigation, locale, slot, remote, and Session services.
  */
 export function registerAgentTeamUi(ctx: ClientContext): void {
-  ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'client-ui-agent-team: dictionaries')
+  ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'local-team-board: dictionaries')
   const sessions = ctx.sessions
-  const leadSessionId = (sessionId: SessionId): SessionId => {
-    const address = sessions.binding(sessionId)?.session.getSnapshot().subagent?.address
-    return address?.parentSessionId ?? sessionId
-  }
 
   ctx.slots.inject('plugins.row.config', () => ctx.slots.register({
-    name: 'plugins.row.config', key: '@local/dsh-agent-team-fork#fork-management', locale: NS,
+    name: 'plugins.row.config', key: '@local/dsh-agent-team-fork#fork-board', locale: NS,
   }, props => PolicyConfig({ ...props, t: key => props.t(`manage.${key}`) })))
 
-  function openMember(parentSessionId: SessionId, childSessionId: SessionId) {
-    if (childSessionId === parentSessionId) ctx.uiWorkspace.openSession(parentSessionId)
-    else ctx.uiWorkspace.openSession({ parentSessionId, childSessionId, mode: 'continuable' })
+  function openMember(leadSessionId: SessionId, childSessionId: SessionId, parentSessionId?: SessionId) {
+    if (childSessionId === leadSessionId) ctx.uiWorkspace.openSession(leadSessionId)
+    else ctx.uiWorkspace.openSession({ parentSessionId: parentSessionId ?? leadSessionId, childSessionId, mode: 'continuable' })
   }
-
-  const actions: TeamActionInjected = {
-    async executeManagement(sessionId, name, args, signal) {
-      const response = await ctx.remote.commands.execute(sessionId, '/' + name + ' ' + JSON.stringify(args), [], signal)
-      if (!response.ok) throw new Error(response.error.message)
-      const result = response.value?.result
-      if (!result || result.kind !== 'success' || typeof result.text !== 'string') throw new Error(result?.text ?? 'Team command unavailable')
-      return JSON.parse(result.text)
-    },
-    openTeammate(sessionId: SessionId, childSessionId: SessionId): void {
-      if ((sessions.retainInfo(sessionId).getSnapshot().retainedBy.mainView ?? 0) === 0) return
-      openMember(leadSessionId(sessionId), childSessionId)
-    },
-  }
-
-  ctx.slots.inject(
-    'conversation.session.header.actions',
-    () => ctx.slots.register({
-      name: 'conversation.session.header.actions',
-      id: 'agent-team',
-      order: -20,
-      locale: NS,
-      inject: () => actions,
-    }, TeamAction),
-  )
 
   ctx.inject?.(['sidebarRight', 'sidebarRightTabs'], subCtx => {
     const id = '@local/dsh-agent-team-fork/board', kind = 'team-board'
@@ -99,11 +70,23 @@ export function registerAgentTeamUi(ctx: ClientContext): void {
     subCtx.on('connection/reset', adapter.reset)
     const list = sessions.list
     if (list) subCtx.effect(() => {
-      let previous = list.getSnapshot().byId
+      let previous = list.getSnapshot()
       return list.subscribe(() => {
-        const next = list.getSnapshot().byId
-        for (const id of new Set([...Object.keys(previous), ...Object.keys(next)]) as Set<SessionId>) {
-          if (previous[id]?.running !== next[id]?.running) adapter.sessionChanged(id)
+        const next = list.getSnapshot()
+        const prevById = previous.byId ?? {}
+        const nextById = next.byId ?? {}
+        const prevProj = previous.projectionsBySession ?? {}
+        const nextProj = next.projectionsBySession ?? {}
+        const ids = new Set([
+          ...Object.keys(prevById), ...Object.keys(nextById),
+          ...Object.keys(prevProj), ...Object.keys(nextProj),
+        ]) as Set<SessionId>
+        for (const id of ids) {
+          const runningChanged = prevById[id]?.running !== nextById[id]?.running
+          const prevEnabled = prevProj[id]?.values?.agentTeam?.enabled
+          const nextEnabled = nextProj[id]?.values?.agentTeam?.enabled
+          if (prevEnabled !== nextEnabled) adapter.sessionChanged(id, Boolean(nextEnabled))
+          else if (runningChanged) adapter.sessionChanged(id)
         }
         previous = next
       })
@@ -116,7 +99,8 @@ export function registerAgentTeamUi(ctx: ClientContext): void {
       const visible = props.useTabInfo?.().tab.visible ?? true
       return createElement(TeamBoardPane, {
         key: props.sessionId, adapter, sessionId: props.sessionId, t: props.t, visible,
-        openTeammate: (leadId, memberId) => openMember(leadId as SessionId, memberId as SessionId),
+        openTeammate: (leadId, memberId, parentId) =>
+          openMember(leadId as SessionId, memberId as SessionId, parentId as SessionId | undefined),
       })
     }
     subCtx.slots.inject('sidebar.right.pane.tab', () => subCtx.slots.register({

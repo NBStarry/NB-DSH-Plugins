@@ -1,5 +1,6 @@
 import { classify } from './hierarchy.js';
-import { forkManagementConfigEntry } from './fork-config.js';
+import { forkBoardConfigEntry } from './fork-config.js';
+import { readPolicyConfig } from './config.js';
 
 const modes = new Set(['coordinator', 'balanced']);
 export const coordinationScope = 'profile-wide';
@@ -11,12 +12,15 @@ export function createCoordinationManager(ctx, config) {
     if (classify(ctx, agent).kind !== 'root') throw new Error('Only the exact live depth-zero Team Lead may inspect or change coordination mode.');
   }
   function entry() {
-    return forkManagementConfigEntry(ctx);
+    return forkBoardConfigEntry(ctx);
+  }
+  function currentMode() {
+    return readPolicyConfig(config).mode;
   }
   function status(agent) {
     authorize(agent);
     const row = entry();
-    const mode = config.mode.get();
+    const mode = currentMode();
     if (!modes.has(mode)) throw new Error('Current coordination mode is unknown.');
     return { mode, scope: coordinationScope, boundary: coordinationBoundary, entryAvailable: !!row };
   }
@@ -40,7 +44,7 @@ export function createCoordinationManager(ctx, config) {
         authorize(agent);
         if (entry() !== selectedEntry) throw new Error('Configuration entry was replaced; retry.');
         const effective = current.mode ?? inherited.mode ?? 'coordinator';
-        if (effective !== expected || config.mode.get() !== expected) throw new Error('Coordination mode changed; read status and retry.');
+        if (effective !== expected || currentMode() !== expected) throw new Error('Coordination mode changed; read status and retry.');
         return { ...current, mode: requested };
       });
       const after = status(agent);

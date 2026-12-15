@@ -1,13 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol';
-import { isForkTeamService } from '../management/fork-capability.js';
+import { Config, readBooleanConfig } from '../management/config.js';
+import { mountManagement } from '../management/index.js';
 import { contribution, requests, snapshotSchema, postSchema, overviewSchema, imageDataSchema, storedImageSchema } from './contract.js';
 import { appendPost, emptyBoard, parseMentions, readPosts, updateOverview } from './core.js';
+import { listMembers, mapTasks, resolveMember, sameRef } from './team-runtime.js';
 import { createBoardFeed } from './host-watch.js';
 import { trackBoardEvents } from './host-events.js';
 import { installBoardTools } from './host-tools.js';
 import { ingestWorkspaceImage } from './host-images.js';
+
+export { Config } from '../management/config.js';
 
 const spec = { name: 'local_team_board', version: 1, layout: 'per-record', tables: {
   posts: { valueSchema: z.array(postSchema).max(500) }, overviews: { valueSchema: overviewSchema },
@@ -21,13 +25,56 @@ const imageIds = (posts, overview) => new Set([...postImageIds(posts), ...overvi
 const unavailable = () => new RemoteError('team-board/unavailable', 'No Team could be resolved for this session.', {});
 const emptySnapshot = () => ({ ...emptyBoard(), teamId: null, leadSessionId: null, writable: false,
   isTeam: false, members: [], tasks: [], activity: {} });
+const MAX_PARENT_WALK = 8;
 
 export default class TeamBoard extends TypertRemoteService {
-  static inject = ['agentTeams', 'agents', 'storageDomain', 'typert', 'tools', 'systemPrompt'];
-  constructor(ctx) {
-    if (!isForkTeamService(ctx)) throw new Error('Team Board requires the fork agentTeams runtime.');
+  static inject = ['agentTeams', 'subagents', 'agents', 'storageDomain', 'typert', 'tools', 'systemPrompt', 'commands', 'configEditor'];
+  static Config = Config;
+
+  constructor(ctx, config = Config({})) {
     super(ctx, 'teamBoard');
-    this.board = { life: new AbortController(), tails: new Map(), feed: createBoardFeed() };
+    this.config = config;
+    this.board = {
+      life: new AbortController(),
+      tails: new Map(),
+      feed: createBoardFeed(),
+      mgmt: null,
+      mgmtChain: Promise.resolve(),
+      reconcileMessaging: null,
+    };
+  }
+
+  unifiedMessagingEnabled() {
+    return readBooleanConfig(this.config, 'unifiedBoardMessaging', true);
+  }
+
+  managementEnabled() {
+    return readBooleanConfig(this.config, 'managementEnabled', true);
+  }
+
+  syncManagement(desired = this.managementEnabled()) {
+    const { life } = this.board;
+    const run = this.board.mgmtChain.then(async () => {
+      const shouldRun = Boolean(desired) && !life.signal.aborted;
+      if (shouldRun && !this.board.mgmt) {
+        const mounted = await mountManagement(this.ctx, this.config);
+        if (life.signal.aborted || !this.managementEnabled()) {
+          await mounted.dispose();
+          return;
+        }
+        this.board.mgmt = mounted;
+      } else if (!shouldRun && this.board.mgmt) {
+        const old = this.board.mgmt;
+        this.board.mgmt = null;
+        await old.dispose();
+      }
+    });
+    this.board.mgmtChain = run.catch(error => {
+      if (!life.signal.aborted) {
+        this.ctx.logger.warn(`Team management sync failed: ${error?.message ?? error}`);
+      }
+    });
+    return run;
   }
 
   async [TypertRemoteService.init]() {
@@ -35,6 +82,7 @@ export default class TeamBoard extends TypertRemoteService {
     const opening = Promise.resolve().then(() => ctx.storageDomain.open(spec));
     ctx.effect(() => async () => {
       life.abort();
+      await this.syncManagement(false).catch(() => {});
       await Promise.allSettled([...tails.values()]);
       const domain = await opening.catch(() => undefined);
       await domain?.close();
@@ -45,15 +93,30 @@ export default class TeamBoard extends TypertRemoteService {
     this.board.overviews = domain.table('overviews');
     this.board.images = domain.table('images');
     this.board.activity = trackBoardEvents(ctx, agent => this.membership(agent), feed,
-      (agent, id, target, { prompt }) => this.post(agent, { message: prompt.slice(0, 16000), kind: 'brief' }, { brief: { id, target } }));
-    installBoardTools(ctx, this);
+      (agent, id, target, { prompt }) => this.post(agent, { message: prompt.slice(0, 16000), kind: 'brief' }, { brief: { id, target } }),
+      life.signal);
+    const { reconcileAll } = installBoardTools(ctx, this);
+    this.board.reconcileMessaging = reconcileAll;
+    ctx.on('loader/volatile-update', paths => {
+      if (life.signal.aborted) return;
+      const changed = new Set((paths ?? []).map(p => (Array.isArray(p) ? p[0] : p)));
+      if (!changed.size || changed.has('unifiedBoardMessaging')) {
+        this.board.reconcileMessaging?.();
+      }
+      if (!changed.size || changed.has('managementEnabled')) {
+        void this.syncManagement();
+      }
+    });
+    if (this.managementEnabled()) {
+      await this.syncManagement(true);
+      if (life.signal.aborted) return;
+    }
     ctx.effect(() => ctx.typert.register(contribution));
   }
 
   membership(agent) {
-    if (!agent || this.board.life.signal.aborted || this.ctx.agents.get(agent.id) !== agent) return;
-    const m = this.ctx.agentTeams.tryMembership(agent);
-    if (m && this.ctx.agents.get(m.root.id) === m.root) return m;
+    if (this.board.life.signal.aborted) return;
+    return resolveMember(this.ctx, agent);
   }
   requireMember(agent) {
     const m = this.membership(agent);
@@ -76,10 +139,14 @@ export default class TeamBoard extends TypertRemoteService {
     const posts = this.board.posts.get(teamId) ?? [];
     return { posts, latestBoardSeq: posts.at(-1)?.seq ?? 0, overview: this.board.overviews.get(teamId) ?? emptyBoard().overview };
   }
-  liveTeam(root) {
+  hasPersistedBoardState(rootId) {
+    return (this.board.posts.get(rootId)?.length ?? 0) > 0 || (this.board.overviews.get(rootId)?.revision ?? 0) > 0;
+  }
+  async liveTeam(root, signal = this.board.life.signal) {
     const m = this.membership(root);
-    if (!m || m.root !== root) return null;
-    return { id: m.id, root, members: this.ctx.agentTeams.listMembers(root), tasks: this.ctx.agentTeams.listTasks(root) };
+    if (!m || !sameRef(m.root, root)) return null;
+    const members = await listMembers(this.ctx, m.id, signal);
+    return { id: m.id, root, members, tasks: mapTasks(this.ctx.agentTeams.listTasks(root)) };
   }
   async resolveColdTeam(sessionId, signal, listen) {
     const query = this.ctx.get?.('sessionQuery');
@@ -94,41 +161,46 @@ export default class TeamBoard extends TypertRemoteService {
       }
     };
     try {
-      const source = await observe(sessionId);
-      if (source.header.origin !== 'subagent') return this.liveTeam(this.ctx.agents.get(sessionId)) ?? this.coldTeam(sessionId, source.team);
-      const leadId = source.header.parentSession;
-      if (!leadId || leadId === sessionId) return null;
-      listen?.(leadId);
-      const memberOf = team => team?.members.some(m => m.id === sessionId && m.role === 'teammate'
-        && (m.status === 'running' || m.status === 'inactive' || m.status === 'provisioning'));
-      const live = this.liveTeam(this.ctx.agents.get(leadId));
-      if (live) return memberOf(live) ? live : null;
-      const parent = await observe(leadId);
-      if (parent.header.origin === 'subagent') return null;
-      const team = this.liveTeam(this.ctx.agents.get(leadId)) ?? this.coldTeam(leadId, parent.team);
-      return memberOf(team) ? team : null;
+      let currentId = sessionId;
+      let current = await observe(currentId);
+      const visited = new Set([currentId]);
+      let hops = 0;
+      while (current.header.origin === 'subagent') {
+        const parentId = current.header.parentSession;
+        if (!parentId || visited.has(parentId) || ++hops > MAX_PARENT_WALK) return null;
+        visited.add(parentId);
+        currentId = parentId;
+        current = await observe(currentId);
+      }
+      const rootId = current.header.id ?? currentId;
+      if (rootId !== sessionId) listen?.(rootId);
+      const liveRoot = this.ctx.agents.get(rootId);
+      if (liveRoot) {
+        const live = await this.liveTeam(liveRoot, signal);
+        if (!live) return null;
+        return sessionId === rootId || live.members.some(m => m.id === sessionId && m.role === 'teammate') ? live : null;
+      }
+      const proj = current.team;
+      if (proj?.failure) return null;
+      if (proj?.enabled !== true && !this.hasPersistedBoardState(rootId)) return null;
+      const members = await listMembers(this.ctx, rootId, signal);
+      if (sessionId !== rootId && !members.some(m => m.id === sessionId && m.role === 'teammate')) return null;
+      return { id: rootId, members, tasks: mapTasks(proj?.tasks ?? []) };
     } catch {
       signal.throwIfAborted();
       return null;
     }
   }
-  coldTeam(id, projection) {
-    if (projection?.failure) return null;
-    const members = projection?.members.map(({ id, name, role, phase, error }) => ({ id, name, role,
-      status: phase === 'active' ? (this.ctx.agents.get(id)?.status === 'running' ? 'running' : 'inactive') : phase,
-      ...(error === undefined ? {} : { diagnostics: [error] }),
-    })) ?? [];
-    if (!members.some(m => m.id === id && m.role === 'lead')) members.unshift({ id, name: 'lead', role: 'lead', status: 'inactive' });
-    return { id, members, tasks: projection?.tasks.map(task => ({ ...task, archived: task.archived ?? false })) ?? [] };
-  }
   async resolveTeam(sessionId, signal, listen) {
     signal.throwIfAborted();
-    const m = this.membership(this.ctx.agents.get(sessionId));
+    const liveAgent = this.ctx.agents.get(sessionId);
+    const m = this.membership(liveAgent);
     if (m) {
       listen?.(m.id);
-      return this.liveTeam(m.root);
+      return await this.liveTeam(m.root, signal);
     }
-    return this.resolveColdTeam(sessionId, signal, listen);
+    if (liveAgent && liveAgent.session?.header?.origin !== 'subagent') return null;
+    return await this.resolveColdTeam(sessionId, signal, listen);
   }
   view(team, writable) {
     if (!team) return emptySnapshot();
@@ -187,11 +259,12 @@ export default class TeamBoard extends TypertRemoteService {
     const id = team?.id ?? member.id;
     const captured = await this.captureImages(agent, args.images ?? [], signal);
     return this.transact(id, signal, async state => {
-      if (member && this.requireMember(agent).root !== member.root) throw unavailable();
+      if (member && !sameRef(this.requireMember(agent).root, member.root)) throw unavailable();
       const author = member?.name ?? 'user', postId = brief ? `spawn:${brief.id}` : randomUUID();
       if (brief && state.posts.some(p => p.id === postId)) return;
+      const members = brief ? [] : (agent ? await listMembers(this.ctx, id, signal) : team.members);
       const { recipients, skipped } = brief ? { recipients: [], skipped: [] }
-        : parseMentions(args.message, agent ? this.ctx.agentTeams.listMembers(agent) : team.members, args.mentions, team ? null : author, args.notify);
+        : parseMentions(args.message, members, args.mentions, team ? null : author, args.notify);
       const time = now(), images = captured.map(({ dataBase64, ...ref }) => ref);
       const next = appendPost(state, { id: postId, time, author, kind: args.kind ?? 'discussion', text: args.message,
         mentions: brief ? [brief.target] : recipients, deliveries: [], ...(images.length ? { images } : {}) });
@@ -216,8 +289,13 @@ export default class TeamBoard extends TypertRemoteService {
           if (current.id !== id) throw unavailable();
           signal.throwIfAborted();
           const content = [{ type: 'text', text: `[Discussion Board #${post.seq} | @${author} -> ${recipients.map(n => '@' + n).join(', ')}]\n${post.text}` }];
-          if (team && target === 'lead') await agent.steer({ id: randomUUID(), role: 'user', content, source: { kind: 'user' } });
-          else await this.ctx.agentTeams.sendMessage(agent, { target, content, signal });
+          if (team && target === 'lead') {
+            await agent.steer({ id: randomUUID(), role: 'user', content, source: { kind: 'user' } });
+          } else {
+            const targetMember = members.find(m => m.name === target);
+            const targetId = targetMember?.id ?? await this.ctx.subagents.resolveName(agent, target, signal);
+            await this.ctx.subagents.sendMessage(agent, targetId, content, { signal });
+          }
           deliveries.push({ target, status: 'delivered' });
         } catch {
           deliveries.push({ target, status: 'failed', error: 'Delivery not confirmed; no automatic retry.' });
@@ -236,7 +314,7 @@ export default class TeamBoard extends TypertRemoteService {
     const m = this.requireMember(agent);
     const captured = await this.captureImages(agent, patch.snapshot ? [patch.snapshot] : [], signal);
     return this.saveOverview(m.id, patch, signal, () => {
-      if (this.requireMember(agent).root !== m.root) throw unavailable();
+      if (!sameRef(this.requireMember(agent).root, m.root)) throw unavailable();
       return { author: m.name, role: m.role };
     }, captured);
   }
@@ -292,12 +370,12 @@ export default class TeamBoard extends TypertRemoteService {
       signal.throwIfAborted();
       const { agent, error } = await controller.resolveAgent(team.id);
       signal.throwIfAborted();
-      const live = agent?.id === team.id ? this.liveTeam(agent) : null;
+      const live = agent?.id === team.id ? await this.liveTeam(agent, signal) : null;
       if (!live) throw error ?? unavailable();
       team = live;
     }
     await this.post(team.root, { ...args, kind: 'user' }, { team, signal });
-    return this.view(this.liveTeam(team.root) ?? team, writable);
+    return this.view((team.root ? await this.liveTeam(team.root, signal) : null) ?? team, writable);
   }
   async updateOverview(request) {
     const { sessionId, ...patch } = requests.updateOverview.parse(request), writable = this.authority(true), signal = this.signal();
@@ -308,7 +386,7 @@ export default class TeamBoard extends TypertRemoteService {
       if (error.code !== 'TEAM_BOARD_REVISION_CONFLICT') throw error;
       throw new RemoteError('team-board/revision-conflict', error.message, {});
     }
-    return this.view(this.liveTeam(team.root) ?? team, writable);
+    return this.view((team.root ? await this.liveTeam(team.root, signal) : null) ?? team, writable);
   }
   async interruptMember(request) {
     const { sessionId, target } = requests.interruptMember.parse(request), writable = this.authority(true), signal = this.signal();
@@ -316,11 +394,12 @@ export default class TeamBoard extends TypertRemoteService {
     const team = await this.resolveTeam(sessionId, signal);
     if (!team) throw unavailable();
     signal.throwIfAborted();
-    if (!team.root || !team.members.some(m => m.name === target && m.role === 'teammate' && m.status === 'running')) {
+    const member = team.root ? team.members.find(m => m.name === target && m.role === 'teammate' && m.status === 'running') : undefined;
+    if (!member) {
       throw new RemoteError('team-board/member-not-running', 'Only an online, running teammate can be interrupted.', {});
     }
-    this.ctx.agentTeams.interrupt(team.root, target);
+    this.ctx.subagents.interrupt(member.id, { kind: 'user' });
     this.board.feed.changed(team.id);
-    return this.view(this.liveTeam(team.root), writable);
+    return this.view(await this.liveTeam(team.root, signal), writable);
   }
 }

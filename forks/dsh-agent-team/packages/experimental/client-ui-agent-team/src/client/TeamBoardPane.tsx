@@ -6,14 +6,18 @@ import css from './TeamBoardPane.module.css'
 type Translate = (key: TeamKey, args?: Record<string, string | number>) => string
 type BoardProps = { adapter: BoardAdapter; sessionId: Parameters<typeof useBoardState>[1]; t: Translate }
 type PaneProps = BoardProps & {
-  openTeammate: (leadId: NonNullable<BoardSnapshot['leadSessionId']>, memberId: BoardSnapshot['members'][number]['id']) => void | Promise<void>
+  openTeammate: (
+    leadId: NonNullable<BoardSnapshot['leadSessionId']>,
+    memberId: BoardSnapshot['members'][number]['id'],
+    parentId?: BoardSnapshot['members'][number]['parentId'],
+  ) => void | Promise<void>
   visible?: boolean
 }
 type ViewProps = PaneProps & { snapshot: BoardSnapshot; writable: boolean }
 type Post = BoardSnapshot['posts'][number]
 type Member = BoardSnapshot['members'][number]
 type Overview = BoardSnapshot['overview']
-type GalleryImage = BoardImageRef & { author: string; time: string; group?: string }
+type GalleryImage = BoardImageRef & { author: string; time: string; group?: string | undefined }
 type OpenGallery = (images: readonly GalleryImage[], index: number, trigger: HTMLButtonElement) => void
 type ImageCache = ReturnType<typeof createBoardImageCache>
 type ImageGalleryProps = { cache: ImageCache; openGallery: OpenGallery }
@@ -24,8 +28,8 @@ const postKinds = ['brief', 'update', 'discussion', 'decision', 'user'] as const
 const messageLimit = 16000
 const bottomDistance = 64
 
-// Same whole-handle rules as the Host, including its handling of unknown targets.
-const mentionPattern = /(?<![\w@.+-])@([a-z0-9]+(?:-[a-z0-9]+)*)(?![\w@-])/gu
+// Same whole-handle rules as the Host, including nested slash-path targets and unknown targets.
+const mentionPattern = /(?<![\w@.+-])@([a-z0-9]+(?:-[a-z0-9]+)*(?:\/[a-z0-9]+(?:-[a-z0-9]+)*)*)(?![\w@/-])/gu
 const isReachable = (member: Member) => member.status === 'running' || member.status === 'inactive'
 const memberActivity = (snapshot: BoardSnapshot, member: Member) =>
   Object.hasOwn(snapshot.activity, member.id) ? snapshot.activity[member.id] : undefined
@@ -38,7 +42,7 @@ const handles = (names: readonly string[]) => names.map(name => `@${name}`).join
 function expectedRecipients(text: string, members: readonly Member[], announceOnly: boolean): string[] {
   if (announceOnly || !text.trim()) return []
   const reachable = members.filter(isReachable).map(member => member.name)
-  const mentions = new Set(Array.from(text.matchAll(mentionPattern), match => match[1]).filter(name => name.length <= 64))
+  const mentions = new Set(Array.from(text.matchAll(mentionPattern), match => match[1]).filter((name): name is string => typeof name === 'string' && name.length <= 128))
   if (!mentions.size) mentions.add('lead')
   return reachable.filter(name => mentions.has('all') || mentions.has(name))
 }
@@ -67,7 +71,7 @@ function authorTone(name: string): 'user' | 'lead' | 'a' | 'b' | 'c' | 'd' {
   if (name === 'lead') return 'lead'
   let hash = 0
   for (let i = 0; i < name.length; i++) hash = (hash * 31 + name.charCodeAt(i)) >>> 0
-  return (['a', 'b', 'c', 'd'] as const)[hash % 4]
+  return (['a', 'b', 'c', 'd'] as const)[hash % 4] ?? 'a'
 }
 
 function authorInitial(name: string, t: Translate) {
@@ -83,7 +87,7 @@ function entryBadge(snapshot: BoardSnapshot | null, unreadCount: number, t: Tran
 }
 
 // Inline Lucide-style stroke icons (zero runtime dependencies).
-function Icon({ size = 14, className, children }: { size?: number; className?: string; children: ReactNode }) {
+function Icon({ size = 14, className, children }: { size?: number; className?: string | undefined; children: ReactNode }) {
   return <svg className={className} width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
     strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     {children}
@@ -589,6 +593,7 @@ function ImageLightbox({ images, initialIndex, trigger, cache, t, close }: {
       if (trigger.isConnected) trigger.focus()
     }
   }, [trigger])
+  if (!image) return null
 
   return <dialog className={css.lightbox} aria-labelledby={heading} ref={dialog}
     onCancel={event => { event.preventDefault(); close() }}
@@ -770,7 +775,7 @@ function MemberCard({ member, snapshot, adapter, sessionId, t, openTeammate, wri
   async function open() {
     if (!leadId || !canOpen) return
     setError(null)
-    try { await openTeammate(leadId, member.id) }
+    try { await openTeammate(leadId, member.id, member.parentId) }
     catch (cause) { setError({ key: 'board.openError', message: errorMessage(cause) }) }
   }
 
@@ -824,8 +829,8 @@ function MemberCard({ member, snapshot, adapter, sessionId, t, openTeammate, wri
 }
 
 function highlightMentions(text: string) {
-  return text.split(/((?<![\w@.+-])@[a-z0-9]+(?:-[a-z0-9]+)*(?![\w@-]))/gu).map((part, index) =>
-    index % 2 && part.length <= 65 ? <mark className={css.mention} key={index}>{part}</mark> : part)
+  return text.split(/((?<![\w@.+-])@[a-z0-9]+(?:-[a-z0-9]+)*(?:\/[a-z0-9]+(?:-[a-z0-9]+)*)*(?![\w@/-]))/gu).map((part, index) =>
+    index % 2 && part.length <= 129 ? <mark className={css.mention} key={index}>{part}</mark> : part)
 }
 
 const PostText = memo(function PostText({ text }: { text: string }) {
@@ -836,7 +841,7 @@ const PostText = memo(function PostText({ text }: { text: string }) {
   for (const fence of text.matchAll(/^```([^\r\n]*)\r?($|\n)/gmu)) {
     if (!opening) {
       opening = fence
-    } else if (!fence[1].trim()) {
+    } else if (!(fence[1] ?? '').trim()) {
       const start = opening.index ?? 0
       const end = fence.index ?? text.length
       const rawPreceding = text.slice(cursor, start)

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { resolveMember, sameRef } from '../board/team-runtime.js';
 
 const WINDOW_MS = 10_000;
 const HARD = /(?:AUTH|UNAUTHORIZED|FORBIDDEN|QUOTA_EXHAUSTED|CONTEXT_WINDOW_EXCEEDED|MODEL_SWITCH_COMPACTION_FAILED|INVALID_REQUEST)/;
@@ -9,12 +10,9 @@ export function createFailureReporter(ctx, { windowMs = WINDOW_MS } = {}) {
   const entries = new Map();
   let closed = false;
   function live(agent, session) {
-    if (closed || !agent || ctx.agents.get(agent.id) !== agent || agent.session !== session) return;
-    const member = ctx.agentTeams.tryMembership(agent);
-    if (member?.role !== 'teammate' || !member.root || ctx.agents.get(member.root.id) !== member.root) return;
-    const rows = ctx.agentTeams.listMembers(agent);
-    if (!rows.some(row => row.id === agent.id && row.name === member.name && row.role === 'teammate' && !['failed', 'provisioning'].includes(row.status))) return;
-    if (!rows.some(row => row.id === member.root.id && row.name === 'lead' && row.role === 'lead')) return;
+    if (closed || !agent || !sameRef(ctx.agents.get(agent.id), agent) || agent.session !== session) return;
+    const member = resolveMember(ctx, agent);
+    if (member?.role !== 'teammate' || !member.root || !sameRef(ctx.agents.get(member.root.id), member.root)) return;
     return member;
   }
   function schedule(entry) {
@@ -28,12 +26,12 @@ export function createFailureReporter(ctx, { windowMs = WINDOW_MS } = {}) {
     return `成员 ${entry.name} 回合失败（${new Date(entry.time).toISOString()}；连续 ${entry.consecutive} 次，本窗口 ${entry.count} 次）：${parts.join('；')}。请向用户说明错误及影响，再等待指示或按已有授权处理。`;
   }
   function owner(entry) {
-    if (closed || ctx.agents.get(entry.root.id) !== entry.root || entry.root.session !== entry.rootSession) return;
+    if (closed || !sameRef(ctx.agents.get(entry.root.id), entry.root) || entry.root.session !== entry.rootSession) return;
     // Cordis 4 erases FiberState.UNLOADING (5); registry removal may follow scope disposal.
     if (entry.root.ctx?.fiber?.uid === null || entry.root.ctx?.fiber?.state === 5) return;
-    const rows = ctx.agentTeams.listMembers(entry.root);
-    if (!rows.some(row => row.id === entry.memberId && row.name === entry.name && row.role === 'teammate')) return;
-    return rows.find(row => row.id === entry.root.id && row.name === 'lead' && row.role === 'lead');
+    const lead = resolveMember(ctx, entry.root);
+    if (lead?.role !== 'lead') return;
+    return { status: entry.root.status };
   }
   function flush(entry) {
     if (closed || !entry.count || entry.sending || entry.deliveryUnconfirmed) return;
@@ -41,8 +39,12 @@ export function createFailureReporter(ctx, { windowMs = WINDOW_MS } = {}) {
       const lead = owner(entry);
       if (!lead) { entries.delete(entry.memberId); return; }
       if (!entry.hard && lead.status !== 'running') return;
-      const message = { id: randomUUID(), role: 'user', content: [{ type: 'text', text: text(entry) }],
-        source: { kind: 'local-team-failure', form: 'notice', summary: bounded(`成员 ${entry.name} 回合失败`, 120) } };
+      const message = {
+        id: randomUUID(),
+        role: 'user',
+        content: [{ type: 'text', text: text(entry) }],
+        source: { kind: 'local-team-failure', form: 'notice', summary: bounded(`成员 ${entry.name} 回合失败`, 120) },
+      };
       // The child may already be cold; only the captured live Lead owns delivery.
       entry.sending = true;
       entry.root.send(message, 'next-step', entry.hard);
@@ -51,7 +53,7 @@ export function createFailureReporter(ctx, { windowMs = WINDOW_MS } = {}) {
       entry.deliveryUnconfirmed = true;
       // Do not replay an uncertain batch; a later failure starts a new batch.
       entry.count = 0; entry.codes.clear(); entry.other = 0; entry.hard = false;
-      if (!closed) ctx.logger.warn(`Team-only: failure report delivery unconfirmed for ${entry.name}; no automatic retry: ${bounded(error?.message, 120) || 'unknown'}`);
+      if (!closed) ctx.logger.warn(`Team management: failure report delivery unconfirmed for ${entry.name}; no automatic retry: ${bounded(error?.message, 120) || 'unknown'}`);
     } finally { entry.sending = false; }
   }
   function observe(session, event) {
@@ -61,10 +63,13 @@ export function createFailureReporter(ctx, { windowMs = WINDOW_MS } = {}) {
       const member = live(agent, session);
       if (!member) return;
       let entry = entries.get(agent.id);
-      if (entry && (entry.root !== member.root || entry.name !== member.name)) {
+      if (entry && (!sameRef(entry.root, member.root) || entry.name !== member.name)) {
         clearTimeout(entry.timer); entries.delete(agent.id); entry = undefined;
       }
-      if (!entry) { entry = { memberId: agent.id, root: member.root, rootSession: member.root.session, name: member.name, lastSeq: -1, consecutive: 0, count: 0, codes: new Map(), other: 0, hard: false }; entries.set(agent.id, entry); }
+      if (!entry) {
+        entry = { memberId: agent.id, root: member.root, rootSession: member.root.session, name: member.name, lastSeq: -1, consecutive: 0, count: 0, codes: new Map(), other: 0, hard: false };
+        entries.set(agent.id, entry);
+      }
       if (event.seq <= entry.lastSeq) return;
       entry.lastSeq = event.seq;
       if (event.data.reason?.kind !== 'error') { entry.consecutive = 0; delete entry.lastFailure; return; }
@@ -80,11 +85,11 @@ export function createFailureReporter(ctx, { windowMs = WINDOW_MS } = {}) {
       else if (entry.codes.size < MAX_CODES) entry.codes.set(code, { count: 1, message });
       else entry.other++;
       schedule(entry);
-    } catch (error) { if (!closed) ctx.logger.warn(`Team-only: failure observation unavailable: ${bounded(error?.message, 120) || 'unknown'}`); }
+    } catch (error) { if (!closed) ctx.logger.warn(`Team management: failure observation unavailable: ${bounded(error?.message, 120) || 'unknown'}`); }
   }
   function snapshot(root, memberId) {
     const entry = entries.get(memberId);
-    if (!entry?.lastFailure || entry.root !== root) return;
+    if (!entry?.lastFailure || !sameRef(entry.root, root)) return;
     try {
       if (!owner(entry)) return;
       return { ...entry.lastFailure, ...(entry.deliveryUnconfirmed ? { delivery: 'unconfirmed' } : {}) };
@@ -92,11 +97,11 @@ export function createFailureReporter(ctx, { windowMs = WINDOW_MS } = {}) {
   }
   function status({ agent, status }) {
     if (closed || status !== 'running') return;
-    for (const entry of entries.values()) if (entry.root === agent && !entry.timer && !entry.hard) flush(entry);
+    for (const entry of entries.values()) if (sameRef(entry.root, agent) && !entry.timer && !entry.hard) flush(entry);
   }
   function disposeAgent(agent) {
     // Keep a cold member's report and diagnostic until its Lead closes.
-    for (const [member, value] of entries) if (value.root === agent) { if (value.timer) clearTimeout(value.timer); entries.delete(member); }
+    for (const [member, value] of entries) if (sameRef(value.root, agent)) { if (value.timer) clearTimeout(value.timer); entries.delete(member); }
   }
   function close() {
     closed = true;

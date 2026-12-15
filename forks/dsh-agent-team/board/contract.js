@@ -6,8 +6,8 @@ const obj = z.strictObject;
 const id = z.string().min(1);
 const seq = z.number().int().nonnegative();
 const time = z.iso.datetime();
-export const targetPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-const target = z.string().max(64).regex(targetPattern);
+export const targetPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*(?:\/[a-z0-9]+(?:-[a-z0-9]+)*)*$/;
+const target = z.string().max(128).regex(targetPattern);
 const text = z.string().min(1).max(16000).refine(s => !!s.trim(), 'message is blank');
 const status = z.enum(['pending', 'in_progress', 'blocked', 'done']);
 const title = z.string().max(120), goal = z.string().max(2000);
@@ -42,11 +42,11 @@ export const postSchema = obj({ seq: seq.positive(), id, time, author: target,
   images: z.array(imageRefSchema).max(4).optional(),
 });
 export const memberSchema = obj({ id, name: target, role: z.enum(['lead','teammate']),
-  status: z.enum(['running','inactive','provisioning','failed']), description: z.string().optional(),
+  status: z.enum(['running','inactive','provisioning','failed']), parentId: id.optional(), description: z.string().optional(),
   provider: z.string().optional(), context: z.enum(['fresh','fork']).optional(), model: z.string().optional(), diagnostics: z.array(z.string()).optional(),
 });
 export const taskSchema = obj({ id, revision: seq, subject: id, description: z.string(),
-  status: z.enum(['pending','in_progress','completed','deleted']), blockedBy: z.array(id), writeScopes: z.array(id),
+  status: z.enum(['pending','in_progress','completed','deleted']), blockedBy: z.array(id), writeScopes: z.array(z.string()),
   ownerName: id.optional(), ready: z.boolean(), writeScopeWarnings: z.array(z.string()), archived: z.boolean(), archivedAt: z.string().optional(),
 });
 export const activitySchema = obj({ running: z.boolean(), waitingApproval: z.boolean(), pendingTool: z.string().nullable(), lastActivityText: z.string(), updatedAt: time.nullable() });
