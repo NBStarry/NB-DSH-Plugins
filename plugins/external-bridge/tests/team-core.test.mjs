@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate as nextTick } from 'node:timers/promises';
 import { createBridgeCore } from '../core.js';
+import { assertCompatibleBinding } from '../store.js';
 
 // Two Teams reuse the same human-facing name; object identity, not a field on the Agent, proves membership.
 function fixture(t, { service = true } = {}) {
@@ -52,7 +53,16 @@ function fixture(t, { service = true } = {}) {
     },
     sessionController: { resolveAgent(id) { wakes.push(id); assert.fail('unexpected wake'); } },
   };
+  const bindings = new Map();
   const store = {
+    getBinding: id => bindings.get(id) ?? null,
+    async setSessionBinding(id, peer, { validate } = {}) {
+      await validate?.();
+      if (!grants.has(id)) throw Object.assign(new Error('Authorization required'), { code: 'FORBIDDEN', statusCode: 403 });
+      assertCompatibleBinding(bindings.get(id), peer);
+      if (peer && !bindings.has(id)) bindings.set(id, { ...peer, boundAt: 1 });
+      return bindings.get(id) ?? null;
+    },
     isEnabled: () => true, isAuthorized: id => grants.has(id), getAuthorization: id => grants.get(id),
     authorizedSessionIds: () => [...grants.keys()], isApprovalAllowed: id => grants.get(id)?.allowApproval === true,
     getPushConfig: () => ({ enabled: false, mode: 'direct' }), recordAudit(entry) { audit.push(entry); },
@@ -529,4 +539,29 @@ test('cold-member wake firing agent/created before resident registration complet
   };
   await assert.rejects(h.rpc('team_send_member', { target: 'helper', text: 'forged', requestId: 'wake-forged' }), { code: 'DELIVERY_UNKNOWN' });
   assert.equal(aborted, true);
+});
+
+test('deciding a Team member approval cancels deferred remote UI signal and restores request.signal on settle', async t => {
+  const h = fixture(t); h.grant(h.lead);
+  const orig = new AbortController().signal;
+  const req = { agent: h.worker, toolName: 'bash', reason: 'member check', signal: orig };
+  let aborted = false, settleReady;
+  const ready = new Promise(resolve => { settleReady = resolve; });
+  const pending = h.core.handleApprovalRequest(req, () => new Promise((_, reject) => {
+    // Mirrors dsh-api-remotes -> dsh-api-gateway reading req.signal on a later microtask.
+    queueMicrotask(() => {
+      const sig = req.signal;
+      sig.addEventListener('abort', () => { aborted = true; reject(sig.reason); }, { once: true });
+      settleReady();
+    });
+  }));
+  await ready;
+  const [{ approvalId }] = (await h.rpc('team_read_member', { target: 'worker' })).pendingApprovals;
+  const res = await h.rpc('decide_approval', { target: 'worker', approvalId, decision: 'allow' });
+  assert.equal(res.outcome, 'allowed-once');
+  assert.equal(aborted, true);
+  assert.equal(await pending, 'allowed-once');
+  await nextTick();
+  assert.equal(req.signal, orig);
+  assert.equal(orig.aborted, false);
 });

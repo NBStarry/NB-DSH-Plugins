@@ -17,8 +17,9 @@
 import { createTeamAccess, teamHeader, validTarget } from './team-access.js';
 import { createDispatchState } from './dispatch-state.js';
 import { randomUUID } from 'node:crypto';
-import { peerTitle, pendingEvent, safeText } from './push-content.js';
+import { pendingEvent, safeText } from './push-content.js';
 import { isRelaySurface, validConversationId } from './push-transport.js';
+import { assertCompatibleBinding, bindingAddress } from './store.js';
 
 export const MESSAGE_SOURCE_KIND = 'plugin:@local/dsh-external-bridge';
 const peerEnvelope = id => '[From Antigravity: ' + id + ']\n\n';
@@ -30,9 +31,51 @@ const REQUEST_ID_TTL_MS = 10 * 60_000;
 const MAX_REQUEST_IDS = 500;
 const DEFAULT_WAIT_MS = 60_000;
 const MAX_WAIT_MS = 300_000;
+const SESSION_LIST_TTL_MS = 30_000;
+const SESSION_LIST_KEY = Symbol('session directory');
 
+// An underlying read belongs to all remaining consumers, not to the first request.
+function sharedRead(reads, key, signal, load, commit) {
+  signal?.throwIfAborted();
+  let job = reads.get(key);
+  if (!job) {
+    const controller = new AbortController();
+    job = { controller, users: 0 };
+    reads.set(key, job);
+    job.done = Promise.resolve().then(() => {
+      controller.signal.throwIfAborted();
+      return load(controller.signal);
+    }).then(value => {
+      controller.signal.throwIfAborted();
+      if (reads.get(key) === job) commit(value);
+      return value;
+    }).finally(() => { if (reads.get(key) === job) reads.delete(key); });
+  }
+  job.users++;
+  const controller = job.controller;
+  const waitSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+  return new Promise((resolve, reject) => {
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      waitSignal.removeEventListener('abort', abort);
+      if (--job.users === 0 && reads.get(key) === job) {
+        reads.delete(key);
+        controller.abort();
+      }
+    };
+    const abort = () => { release(); reject(waitSignal.reason); };
+    waitSignal.addEventListener('abort', abort, { once: true });
+    job.done.then(value => { release(); resolve(value); }, error => { release(); reject(error); });
+  });
+}
+
+// Host errors can carry both RPC-like codes and private configuration in their messages.
+const bridgeErrors = new WeakSet();
 export function bridgeError(code, message, statusCode = 400) {
   const err = new Error(message);
+  bridgeErrors.add(err);
   err.code = code;
   err.statusCode = statusCode;
   return err;
@@ -54,16 +97,48 @@ export function isOrdinaryLiveAgent(agent, id) {
   return true;
 }
 
+const modelFields = ['provider', 'model', 'reasoningEffort', 'serviceTier'];
+const validModelId = s => typeof s === 'string' && s.length > 0 && s.length <= 256 && s === s.trim() && !/[\p{Cc}\p{Cf}]/u.test(s);
+const invalidModel = () => bridgeError('INVALID_REQUEST', 'Invalid model parameters');
+const modelUnavailable = () => bridgeError('UNAVAILABLE', 'Model service or selection unavailable', 503);
+const sameSelection = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+function modelKeys(input, allowed) {
+  if (!input || typeof input !== 'object' || Array.isArray(input) ||
+      Object.keys(input).some(k => !allowed.includes(k) || input[k] === undefined)) throw invalidModel();
+}
+
+// Fixed order for CAS; never forward runtime configuration or adapter defaults.
+function selectionOf(value) {
+  if (value === null) return null;
+  if (!validModelId(value?.provider) || !validModelId(value.model) ||
+      (value.reasoningEffort !== undefined && !validModelId(value.reasoningEffort)) ||
+      (value.serviceTier !== undefined && !['default', 'priority'].includes(value.serviceTier))) throw invalidModel();
+  return { provider: value.provider, model: value.model,
+    ...(value.reasoningEffort !== undefined && { reasoningEffort: value.reasoningEffort }),
+    ...(value.serviceTier !== undefined && { serviceTier: value.serviceTier }) };
+}
+
+function modelRequest(input) {
+  const fields = ['sessionId', 'target', 'action', 'callerConversationId'];
+  if (input?.action === 'set') fields.push(...modelFields, 'wake', 'expectedSelection');
+  modelKeys(input, fields);
+  const { sessionId, target, action, callerConversationId, wake, expectedSelection } = input;
+  if (!validModelId(sessionId) || !['status', 'set'].includes(action) ||
+      (target !== undefined && !validTarget(target)) || (wake !== undefined && typeof wake !== 'boolean') ||
+      (callerConversationId !== undefined && !validConversationId(callerConversationId))) throw invalidModel();
+  if (expectedSelection != null) modelKeys(expectedSelection, modelFields);
+  return { sessionId, target, callerConversationId, wake, next: action === 'set' ? selectionOf(input) : null,
+    expected: expectedSelection === undefined ? undefined : selectionOf(expectedSelection) };
+}
+
+function currentSelection(agent) {
+  try { return selectionOf(agent.model.current() ?? null); } catch { throw modelUnavailable(); }
+}
+
 function replyAddress(value) {
   if (value === undefined) return null;
-  if (!value || typeof value !== 'object' || Array.isArray(value) || !validConversationId(value.conversationId) ||
-      Object.keys(value).some(key => !['conversationId', 'title', 'surface'].includes(key)) ||
-      (value.title !== undefined && (typeof value.title !== 'string' || value.title.length > 120)) ||
-      (value.surface !== undefined && !isRelaySurface(value.surface))) {
-    throw bridgeError('INVALID_REQUEST', 'replyTo must name an existing Antigravity conversation, with an optional title (max 120 chars) and surface app, cli or ide');
-  }
-  const title = peerTitle(value.title);
-  return { conversationId: value.conversationId, title, surface: value.surface };
+  return bindingAddress(value, 'replyTo (expected conversationId, optional title up to 120 chars and app/cli/ide surface)');
 }
 
 function truncateText(text, limit) {
@@ -220,6 +295,19 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
   const pendingQuestions = new Map(); // questionRequestId -> entry
   const waiters = new Map(); // sessionId -> Set<waiter>
   let closed = false;
+  const titles = new Map();
+  const reads = new Map();
+  let sessionList;
+
+  function invalidateRead(key) {
+    const job = reads.get(key);
+    reads.delete(key);
+    job?.controller.abort();
+  }
+  function forgetTitle(id) {
+    titles.delete(id);
+    invalidateRead(id);
+  }
   const dispatches = createDispatchState({ now });
   const pushMeta = row => dispatchPush?.(row.sessionId, row.peer) ?? { pushEnabled: false, relayOnline: 0 };
   const receiptMeta = (row, fallback) => {
@@ -378,6 +466,22 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     return store.getAuthorization(sessionId);
   }
 
+  function checkSendBinding(sessionId, peer, signal, claimed = false) {
+    assertAuthorized(sessionId);
+    if (held(sessionId)) throw bridgeError('FORBIDDEN', 'Session authorization changing', 403);
+    signal?.throwIfAborted();
+    const boundTo = store.getBinding(sessionId);
+    assertCompatibleBinding(boundTo, peer);
+    if (claimed && peer && !boundTo) throw bridgeError('CONFLICT', 'Session binding changed before delivery', 409);
+  }
+
+  function claimSendBinding(sessionId, peer, signal, validate) {
+    return store.setSessionBinding(sessionId, peer, { forSend: true, validate: () => {
+      checkSendBinding(sessionId, peer, signal);
+      validate?.();
+    }, onBindingChanged: next => cancelIncompatibleTeamSends(sessionId, next) });
+  }
+
   function chargeRate(sessionId) {
     const t = now();
     for (const [key, times] of rateLog) {
@@ -501,28 +605,61 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
       }
       return { sessionId, live: true, header: live.session.header };
     }
-    const records = await ctx.sessionQuery.listSessions(signal);
-    const match = records.find((r) => r?.header?.id === sessionId);
-    if (!match || !isOrdinaryHeader(match.header, sessionId)) {
+    const cached = freshSessionList();
+    let match = (cached ?? await readSessionList(signal)).get(sessionId);
+    if (cached && !match) match = (await readSessionList(signal, true)).get(sessionId);
+    signal?.throwIfAborted();
+    if (isArchived(sessionId) || !match || !isOrdinaryHeader(match.header, sessionId)) {
       throw bridgeError('FORBIDDEN', 'Session not found or is not an ordinary session', 403);
     }
-    return { sessionId, live: Boolean(match.live), header: match.header };
+    const current = ctx.agents?.get?.(sessionId);
+    if (current && !isOrdinaryLiveAgent(current, sessionId)) {
+      throw bridgeError('FORBIDDEN', 'Only ordinary root sessions can be authorized', 403);
+    }
+    return { sessionId, live: Boolean(current ?? match.live), header: current?.session.header ?? match.header };
+  }
+
+  function freshSessionList() {
+    const age = now() - sessionList?.at;
+    return age >= 0 && age < SESSION_LIST_TTL_MS ? sessionList.records : undefined;
+  }
+
+  function readSessionList(signal, refresh = false) {
+    signal?.throwIfAborted();
+    if (closed) throw bridgeError('BRIDGE_DISABLED', 'External session bridge is disabled', 503);
+    const cached = !refresh && freshSessionList();
+    if (cached) return cached;
+    return sharedRead(reads, SESSION_LIST_KEY, signal, async readSignal => {
+      const byId = new Map();
+      for (const record of await ctx.sessionQuery.listSessions(readSignal)) {
+        const id = record?.header?.id;
+        if (typeof id !== 'string' || !id) continue;
+        const prev = byId.get(id);
+        if (!prev || (record.live && !prev.live)) byId.set(id, { header: record.header, live: record.live });
+      }
+      return byId;
+    }, records => { sessionList = { at: now(), records }; });
+  }
+
+  function titleEligible(id) {
+    const live = ctx.agents?.get?.(id);
+    return !closed && store.isAuthorized(id) && !isArchived(id) && (!live || isOrdinaryLiveAgent(live, id));
   }
 
   function readCachedTitle(sessionId, header) {
-    const projections = ctx.get?.('sessionProjections') ?? ctx.sessionProjections;
-    if (!projections) return undefined;
     try {
+      const projections = ctx.get?.('sessionProjections') ?? ctx.sessionProjections;
+      if (!projections) return undefined;
       const liveSession = ctx.agents?.get?.(sessionId)?.session;
       if (liveSession && typeof projections.getProjections === 'function') {
         const snap = projections.getProjections(liveSession, ['title']);
-        if (snap && !('error' in snap) && snap.values && Object.hasOwn(snap.values, 'title')) {
+        if (snap && !snap.error && snap.values && Object.hasOwn(snap.values, 'title')) {
           return typeof snap.values.title === 'string' ? snap.values.title.trim() || null : null;
         }
       }
       if (header && typeof projections.getProjectionsFromCache === 'function') {
         const snap = projections.getProjectionsFromCache(header, ['title'], { acceptLowerFormatVersion: true });
-        if (snap && !('error' in snap) && snap.values && Object.hasOwn(snap.values, 'title')) {
+        if (snap && !snap.error && snap.values && Object.hasOwn(snap.values, 'title')) {
           return typeof snap.values.title === 'string' ? snap.values.title.trim() || null : null;
         }
       }
@@ -530,50 +667,68 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     return undefined;
   }
 
-  async function readTitleSafe(sessionId, signal, header) {
-    const cached = readCachedTitle(sessionId, header);
-    if (cached !== undefined) return cached;
-    if (typeof ctx.sessionQuery?.readTitle !== 'function') return null;
-    try {
-      const res = await ctx.sessionQuery.readTitle(sessionId, signal);
-      return typeof res?.title === 'string' ? res.title.trim() || null : null;
-    } catch {
-      return null;
+  // Redact before bounding either presentation; the notification limit has its own secret lookahead.
+  const titleViews = value => ({ display: safeText(value, 200) || null, notice: safeText(value, 128) || null });
+  function cachedTitle(id) {
+    return titleEligible(id) ? titles.get(id)?.display ?? null : null;
+  }
+
+  async function readTitleSafe(id, signal, header, batch) {
+    signal?.throwIfAborted();
+    if (!titleEligible(id) || (header && !isOrdinaryHeader(header, id))) return null;
+    if (titles.has(id)) return titles.get(id)?.notice ?? null;
+    const wasCold = !ctx.agents?.get?.(id);
+    const projected = readCachedTitle(id, header);
+    if (projected !== undefined) {
+      const title = titleViews(projected);
+      if (title.display || wasCold) {
+        titles.set(id, title);
+        invalidateRead(id);
+      }
+      return title.notice;
     }
+    if (batch && !reads.has(id)) batch.push(id);
+    try {
+      await sharedRead(reads, id, signal, async readSignal => {
+        if (batch) {
+          // Each ID owns a share of the batch, so invalidating one title cannot cancel its siblings.
+          const results = await sharedRead(reads, batch, readSignal, async batchSignal => {
+            try {
+              const rows = await ctx.sessionQuery.readTitleSnapshots(batch, batchSignal);
+              if (Array.isArray(rows)) return new Map(rows.map(row => [row?.sessionId, row]));
+            } catch { batchSignal.throwIfAborted(); }
+          }, () => {});
+          if (results) {
+            const entry = results.get(id);
+            if (entry?.status !== 'fulfilled' || (entry.value?.session && !isOrdinaryHeader(entry.value.session, id))) return null;
+            const value = entry.value?.title?.title;
+            return titleViews(typeof value === 'string' ? value.trim() : null);
+          }
+        }
+        if (typeof ctx.sessionQuery?.readTitle !== 'function') return null;
+        const result = await ctx.sessionQuery.readTitle(id, readSignal);
+        return titleViews(typeof result?.title === 'string' ? result.title.trim() : null);
+      }, title => {
+        if (title && titleEligible(id) && (title.display || (wasCold && !ctx.agents?.get?.(id)))) titles.set(id, title);
+      });
+    } catch { signal?.throwIfAborted(); }
+    signal?.throwIfAborted();
+    return titleEligible(id) ? titles.get(id)?.notice ?? null : null;
   }
 
   async function readTitlesSafe(items, signal) {
-    const titles = new Map();
-    const missing = [];
-    for (const { sessionId, header } of items) {
-      const cached = readCachedTitle(sessionId, header);
-      if (cached !== undefined) titles.set(sessionId, cached);
-      else missing.push(sessionId);
-    }
-    if (missing.length === 0) return titles;
-    if (typeof ctx.sessionQuery?.readTitleSnapshots === 'function') {
-      try {
-        const batch = await ctx.sessionQuery.readTitleSnapshots(missing, signal);
-        if (Array.isArray(batch)) {
-          for (const entry of batch) {
-            if (!entry || typeof entry.sessionId !== 'string') continue;
-            if (entry.status === 'fulfilled') {
-              const t = entry.value?.title?.title;
-              titles.set(entry.sessionId, typeof t === 'string' ? t.trim() || null : null);
-            } else {
-              titles.set(entry.sessionId, null);
-            }
-          }
-          return titles;
-        }
-      } catch {
-        if (signal?.aborted) throw bridgeError('ABORTED', 'Title read cancelled', 499);
+    let records;
+    try {
+      const projections = ctx.get?.('sessionProjections') ?? ctx.sessionProjections;
+      if (typeof projections?.getProjectionsFromCache === 'function' &&
+          items.some(({ sessionId, header }) => !header && !titles.has(sessionId) && titleEligible(sessionId))) {
+        records = await readSessionList(signal);
       }
-    }
-    for (const sessionId of missing) {
-      titles.set(sessionId, await readTitleSafe(sessionId, signal));
-    }
-    return titles;
+    } catch { signal?.throwIfAborted(); }
+    const batch = typeof ctx.sessionQuery?.readTitleSnapshots === 'function' ? [] : null;
+    await Promise.all(items.map(({ sessionId, header }) =>
+      readTitleSafe(sessionId, signal, header ?? records?.get(sessionId)?.header, batch)));
+    return new Map(items.map(({ sessionId }) => [sessionId, cachedTitle(sessionId)]));
   }
 
   function sessionStatusOf(sessionId, liveAgent, scope) {
@@ -588,39 +743,30 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     const ids = store.authorizedSessionIds();
     const push = () => pushSummary?.() ?? { enabled: store.getPushConfig().enabled, mode: store.getPushConfig().mode, relays: [] };
     if (ids.length === 0) return { sessions: [], push: push() };
-    const records = await ctx.sessionQuery.listSessions(signal);
-    const byId = new Map();
-    for (const record of records) {
-      const id = record?.header?.id;
-      if (typeof id !== 'string' || !id) continue;
-      const prev = byId.get(id);
-      if (!prev || (record.live && !prev.live)) byId.set(id, record);
-    }
-    const eligible = [];
+    const byId = await readSessionList(signal);
+    const eligible = id => {
+      const live = ctx.agents?.get?.(id);
+      return titleEligible(id) && (live || isOrdinaryHeader(byId.get(id)?.header, id));
+    };
+    assertEnabled();
+    await readTitlesSafe(ids.filter(eligible).map(sessionId => ({
+      sessionId, header: ctx.agents?.get?.(sessionId)?.session?.header ?? byId.get(sessionId)?.header,
+    })), signal);
+    signal?.throwIfAborted();
+    assertEnabled();
+    const sessions = [];
     for (const sessionId of ids) {
-      if (isArchived(sessionId)) continue;
+      if (!eligible(sessionId)) continue;
       const auth = store.getAuthorization(sessionId);
       const liveAgent = ctx.agents?.get?.(sessionId);
       const record = byId.get(sessionId);
-      if (liveAgent) {
-        if (!isOrdinaryLiveAgent(liveAgent, sessionId)) continue;
-      } else if (!record || !isOrdinaryHeader(record.header, sessionId)) {
-        continue;
-      }
       const header = liveAgent?.session?.header ?? record?.header;
-      eligible.push({ sessionId, auth, liveAgent, header });
-    }
-    const titles = await readTitlesSafe(eligible, signal);
-    const sessions = [];
-    for (const { sessionId, auth, liveAgent, header } of eligible) {
-      const title = titles.get(sessionId) ?? null;
       const events = typeof liveAgent?.session?.snapshotEvents === 'function'
         ? liveAgent.session.snapshotEvents()
         : null;
       const latestSeq = events && events.length > 0 ? (events[events.length - 1]?.seq ?? -1) : null;
       sessions.push({
         sessionId,
-        title: title?.slice(0, 200) ?? null,
         cwd: header?.cwd ?? null,
         status: sessionStatusOf(sessionId, liveAgent),
         live: Boolean(liveAgent),
@@ -633,12 +779,272 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
       });
     }
     assertEnabled();
-    return { sessions: sessions.filter(row => store.isAuthorized(row.sessionId) && !isArchived(row.sessionId))
-      .map(row => ({ ...row,
-        ...(describePush?.(row.sessionId) ?? { pushEnabled: false, recentPeers: [] }) })), push: push() };
+    return { sessions: sessions.filter(row => eligible(row.sessionId))
+      .map(row => ({ ...row, title: cachedTitle(row.sessionId),
+        ...(describePush?.(row.sessionId) ?? { pushEnabled: false, recentPeers: [] }), boundTo: store.getBinding(row.sessionId) })), push: push() };
   }
 
-  async function resolveAuthorizedAgent(sessionId, signal, beforeResume) {
+  // Optional Cordis services: a missing provider must not disable unrelated RPCs.
+  function modelLlm() {
+    let llm;
+    try { llm = ctx.get?.('llm') ?? ctx.llm; } catch { throw modelUnavailable(); }
+    if (typeof llm?.listProviders !== 'function' || typeof llm.listModels !== 'function') throw modelUnavailable();
+    return llm;
+  }
+
+  async function modelCatalog(llm, provider, signal) {
+    const check = () => checkModelRequest(signal);
+    check();
+    let providers;
+    try {
+      providers = llm.listProviders().filter(p => provider === undefined || p.id === provider)
+        .map(({ id, displayName, name }) => {
+          if (!validModelId(id)) throw modelUnavailable();
+          return { id, displayName: typeof displayName === 'string' ? displayName : typeof name === 'string' ? name : id };
+        });
+    } catch { throw modelUnavailable(); }
+    if (provider !== undefined && !providers.length) throw bridgeError('NOT_FOUND', 'Unknown model provider', 404);
+    const strings = list => Array.isArray(list) ? list.filter(s => typeof s === 'string') : [];
+    const available = [];
+    for (const row of providers) {
+      let models;
+      try { models = await llm.listModels(row.id); }
+      catch { check(); continue; }
+      check();
+      row.models = await Promise.all(models.map(async model => {
+        check();
+        const { id, name } = model;
+        if (!validModelId(id)) throw modelUnavailable();
+        let resolved;
+        if (typeof llm.resolveModelInfo === 'function') {
+          try { resolved = await llm.resolveModelInfo(row.id, id, signal); }
+          catch { /* The advertised model remains usable without richer metadata. */ }
+          check();
+        }
+        const efforts = resolved?.reasoning?.efforts;
+        const ids = Array.isArray(efforts) ? efforts.map(e => e?.id).filter(validModelId) : [];
+        const contextWindow = resolved?.context?.contextWindow;
+        const maxTokens = resolved?.defaultMaxTokens;
+        return { id, name: typeof name === 'string' ? name : id,
+          reasoningEfforts: ids.length ? ids : strings(model.reasoningEfforts),
+          contextWindow: Number.isFinite(contextWindow) ? contextWindow : Number.isFinite(model.contextWindow) ? model.contextWindow : null,
+          maxTokens: Number.isFinite(maxTokens) ? maxTokens : Number.isFinite(model.maxTokens) ? model.maxTokens : null,
+          input: strings(resolved?.inputModalities ?? model.input ?? model.inputModalities) };
+      }));
+      check();
+      available.push(row);
+    }
+    if (providers.length && !available.length) throw modelUnavailable();
+    return { providers: available };
+  }
+
+  async function readColdModel(scope, signal, check) {
+    const id = scope.memberId ?? scope.sessionId;
+    let obs;
+    try { obs = await ctx.sessionQuery.observeSession(id, { signal, projectionMode: 'all' }); }
+    catch { check(); throw modelUnavailable(); }
+    try {
+      check();
+      if (scope.memberId ? !teamHeader(obs.header, scope) || obs.source !== 'prepared' : !isOrdinaryHeader(obs.header, id)) {
+        throw bridgeError('FORBIDDEN', 'Invalid model session identity', 403);
+      }
+      const view = obs.projections?.values?.modelSelection;
+      if (!view || !Object.hasOwn(view, 'next')) throw modelUnavailable();
+      return modelStatus(null, view);
+    } finally { obs[Symbol.dispose]?.(); }
+  }
+
+  function modelStatus(agent, cold) {
+    let view = cold;
+    if (agent) {
+      try {
+        const projections = ctx.get?.('sessionProjections') ?? ctx.sessionProjections;
+        view = projections?.snapshot(agent.session)?.values?.modelSelection;
+      } catch { /* Optional live history; current() remains authoritative. */ }
+    }
+    try {
+      const selection = agent ? currentSelection(agent) : selectionOf(view.next);
+      const lastUsed = selectionOf(view?.lastUsed ?? null);
+      const pending = typeof view?.pending === 'boolean' ? view.pending : view?.next != null && !sameSelection(selection, lastUsed);
+      return { selection, lastUsed, pending };
+    } catch { throw modelUnavailable(); }
+  }
+
+  const modelLifetime = new AbortController();
+  let modelQueue = Promise.resolve();
+  function checkModelRequest(signal) {
+    assertEnabled();
+    if (signal.aborted) throw bridgeError('ABORTED', 'Model request cancelled', 499);
+  }
+
+  async function validateModel(next, signal, check) {
+    const llm = modelLlm();
+    if (typeof llm?.resolveCallConfig !== 'function') throw modelUnavailable();
+    check();
+    if (!llm.listProviders().some(p => p.id === next.provider)) throw bridgeError('NOT_FOUND', 'Unknown model provider', 404);
+    let models;
+    try { models = await llm.listModels(next.provider); }
+    catch { check(); throw modelUnavailable(); }
+    check();
+    if (!models.some(m => m.id === next.model)) throw bridgeError('NOT_FOUND', 'Unknown model', 404);
+    try { await llm.resolveCallConfig({ ...next }, signal); }
+    catch { check(); throw bridgeError('INVALID_REQUEST', 'Model selection rejected'); }
+    check();
+    // Older adapters echo unsupported tiers in resolveCallConfig without enforcing them.
+    if (next.serviceTier) {
+      let info;
+      try { info = await llm.resolveModelInfo?.(next.provider, next.model, signal); }
+      catch { check(); throw modelUnavailable(); }
+      check();
+      if (!Array.isArray(info?.serviceTiers) || !info.serviceTiers.includes(next.serviceTier)) {
+        throw bridgeError('INVALID_REQUEST', 'Unsupported model service tier');
+      }
+    }
+  }
+
+  // Both MCP entry points share native admission, cold maintenance and the durability barrier.
+  async function selectMemberModel({ teams, lead, scope: s }, selection, signal, action, callerConversationId) {
+    assertScope(s);
+    signal?.throwIfAborted();
+    if (typeof teams.selectModel !== 'function') throw bridgeError('TEAM_UNAVAILABLE', 'Member selection unavailable', 503);
+    if (ctx.agents.get(s.sessionId) !== lead) throw bridgeError('FORBIDDEN', 'Team Lead changed', 403);
+    chargeRate(s.sessionId);
+    const pending = { scope: s, abort: new AbortController(), callerConversationId };
+    selections.add(pending);
+    const cancel = signal ? AbortSignal.any([signal, pending.abort.signal]) : pending.abort.signal;
+    let ok = false;
+    try {
+      const saved = await teams.selectModel(s.memberId, { ...selection }, { kind: 'ancestor', agent: lead }, cancel);
+      const binding = callerConversationId && store.getBinding(s.sessionId);
+      if (cancel.aborted || ctx.agents.get(s.sessionId) !== lead || !checkTeamScope(s, { allowColdRoster: true }) ||
+          (binding && binding.conversationId !== callerConversationId) || modelFields.some(key => saved?.[key] !== selection[key])) {
+        throw bridgeError('PERSISTENCE_UNCONFIRMED', 'Selection not confirmed', 502);
+      }
+      ok = true;
+    } catch (error) {
+      const code = error?.code;
+      if (cancel.aborted || error?.name === 'AbortError' || ['ABORTED', 'CANCELLED', 'PERSISTENCE_UNCONFIRMED'].includes(code)) {
+        throw bridgeError('UNAVAILABLE', 'Model selection not confirmed; check team_status before retrying', 502);
+      }
+      if (code === 'UNAUTHORIZED') throw bridgeError('FORBIDDEN', 'Member selection denied', 403);
+      if (error?.name === 'LlmError' || ['INVALID_REQUEST', 'INVALID_CONFIG', 'UNKNOWN_MODEL', 'NOT_FOUND',
+        'NO_ADAPTER', 'LLM_PROVIDER_NOT_FOUND', 'UNSUPPORTED_REASONING_EFFORT', 'MODEL_ROUTE_NOT_ALLOWED'].includes(code)) {
+        throw bridgeError('INVALID_REQUEST', 'Invalid model selection', 400);
+      }
+      throw bridgeError('TEAM_UNAVAILABLE', 'Member selection unavailable', 503);
+    } finally {
+      selections.delete(pending);
+      store.recordAudit({ action, sessionId: s.sessionId, ok, ...(action === 'session_model_set' && { detail: s.target }) });
+    }
+  }
+
+  function queueModel(run) {
+    const result = modelQueue.then(run);
+    modelQueue = result.catch(() => {});
+    return result;
+  }
+
+  function sessionModel({ sessionId, target, next, expected, wake, callerConversationId }, signal) {
+    function admit() {
+      checkModelRequest(signal);
+      assertAuthorized(sessionId);
+      if (held(sessionId)) throw bridgeError('FORBIDDEN', 'Session authorization changing', 403);
+      if (next && callerConversationId) {
+        const boundTo = store.getBinding(sessionId);
+        try { assertCompatibleBinding(boundTo, { conversationId: callerConversationId }); }
+        catch (error) { bridgeErrors.add(error); throw error; }
+      }
+    }
+    admit();
+    async function run() {
+      admit();
+      const binding = target ? await team.resolve(sessionId, target, signal) : null;
+      const scope = binding?.scope ?? { sessionId };
+      const id = scope.memberId ?? sessionId;
+      const address = target ? { sessionId, target, memberId: id } : { sessionId };
+      const start = binding ? binding.agent : ctx.agents.get(id);
+      function check(agent) {
+        admit();
+        if (ctx.agents.get(id) !== agent || (binding ? ctx.agents.get(sessionId) !== binding.lead || !checkTeamScope(scope)
+          : agent && !isOrdinaryLiveAgent(agent, id))) throw bridgeError('FORBIDDEN', 'Model session identity changed', 403);
+      }
+      const unchanged = () => check(start);
+      unchanged();
+      if (!next) {
+        const state = start ? modelStatus(start) : await readColdModel(scope, signal, unchanged);
+        unchanged();
+        return { ...address, live: !!start, status: sessionStatusOf(sessionId, start, scope), ...state, requiresWake: !start };
+      }
+
+      function compare(selection) {
+        if (expected === undefined) expected = selection;
+        else if (!sameSelection(selection, expected)) throw bridgeError('CONFLICT', 'Model selection changed; read status again', 409);
+      }
+      if (start) compare(currentSelection(start));
+      else {
+        if (!binding) {
+          // An authorized ID alone is not proof that a resumable ordinary session exists.
+          let records;
+          try { records = await ctx.sessionQuery.listSessions(signal); } catch { unchanged(); throw modelUnavailable(); }
+          unchanged();
+          const record = records.find(r => r?.header?.id === sessionId);
+          if (!record || record.live || record.persisted === false) throw bridgeError('NOT_FOUND', 'Persisted ordinary session not found', 404);
+          if (!isOrdinaryHeader(record.header, sessionId)) throw bridgeError('FORBIDDEN', 'Not an ordinary session', 403);
+        }
+        if (!wake) throw bridgeError(target ? 'MEMBER_COLD' : 'SESSION_COLD', 'Explicit wake:true required', 409);
+        if (expected !== undefined) {
+          compare((await readColdModel(scope, signal, unchanged)).selection);
+          unchanged();
+        }
+      }
+      await validateModel(next, signal, unchanged);
+      unchanged();
+      if (binding) {
+        // The native API has no expectedSelection: recheck immediately before admission.
+        if (start) compare(currentSelection(start));
+        else if (expected !== undefined) {
+          compare((await readColdModel(scope, signal, unchanged)).selection);
+          unchanged();
+        }
+        await selectMemberModel(binding, next, signal, 'session_model_set', callerConversationId);
+      } else {
+        let sessions;
+        try { sessions = ctx.get?.('sessions') ?? ctx.sessions; } catch { throw modelUnavailable(); }
+        if (typeof sessions?.flush !== 'function') throw modelUnavailable();
+        let agent = start;
+        if (!agent) {
+          // Unlike message delivery, restoring a model must never claim a binding.
+          let resolved;
+          if (typeof ctx.sessionController?.resolveAgent !== 'function') throw modelUnavailable();
+          try { resolved = await ctx.sessionController.resolveAgent(sessionId); } catch { /* mask host details */ }
+          admit();
+          if (!resolved?.agent || resolved.error) throw bridgeError('UNAVAILABLE', 'Session wake failed', 502);
+          agent = resolved.agent;
+          check(agent);
+          compare(currentSelection(agent));
+          await validateModel(next, signal, () => check(agent));
+          check(agent);
+        }
+        if (typeof agent.model?.select !== 'function') throw modelUnavailable();
+        // No await between the final identity/CAS check and the synchronous append.
+        compare(currentSelection(agent));
+        try { agent.model.select({ ...next }); }
+        catch { throw bridgeError('UNAVAILABLE', 'Model selection failed', 502); }
+        if (!sameSelection(currentSelection(agent), next)) throw bridgeError('UNAVAILABLE', 'Model selection not retained; inspect status', 502);
+        let saved = false;
+        try { saved = await sessions.flush(agent.session) === true; }
+        catch { /* The selection may already have been appended. Never retry or roll back. */ }
+        store.recordAudit({ action: 'session_model_set', sessionId, ok: saved, detail: 'root' });
+        if (!saved) throw bridgeError('UNAVAILABLE', 'Model selected but persistence unconfirmed; inspect status before retrying', 502);
+        check(agent);
+      }
+      return { applied: true, saved: true, ...address, selection: next, effective: 'next-unprepared-model-step',
+        woke: !start, changedGlobalDefault: false };
+    }
+    return next ? queueModel(run) : run();
+  }
+
+  async function resolveAuthorizedAgent(sessionId, signal, peer) {
     assertAuthorized(sessionId);
     const existing = ctx.agents?.get?.(sessionId);
     if (existing) {
@@ -653,7 +1059,9 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     if (!record || !isOrdinaryHeader(record.header, sessionId)) {
       throw bridgeError('NOT_FOUND', 'Authorized session no longer exists as an ordinary session', 404);
     }
-    beforeResume?.();
+    // The claim must win before cold restoration, not just before delivery.
+    await claimSendBinding(sessionId, peer, signal);
+    checkSendBinding(sessionId, peer, signal, true);
     const resolved = await ctx.sessionController.resolveAgent(sessionId);
     if (resolved?.error) {
       const detail = typeof resolved.error === 'string' ? resolved.error : resolved.error.message;
@@ -678,25 +1086,30 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
       throw bridgeError('INVALID_REQUEST', 'mode must be "steer" or "followup"', 400);
     }
     const peer = replyAddress(replyTo);
+    checkSendBinding(sessionId, peer, signal);
     const key = JSON.stringify([sessionId, peer?.conversationId ?? null, requestId]);
     const duplicate = checkIdempotency(key, requestId);
     if (duplicate) return duplicateReceipt(sessionId, duplicate);
 
-    const target = await resolveAuthorizedAgent(sessionId, signal);
-    signal?.throwIfAborted();
-    assertAuthorized(sessionId);
+    const target = await resolveAuthorizedAgent(sessionId, signal, peer);
+    checkSendBinding(sessionId, peer, signal);
     const concurrent = checkIdempotency(key, requestId);
     if (concurrent) return duplicateReceipt(sessionId, concurrent);
     if (typeof target.steer !== 'function' || typeof target.followup !== 'function') {
       throw bridgeError('UNAVAILABLE', 'Target agent does not expose steer/followup', 502);
     }
 
-    const sessionTitle = safeText(await readTitleSafe(sessionId, signal), 128) || null;
-    signal?.throwIfAborted(); assertAuthorized(sessionId);
-    if (held(sessionId) || ctx.agents.get(sessionId) !== target) throw bridgeError('FORBIDDEN', 'Session identity changed', 403);
+    await readTitleSafe(sessionId, signal);
+    const validateTarget = () => {
+      if (ctx.agents.get(sessionId) !== target || !isOrdinaryLiveAgent(target, sessionId)) throw bridgeError('FORBIDDEN', 'Session identity changed', 403);
+    };
+    await claimSendBinding(sessionId, peer, signal, validateTarget);
+    checkSendBinding(sessionId, peer, signal, true);
+    validateTarget();
     const latest = checkIdempotency(key, requestId);
     if (latest) return duplicateReceipt(sessionId, latest);
     const beforeSeq = Number.isSafeInteger(target.session.seq) ? target.session.seq - 1 : target.session.snapshotEvents?.().at(-1)?.seq ?? -1;
+    const sessionTitle = titles.get(sessionId)?.notice ?? null;
 
     chargeRate(sessionId);
     const message = createUserMessage({
@@ -897,6 +1310,49 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     });
   }
 
+  function callNextWithSignal(request, next, origSignal, uiSignal) {
+    // dsh-api-remotes queues the raw request and dsh-api-gateway reads request.signal
+    // on a later microtask, so keep the combined signal installed until next() settles.
+    const origDesc = Object.getOwnPropertyDescriptor(request, 'signal');
+    const canSwap = origDesc
+      ? Object.hasOwn(origDesc, 'value') && origDesc.writable === true
+      : Object.isExtensible(request);
+    let combined;
+    let swapped = false;
+    const restore = () => {
+      if (!swapped) return;
+      swapped = false;
+      try {
+        if (request.signal !== combined) return;
+        if (origDesc) Object.defineProperty(request, 'signal', origDesc);
+        else delete request.signal;
+      } catch { /* ignore if downstream froze request */ }
+    };
+    if (canSwap) {
+      combined = origSignal ? AbortSignal.any([origSignal, uiSignal]) : uiSignal;
+      try {
+        if (origDesc) Object.defineProperty(request, 'signal', { ...origDesc, value: combined });
+        else Object.defineProperty(request, 'signal', { value: combined, writable: true, enumerable: true, configurable: true });
+        swapped = true;
+      } catch { /* leave request untouched if non-writable via proxy */ }
+    }
+    try {
+      const raw = next();
+      if (raw && (typeof raw === 'object' || typeof raw === 'function') && typeof raw.then === 'function') {
+        const uiPromise = Promise.resolve(raw);
+        uiPromise.then(restore, restore);
+        return uiPromise;
+      }
+      restore();
+      return Promise.resolve(raw);
+    } catch (err) {
+      restore();
+      const rejected = Promise.reject(err);
+      rejected.catch(() => {});
+      return rejected;
+    }
+  }
+
   const handleApprovalRequest = (request, next) => observeInteraction(request, 'approvalWaits', () => runApprovalRequest(request, next));
   function runApprovalRequest(request, next) {
     const agent = request?.agent;
@@ -907,29 +1363,13 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     const approvalId = randomUUID();
     const uiCancel = new AbortController();
     const origSignal = request.signal;
-    const canSwapSignal = !Object.isFrozen(request);
-    let uiPromise;
-    if (canSwapSignal) {
-      request.signal = origSignal ? AbortSignal.any([origSignal, uiCancel.signal]) : uiCancel.signal;
-      try {
-        uiPromise = Promise.resolve(next());
-      } catch (err) {
-        uiPromise = Promise.reject(err);
-      } finally {
-        request.signal = origSignal;
-      }
-    } else {
-      try {
-        uiPromise = Promise.resolve(next());
-      } catch (err) {
-        uiPromise = Promise.reject(err);
-      }
-    }
+    const uiPromise = callNextWithSignal(request, next, origSignal, uiCancel.signal);
 
     // A synchronous UI provider can change permissions inside next().
     if (scope.memberId && !exact(interactionScope(agent) ?? {}, scope)) return uiPromise;
     let resolveExternal;
     let externalActive = true;
+    let externalSettled = false;
     let uiUnavailable = false;
     const externalPromise = new Promise((resolve) => {
       resolveExternal = resolve;
@@ -946,6 +1386,7 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
       decide(outcome) {
         if (!externalActive) return false;
         externalActive = false;
+        externalSettled = true;
         removePending(pendingApprovals, 'approvalRequest', approvalId);
         uiCancel.abort(new Error('Decided by external bridge'));
         resolveExternal({ source: 'external', outcome });
@@ -972,6 +1413,7 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     const uiRace = new Promise((resolve) => {
       uiPromise.then(
         (outcome) => {
+          if (externalSettled) return;
           if (outcome === 'unavailable') {
             uiUnavailable = true;
             if (!externalActive) resolve({ source: 'ui', outcome: 'unavailable' });
@@ -980,21 +1422,27 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
           resolve({ source: 'ui', outcome });
         },
         () => {
+          if (externalSettled) return;
           uiUnavailable = true;
           if (!externalActive) resolve({ source: 'ui', outcome: 'unavailable' });
         },
       );
     });
+    let onOrigAbort;
     const abortRace = origSignal
       ? new Promise((resolve) => {
           if (origSignal.aborted) resolve({ source: 'abort', outcome: 'cancelled' });
-          else origSignal.addEventListener('abort', () => resolve({ source: 'abort', outcome: 'cancelled' }), { once: true });
+          else {
+            onOrigAbort = () => resolve({ source: 'abort', outcome: 'cancelled' });
+            origSignal.addEventListener('abort', onOrigAbort, { once: true });
+          }
         })
       : null;
 
     const racers = [externalPromise, uiRace, ...(abortRace ? [abortRace] : [])];
     return Promise.race(racers).then((winner) => {
       externalActive = false;
+      if (onOrigAbort) origSignal.removeEventListener('abort', onOrigAbort);
       removePending(pendingApprovals, 'approvalRequest', approvalId);
       if (winner.source !== 'ui') {
         uiCancel.abort();
@@ -1042,29 +1490,13 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     const questionRequestId = randomUUID();
     const uiCancel = new AbortController();
     const origSignal = request.signal;
-    const canSwapSignal = !Object.isFrozen(request);
-    let uiPromise;
-    if (canSwapSignal) {
-      request.signal = origSignal ? AbortSignal.any([origSignal, uiCancel.signal]) : uiCancel.signal;
-      try {
-        uiPromise = Promise.resolve(next());
-      } catch (err) {
-        uiPromise = Promise.reject(err);
-      } finally {
-        request.signal = origSignal;
-      }
-    } else {
-      try {
-        uiPromise = Promise.resolve(next());
-      } catch (err) {
-        uiPromise = Promise.reject(err);
-      }
-    }
+    const uiPromise = callNextWithSignal(request, next, origSignal, uiCancel.signal);
 
     // A synchronous UI provider can change permissions inside next().
     if (scope.memberId && !exact(interactionScope(agent) ?? {}, scope)) return uiPromise;
     let resolveExternal;
     let externalActive = true;
+    let externalSettled = false;
     let uiNoProvider = null;
     const externalPromise = new Promise((resolve) => {
       resolveExternal = resolve;
@@ -1088,6 +1520,7 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
         if (!externalActive) return false;
         const normalized = defaultValidateQuestionAnswers(sanitizedQuestions, answers);
         externalActive = false;
+        externalSettled = true;
         removePending(pendingQuestions, 'questionRequest', questionRequestId);
         uiCancel.abort(new Error('Answered by external bridge'));
         resolveExternal({ source: 'external', result: { answers: normalized } });
@@ -1111,8 +1544,12 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
 
     const uiRace = new Promise((resolve) => {
       uiPromise.then(
-        (result) => resolve({ source: 'ui', result }),
+        (result) => {
+          if (externalSettled) return;
+          resolve({ source: 'ui', result });
+        },
         (error) => {
+          if (externalSettled) return;
           if (error?.code === 'NO_PROVIDER') {
             uiNoProvider = error;
             if (!externalActive) resolve({ source: 'ui', error });
@@ -1122,17 +1559,22 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
         },
       );
     });
+    let onOrigAbort;
     const abortRace = origSignal
       ? new Promise((resolve) => {
           const makeAbort = () => resolve({ source: 'abort', error: Object.assign(new Error('Question aborted'), { name: 'AbortError' }) });
           if (origSignal.aborted) makeAbort();
-          else origSignal.addEventListener('abort', makeAbort, { once: true });
+          else {
+            onOrigAbort = makeAbort;
+            origSignal.addEventListener('abort', onOrigAbort, { once: true });
+          }
         })
       : null;
 
     const racers = [externalPromise, uiRace, ...(abortRace ? [abortRace] : [])];
     return Promise.race(racers).then((winner) => {
       externalActive = false;
+      if (onOrigAbort) origSignal.removeEventListener('abort', onOrigAbort);
       removePending(pendingQuestions, 'questionRequest', questionRequestId);
       if (winner.source !== 'ui') uiCancel.abort();
       if (winner.error) throw winner.error;
@@ -1168,6 +1610,14 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
   function onSessionEvent(session, event) {
     const id = session?.id;
     const live = id && ctx.agents?.get?.(id);
+    if (event?.type === 'session/title' && typeof event.data?.title === 'string' && id &&
+        titleEligible(id) && (live ? live.session === session : isOrdinaryHeader(session.header, id))) {
+      const title = titleViews(event.data.title.trim());
+      if (title.display) {
+        titles.set(id, title);
+        invalidateRead(id);
+      } else forgetTitle(id);
+    }
     const scope = live?.session === session ? team.scope(live) : null;
     if (!scope && (!id || !store.isAuthorized(id) || isArchived(id))) return;
     const sessionId = scope?.sessionId ?? id;
@@ -1202,6 +1652,16 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
       memberSends.delete(marker); x.abort.abort();
     }
   }
+  function cancelIncompatibleTeamSends(sessionId, next) {
+    // Native Team delivery may await a cold member; cancel unaccepted stale sends at commit.
+    for (const x of memberSends.values()) {
+      if (!x.accepted && x.scope.sessionId === sessionId && x.origin?.senderConversationId !== next?.conversationId) x.abort.abort();
+    }
+    for (const selection of selections) {
+      if (selection.scope.sessionId === sessionId && selection.callerConversationId && next &&
+          selection.callerConversationId !== next.conversationId) selection.abort.abort();
+    }
+  }
   function takeTeamOrigin(scope, data) {
     const src = data?.source, blocks = data?.content;
     if (!scope?.memberId || !checkTeamScope(scope) || !validRequestId(data?.id) || data.role !== 'user' ||
@@ -1229,6 +1689,14 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     return { text, requestId, peer: replyAddress(replyTo), mode };
   }
   async function sendMember({ text, requestId, peer, mode }, { scope, teams, lead, agent }, signal) {
+    const validateTarget = () => {
+      assertScope(scope);
+      if (ctx.agents.get(scope.sessionId) !== lead) throw bridgeError('FORBIDDEN', 'Team Lead changed', 403);
+    };
+    if (typeof teams.sendMessage !== 'function') throw bridgeError('TEAM_UNAVAILABLE', 'Native Team delivery unavailable', 503);
+    await claimSendBinding(scope.sessionId, peer, signal, validateTarget);
+    checkSendBinding(scope.sessionId, peer, signal, true);
+    validateTarget();
     const key = JSON.stringify(['team', scope.sessionId, scope.teamId, scope.memberId, scope.target, peer?.conversationId ?? null, requestId]);
     const duplicate = checkIdempotency(key, requestId);
     const unknown = () => bridgeError('DELIVERY_UNKNOWN', 'Team send not confirmed; inspect member before retrying', 502);
@@ -1239,10 +1707,7 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
       else if (requestId && x.key === key && !x.accepted) throw bridgeError('CONFLICT', 'Identical Team send is in progress', 409);
     }
     if (memberSends.size >= MAX_REQUEST_IDS) throw bridgeError('RATE_LIMITED', 'Too many outstanding member sends', 429);
-    assertScope(scope);
-    if (ctx.agents.get(scope.sessionId) !== lead) throw bridgeError('FORBIDDEN', 'Team Lead changed', 403);
-    if (typeof teams.sendMessage !== 'function') throw bridgeError('TEAM_UNAVAILABLE', 'Native Team delivery unavailable', 503);
-    signal?.throwIfAborted(); chargeRate(scope.sessionId);
+    chargeRate(scope.sessionId);
     const beforeSeq = Number.isSafeInteger(agent?.session?.seq) ? agent.session.seq - 1 : agent?.session?.snapshotEvents?.().at(-1)?.seq ?? -1;
     const marker = '[External bridge dispatch: ' + randomUUID() + ']';
     const origin = peer ? { kind: MESSAGE_SOURCE_KIND, senderConversationId: peer.conversationId,
@@ -1280,7 +1745,7 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     }
     clearMemberSends(id);
   }
-  const onSessionRevoked = id => { dispatches.clear(id); release(id, true, 'Session authorization was revoked'); };
+  const onSessionRevoked = id => { forgetTitle(id); dispatches.clear(id); release(id, true, 'Session authorization was revoked'); };
   const onApprovalDisabled = id => releaseInteractions(id);
   function onTeamRosterChanged(id) {
     const scopes = [...memberSends.values(), ...selections].map(x => x.scope);
@@ -1289,6 +1754,7 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     for (const s of scopes) if (s.memberId && (!id || s.sessionId === id) && !checkTeamScope(s)) release(s.memberId, true, 'Team identity changed');
   }
   const onAgentCreated = agent => {
+    forgetTitle(agent.id);
     for (const x of memberSends.values()) {
       if (x.scope.memberId !== agent.id) continue;
       const live = teamScope(agent);
@@ -1297,10 +1763,14 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
       }
     }
   };
-  const onArchived = ids => { for (const id of ids) { dispatches.clear(id); releaseMembers(id, 'Session was archived'); } };
+  const onArchived = ids => { for (const id of ids) { forgetTitle(id); dispatches.clear(id); releaseMembers(id, 'Session was archived'); } };
   const onAgentDisposed = a => { if (a?.id) { dispatchDisposed(a); releaseMembers(a.id, 'Agent disposed', { preserveMemberSelections: true }); } };
 
-  function onRevokeAll() {
+  function onRevokeAll({ preserveTitles = false } = {}) {
+    if (!preserveTitles) {
+      titles.clear();
+      for (const key of reads.keys()) if (key !== SESSION_LIST_KEY) invalidateRead(key);
+    }
     dispatches.clear();
     releaseMembers(undefined, 'All external authorizations were revoked');
     for (const id of [...waiters.keys()]) releaseWaitersForSession(id, 'All external authorizations were revoked');
@@ -1312,6 +1782,9 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
 
   function close() {
     closed = true;
+    modelLifetime.abort();
+    sessionList = undefined;
+    invalidateRead(SESSION_LIST_KEY);
     onRevokeAll();
   }
 
@@ -1321,6 +1794,18 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     }
     if (params !== null && (typeof params !== 'object' || Array.isArray(params))) {
       throw bridgeError('INVALID_REQUEST', 'params must be an object', 400);
+    }
+    if (method === 'list_models' || method === 'session_model') {
+      try {
+        const active = signal ? AbortSignal.any([signal, modelLifetime.signal]) : modelLifetime.signal;
+        if (method === 'session_model') return await sessionModel(modelRequest(params), active);
+        modelKeys(params, ['provider']);
+        if (params.provider !== undefined && !validModelId(params.provider)) throw invalidModel();
+        checkModelRequest(active);
+        return await modelCatalog(modelLlm(), params.provider, active);
+      } catch (error) {
+        throw bridgeErrors.has(error) ? error : modelUnavailable();
+      }
     }
     const input = params ?? {};
     if (method === 'get_dispatch_status') return getDispatchStatus(input);
@@ -1345,10 +1830,11 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
       admission();
       if (!validTarget(input.target)) throw bridgeError('INVALID_REQUEST', 'Invalid teammate target');
       const send = method === 'team_send_member' ? validateMemberSend(input) : null;
+      if (send) checkSendBinding(input.sessionId, send.peer, signal);
       if (send && !ctx.agents.get(input.sessionId)) {
         const teams = ctx.get ? ctx.get('subagents') : ctx.subagents;
         if (typeof teams?.sendMessage !== 'function') throw bridgeError('TEAM_UNAVAILABLE', 'Native Team service unavailable', 503);
-        await resolveAuthorizedAgent(input.sessionId, signal, admission);
+        await resolveAuthorizedAgent(input.sessionId, signal, send.peer);
       }
       const binding = await team.resolve(input.sessionId, input.target, signal, method === 'team_read_member' || method === 'wait_turn');
       const s = binding.scope;
@@ -1362,33 +1848,9 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
               Object.keys(input).some(k => !['sessionId', 'target', 'provider', 'model', 'reasoningEffort'].includes(k))) {
             throw bridgeError('INVALID_REQUEST', 'Invalid model selection');
           }
-          const { teams, lead } = binding;
-          if (typeof teams.selectModel !== 'function') throw bridgeError('TEAM_UNAVAILABLE', 'Member selection unavailable', 503);
-          if (ctx.agents.get(s.sessionId) !== lead) throw bridgeError('FORBIDDEN', 'Team Lead changed', 403);
-          chargeRate(s.sessionId);
-          const pending = { scope: s, abort: new AbortController() };
-          selections.add(pending);
-          const cancel = signal ? AbortSignal.any([signal, pending.abort.signal]) : pending.abort.signal;
           const selection = { provider, model, ...(reasoningEffort !== undefined && { reasoningEffort }) };
-          try {
-            const saved = await teams.selectModel(s.memberId, selection, { kind: 'ancestor', agent: lead }, cancel);
-            if (cancel.aborted || !checkTeamScope(s, { allowColdRoster: true }) || saved?.provider !== provider || saved.model !== model ||
-                saved.reasoningEffort !== reasoningEffort) throw bridgeError('PERSISTENCE_UNCONFIRMED', 'Selection not confirmed', 502);
-            store.recordAudit({ action: 'mcp.team.select_model', sessionId: s.sessionId, ok: true });
-            return { ...s, ...selection, saved: true };
-          } catch (error) {
-            store.recordAudit({ action: 'mcp.team.select_model', sessionId: s.sessionId, ok: false });
-            const code = error?.code;
-            if (cancel.aborted || error?.name === 'AbortError' || ['ABORTED', 'CANCELLED', 'PERSISTENCE_UNCONFIRMED'].includes(code)) {
-              throw bridgeError('UNAVAILABLE', 'Model selection not confirmed; check team_status before retrying', 502);
-            }
-            if (code === 'UNAUTHORIZED') throw bridgeError('FORBIDDEN', 'Member selection denied', 403);
-            if (error?.name === 'LlmError' || ['INVALID_REQUEST', 'INVALID_CONFIG', 'UNKNOWN_MODEL', 'NOT_FOUND',
-              'NO_ADAPTER', 'LLM_PROVIDER_NOT_FOUND', 'UNSUPPORTED_REASONING_EFFORT', 'MODEL_ROUTE_NOT_ALLOWED'].includes(code)) {
-              throw bridgeError('INVALID_REQUEST', 'Invalid model selection', 400);
-            }
-            throw bridgeError('TEAM_UNAVAILABLE', 'Member selection unavailable', 503);
-          } finally { selections.delete(pending); }
+          await queueModel(() => selectMemberModel(binding, selection, signal, 'mcp.team.select_model'));
+          return { ...s, ...selection, saved: true };
         }
         case 'cancel_turn': {
           if (input.clearQueue !== undefined && typeof input.clearQueue !== 'boolean') throw bridgeError('INVALID_REQUEST', 'clearQueue must be boolean');
@@ -1439,9 +1901,10 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
 
   return {
     teamScope, teamHeader, checkTeamScope, resolveTeam: team.resolve, takeTeamOrigin, holdTeam, onTeamRosterChanged, onAgentCreated, onArchived, onAgentDisposed,
+    cancelIncompatibleTeamSends,
     dispatchAdmitted, dispatchTurnEnd, dispatchSettled, dispatchPolicy, dispatchDiscarded, waitState,
     inspectSessionEligibility,
-    isArchived, isPending, readTitleSafe, readTitlesSafe,
+    isArchived, isPending, cachedTitle, readTitleSafe, readTitlesSafe,
     listAuthorizedSessions,
     sendMessage,
     cancelTurn,

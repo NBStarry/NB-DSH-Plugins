@@ -14,10 +14,10 @@ const call = async (mcp, name, args) => {
   return { error: r.isError, data: JSON.parse(r.content[0].text) };
 };
 
-test('0.5 exposes four authorized Team tools; root calls keep their 0.3 wire shape', async () => {
+test('tool list stays scoped; root and Team calls keep their wire shape', async () => {
   const calls = [], mcp = createMcpHandler({ rpc: (method, params) => { calls.push([method, params]); return {}; } });
   const teamTools = ['team_status', 'team_read_member', 'team_send_member', 'team_select_model'];
-  assert.deepEqual(TOOLS.map(t => t.name), [...rootMethods.keys(), ...teamTools].map(n => 'dsh_' + n));
+  assert.deepEqual(TOOLS.map(t => t.name), [...rootMethods.keys(), ...teamTools, 'list_models', 'session_model'].map(n => 'dsh_' + n));
   for (const [name, fields] of rootMethods) {
     const params = name === 'list_authorized_sessions' ? {} : { sessionId, ...fields };
     assert.equal((await call(mcp, name, params)).error, false);
@@ -40,6 +40,56 @@ test('0.5 exposes four authorized Team tools; root calls keep their 0.3 wire sha
   assert.equal((await call(mcp, 'team_select_model', choice)).error, false);
   assert.deepEqual(calls.at(-1), ['team_select_model', choice]);
   assert.equal((await call(mcp, 'spawn_teammate', { sessionId, target })).error, true);
+});
+
+test('model schemas separate read-only status from set and require a complete or null CAS selection', async () => {
+  const mcp = createMcpHandler({ rpc: () => assert.fail('tools/list must not dispatch') });
+  const { tools } = (await mcp({ jsonrpc: '2.0', id: 1, method: 'tools/list' })).result;
+  const list = tools.find(t => t.name === 'dsh_list_models').inputSchema;
+  assert.equal(list.additionalProperties, false);
+  assert.deepEqual(Object.keys(list.properties), ['provider']);
+  assert.deepEqual(list.required ?? [], []);
+  const provider = new RegExp(list.properties.provider.pattern, 'u');
+  assert.ok(provider.test('test-provider'));
+  for (const bad of ['', ' ', 'test\n', 'a\u0000b']) assert.equal(provider.test(bad), false);
+
+  const schema = tools.find(t => t.name === 'dsh_session_model').inputSchema;
+  const { action, wake, serviceTier, expectedSelection } = schema.properties;
+  assert.equal(schema.additionalProperties, false);
+  assert.deepEqual(schema.required, ['sessionId', 'action']);
+  assert.deepEqual(action.enum, ['status', 'set']);
+  assert.equal(schema.if.properties.action.const, 'set');
+  assert.deepEqual(schema.then.required, ['provider', 'model']);
+  assert.equal(schema.else.additionalProperties, false);
+  assert.deepEqual(Object.keys(schema.else.properties).sort(), ['action', 'callerConversationId', 'sessionId', 'target']);
+  assert.equal(wake.type, 'boolean');
+  assert.deepEqual(serviceTier.enum, ['default', 'priority']);
+  assert.deepEqual(expectedSelection.type, ['object', 'null']);
+  assert.equal(expectedSelection.additionalProperties, false);
+  assert.deepEqual(expectedSelection.required, ['provider', 'model']);
+  assert.deepEqual(Object.keys(expectedSelection.properties).sort(), ['model', 'provider', 'reasoningEffort', 'serviceTier']);
+});
+
+test('model tools forward provider filters, session scope and explicit CAS values unchanged', async () => {
+  const calls = [], mcp = createMcpHandler({ rpc(method, params) {
+    calls.push([method, params]);
+    return method === 'list_models' ? { providers: [] } : { sessionId, selection: null };
+  } });
+  const provider = 'fixture', model = 'test', callerConversationId = 'AGY-1';
+  const expectedSelection = { provider, model: 'old', reasoningEffort: 'low', serviceTier: 'default' };
+  const requests = [
+    ['list_models', {}], ['list_models', { provider }],
+    ['session_model', { sessionId, action: 'status' }],
+    ['session_model', { sessionId, target, action: 'status', callerConversationId }],
+    ['session_model', { sessionId, action: 'set', provider, model, expectedSelection: null }],
+    ['session_model', { sessionId, target, action: 'set', provider, model, reasoningEffort: 'high',
+      serviceTier: 'priority', wake: true, expectedSelection, callerConversationId }],
+  ];
+  for (const [name, args] of requests) {
+    const data = name === 'list_models' ? { providers: [] } : { sessionId, selection: null };
+    assert.deepEqual(await call(mcp, name, structuredClone(args)), { error: false, data });
+  }
+  assert.deepEqual(calls, requests);
 });
 
 test('team_send_member waits on the same target and accepted message only when requested', async () => {

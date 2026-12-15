@@ -1,18 +1,22 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mkdtemp, rm } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { createBridgeCore } from '../core.js';
 import { createReversePush } from '../reverse-push.js';
+import { createBridgeStore } from '../store.js';
 
-// Run against the paired source checkout; no App, live Host or real profile.
+// Resolve the companion LLM package from the selected source checkout or Desktop distribution.
 const codecPath = process.env.DSH_SESSION_V4_CODEC;
 const managerPath = process.env.DSH_SUBAGENT_MANAGER;
 test('native subagent admission and V4 log bind a cold-addressed teammate turn to the exact AGY origin', { skip: !codecPath || !managerPath }, async () => {
   const [{ SubagentManager }, { createUserMessage }, { releasedV4SessionFormatCodec: codec }] = await Promise.all([
-    import(pathToFileURL(managerPath).href), import('@deepseek-ai/dsh-llm'), import(pathToFileURL(codecPath).href),
+    import(pathToFileURL(managerPath).href),
+    import(pathToFileURL(createRequire(pathToFileURL(managerPath)).resolve('@deepseek-ai/dsh-llm')).href),
+    import(pathToFileURL(codecPath).href),
   ]);
   const lead = { id: 'test-lead', session: { id: 'test-lead', header: { id: 'test-lead' }, seq: 0 } };
   const id = 'test-child', target = 'writer', child = { id, session: { id, header: { id, origin: 'subagent', parentSession: lead.id, delegationDepth: 1 }, seq: 0 } };
@@ -31,8 +35,10 @@ test('native subagent admission and V4 log bind a cold-addressed teammate turn t
       return { source: agents.has(id) ? 'live' : 'prepared', header: child.session.header, [Symbol.dispose]() {} };
     } } };
   const directory = await mkdtemp(join(tmpdir(), 'bridge-team-native-'));
-  const store = { directory, isEnabled: () => true, isAuthorized: value => value === lead.id, getAuthorization: value => value === lead.id ? { allowApproval: true, push: { mode: 'inherit' } } : null,
-    authorizedSessionIds: () => [lead.id], recordAudit() {}, getPushConfig: () => ({ enabled: true, mode: 'sidecar', events: { turnEnd: true }, agentapiPath: '/not-executed/agentapi' }) };
+  const store = createBridgeStore({ directory });
+  await store.setEnabled(true);
+  await store.setSessionAuthorization(lead.id, { authorized: true });
+  await store.setPushConfig({ enabled: true, mode: 'sidecar', events: { turnEnd: true }, agentapiPath: '/not-executed/agentapi' });
   const core = createBridgeCore(ctx, store), push = createReversePush(ctx, store, core);
   const nativeFixture = {
     rootOf: teams.rootOf, pathOf: () => '', resident: new Map(), assertAdmitting(a) { assert.equal(a, lead); },

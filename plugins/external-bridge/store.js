@@ -6,7 +6,8 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs';
 import { chmod, lstat, mkdir, open, rename, rm } from 'node:fs/promises';
-import { validAgentapiPath, validConversationId } from './push-transport.js';
+import { isRelaySurface, validAgentapiPath, validConversationId } from './push-transport.js';
+import { peerTitle } from './push-content.js';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -66,6 +67,31 @@ const OFF = Object.freeze({ mode: 'off', conversationId: '' });
 const plain = (value) => value && typeof value === 'object' && !Array.isArray(value);
 const invalid = (field) => Object.assign(new Error('Invalid ' + field), { statusCode: 400, code: 'INVALID_REQUEST' });
 
+const validSessionId = id => typeof id === 'string' && !!id && id.length <= 256 && id === id.trim();
+const ADDRESS_KEYS = { conversationId: null, title: null, surface: null };
+const BINDING_KEYS = { ...ADDRESS_KEYS, boundAt: null };
+
+export function bindingAddress(value, name = 'binding') {
+  checkKeys(value, ADDRESS_KEYS, name);
+  if (!validConversationId(value.conversationId) ||
+      (value.title !== undefined && (typeof value.title !== 'string' || value.title.length > 120)) ||
+      (value.surface !== undefined && !isRelaySurface(value.surface))) throw invalid(name);
+  return { conversationId: value.conversationId, title: peerTitle(value.title), surface: value.surface };
+}
+
+export function assertCompatibleBinding(boundTo, peer) {
+  if (!boundTo || boundTo.conversationId === peer?.conversationId) return;
+  const label = boundTo.title ? ` (${boundTo.title})` : '';
+  throw Object.assign(new Error('Session is bound to Antigravity conversation ' + boundTo.conversationId + label),
+    { statusCode: 409, code: 'SESSION_BOUND_CONFLICT', boundTo: { ...boundTo } });
+}
+
+function nextBinding(current, peer) {
+  const same = current?.conversationId === peer.conversationId ? current : null;
+  return Object.freeze({ conversationId: peer.conversationId, title: peer.title ?? same?.title ?? null,
+    surface: peer.surface ?? same?.surface ?? 'app', boundAt: same?.boundAt ?? Date.now() });
+}
+
 function checkKeys(value, defaults, name) {
   if (!plain(value) || Object.keys(value).some((k) => !Object.hasOwn(defaults, k))) throw invalid(name);
 }
@@ -115,13 +141,23 @@ function normalizeState(raw) {
     let count = 0;
     for (const [id, entry] of Object.entries(src.authorizedSessions)) {
       if (count >= MAX_AUTHORIZED_SESSIONS) break;
-      if (typeof id !== 'string' || !id || id.length > 256 || id !== id.trim()) continue;
+      if (!validSessionId(id)) continue;
       const clean = normalizeSessionEntry(entry);
       if (clean) {
         authorizedSessions[id] = clean;
         count += 1;
       }
     }
+  }
+  const bindings = Object.create(null);
+  if (plain(src.bindings)) for (const [id, binding] of Object.entries(src.bindings)) {
+    if (!Object.hasOwn(authorizedSessions, id)) continue;
+    try {
+      checkKeys(binding, BINDING_KEYS, 'stored binding');
+      const { boundAt, title, ...address } = binding;
+      const peer = bindingAddress({ ...address, title: title ?? undefined });
+      if (Number.isSafeInteger(boundAt) && boundAt > 0) bindings[id] = nextBinding({ ...peer, boundAt }, peer);
+    } catch { /* skip malformed state, never use it as a route */ }
   }
   return {
     version: 1,
@@ -130,6 +166,7 @@ function normalizeState(raw) {
     tokenSalt: tokenHash && tokenSalt ? tokenSalt : null,
     push,
     authorizedSessions,
+    bindings,
   };
 }
 
@@ -154,10 +191,11 @@ export function createBridgeStore({ directory = defaultBridgeDir(), logger } = {
     if (error.code !== 'ENOENT') logger?.warn?.('external-bridge: state unreadable; bridge and push are disabled');
   } finally { if (fd !== undefined) closeSync(fd); }
 
-  async function persist(next) {
+  async function persist(next, onCommit) {
     await ensurePrivateDir(directory);
     await writeAtomicPrivate(statePath, `${JSON.stringify(next, null, 2)}\n`);
     state = next;
+    onCommit?.();
     return state;
   }
 
@@ -184,6 +222,7 @@ export function createBridgeStore({ directory = defaultBridgeDir(), logger } = {
       tokenPath,
       endpointPath,
       authorizedSessions: authorized,
+      bindings: { ...state.bindings },
       audit: audit.slice(-AUDIT_LIMIT).reverse(),
     };
   }
@@ -232,6 +271,7 @@ export function createBridgeStore({ directory = defaultBridgeDir(), logger } = {
       && state.authorizedSessions[sessionId].allowApproval === true
     ),
     authorizedSessionIds: () => Object.keys(state.authorizedSessions),
+    getBinding: sessionId => Object.hasOwn(state.bindings, sessionId) ? state.bindings[sessionId] : null,
 
     async setEnabled(enabled) {
       return mutex(async () => {
@@ -253,16 +293,19 @@ export function createBridgeStore({ directory = defaultBridgeDir(), logger } = {
       });
     },
 
-    async setSessionAuthorization(sessionId, { authorized, allowApproval, requireAuthorized } = {}) {
-      if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 256 || sessionId !== sessionId.trim()) {
-        throw Object.assign(new Error('Invalid sessionId'), { code: 'INVALID_REQUEST' });
-      }
+    async setSessionAuthorization(sessionId, { authorized, allowApproval, requireAuthorized, bindTo, validate, onBindingChanged } = {}) {
+      if (!validSessionId(sessionId)) throw invalid('sessionId');
+      if (bindTo !== undefined && authorized === false) throw invalid('bindTo during revocation');
+      const peer = bindTo === undefined ? null : bindingAddress(bindTo, 'bindTo');
       return mutex(async () => {
+        validate?.();
         const nextSessions = Object.assign(Object.create(null), state.authorizedSessions);
+        const bindings = { ...state.bindings };
         if (requireAuthorized && !Object.hasOwn(nextSessions, sessionId)) throw invalid('session authorization (revoked)');
         if (authorized === false) {
           delete nextSessions[sessionId];
-          await persist({ ...state, authorizedSessions: nextSessions });
+          delete bindings[sessionId];
+          await persist({ ...state, authorizedSessions: nextSessions, bindings });
           recordAudit({ action: 'session.revoke', sessionId, ok: true });
         } else {
           const existing = nextSessions[sessionId];
@@ -274,7 +317,14 @@ export function createBridgeStore({ directory = defaultBridgeDir(), logger } = {
             push: existing?.push ?? INHERIT,
             allowApproval: typeof allowApproval === 'boolean' ? allowApproval : (existing?.allowApproval ?? true),
           };
-          await persist({ ...state, authorizedSessions: nextSessions });
+          let bindingChanged = false;
+          if (peer) {
+            const current = Object.hasOwn(bindings, sessionId) ? bindings[sessionId] : null;
+            assertCompatibleBinding(current, peer);
+            bindingChanged = !current;
+            bindings[sessionId] = nextBinding(current, peer);
+          }
+          await persist({ ...state, authorizedSessions: nextSessions, bindings }, bindingChanged ? () => onBindingChanged?.(peer) : undefined);
           recordAudit({
             action: existing ? 'session.update' : 'session.authorize',
             sessionId,
@@ -283,6 +333,37 @@ export function createBridgeStore({ directory = defaultBridgeDir(), logger } = {
           });
         }
         return snapshot();
+      });
+    },
+
+    async setSessionBinding(sessionId, address, { force = false, forSend = false, validate, onBindingChanged } = {}) {
+      if (!validSessionId(sessionId)) throw invalid('sessionId');
+      if (typeof force !== 'boolean') throw invalid('force');
+      const peer = address === null ? null : bindingAddress(address);
+      return mutex(async () => {
+        validate?.();
+        if (!Object.hasOwn(state.authorizedSessions, sessionId)) {
+          throw Object.assign(new Error('Explicit session authorization required'), { statusCode: 403, code: 'FORBIDDEN' });
+        }
+        const current = Object.hasOwn(state.bindings, sessionId) ? state.bindings[sessionId] : null;
+        if (!force && (peer || forSend)) assertCompatibleBinding(current, peer);
+        if ((!peer && !current) || (forSend && current)) return current;
+        const bindingChanged = current?.conversationId !== peer?.conversationId;
+        const bindings = { ...state.bindings };
+        if (peer) bindings[sessionId] = nextBinding(current, peer);
+        else delete bindings[sessionId];
+        await persist({ ...state, bindings }, bindingChanged ? () => onBindingChanged?.(peer) : undefined);
+        recordAudit({ action: peer ? 'session.bind' : 'session.unbind', sessionId, ok: true });
+        return peer ? bindings[sessionId] : null;
+      });
+    },
+
+    async clearArchivedBindings(ids) {
+      return mutex(async () => {
+        const bindings = { ...state.bindings };
+        let changed = false;
+        for (const id of ids) if (Object.hasOwn(bindings, id)) { delete bindings[id]; changed = true; }
+        if (changed) await persist({ ...state, bindings });
       });
     },
 
@@ -305,7 +386,7 @@ export function createBridgeStore({ directory = defaultBridgeDir(), logger } = {
     async revokeAllSessions() {
       return mutex(async () => {
         const count = Object.keys(state.authorizedSessions).length;
-        await persist({ ...state, authorizedSessions: {} });
+        await persist({ ...state, authorizedSessions: {}, bindings: {} });
         recordAudit({ action: 'session.revoke_all', ok: true, detail: `count=${count}` });
         return snapshot();
       });

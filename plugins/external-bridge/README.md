@@ -32,6 +32,12 @@ Private local Unix-socket + Stdio MCP bridge enabling an external agent (such as
 
 3. Open the specific DSH session you want to delegate and authorize it from the session header button.
 
+## AGY binding and tab focus
+
+Open the existing native DSH Web UI in the AGY browser tab and add `#agy=<conversationId>` to that tab's URL. **Only bound** replaces the workspace list in that tab; **Show all** restores it. Without a lock, DSH keeps its native full list. Focus is a view preference, not an access boundary; it does not grant any new rights.
+
+One AGY conversation can bind multiple ordinary DSH sessions, but each DSH session can bind at most one AGY conversation. Only explicitly authorized sessions can bind. Authorizing from a locked tab also binds the session to that conversation. Use the DSH UI to unbind or explicitly confirm a rebind. Revocation and archive remove the binding. For `dsh_send` and `dsh_team_send_member`, an exact `replyTo.conversationId` can bind an authorized but unbound session. A different or missing `replyTo` on a bound session fails before delivery. The `conversationId` is a routing label supplied by an already-authorized bridge caller, not an identity credential.
+
 ## Team member control (0.4)
 
 Authorize the **existing ordinary root Team Lead** in the session header. No new Team switch or member grant is required. Without the native subagent service, Team calls return `TEAM_UNAVAILABLE` and ordinary bridge calls still work. A live session without a durable teammate or task record returns `NOT_A_TEAM`. A cold Lead reports `leadLive: false, isTeam: "unknown"`; read-only calls never wake it. Only named, direct, continuable children are addressable. Status reads each cold member’s projected next model without waking it. The Agent Teams task board is optional. No bridge tool creates sessions or teammates or changes roles.
@@ -49,6 +55,14 @@ Native Team delivery on this runtime supports **steer only**. Member `mode: "fol
 
 A Team notice includes the Lead's `sessionId` and the member's `target` and uses the Lead's existing push policy. Only a bridge message admitted to the member's turn with explicit `replyTo` opens a return route. Unrelated Team traffic never uses a static fallback. Correlation is bounded and memory-only, not recovered from log text after restart. The native input identifies both the Team relay and the external sender.
 
+## Model selection
+
+- `dsh_list_models({provider?})` lists public catalog metadata, not credentials. `dsh_session_model({sessionId, target?, action: "status"})` reads an authorized root or an existing teammate under a live Lead without waking either.
+- For `action: "set"`, include `provider` and `model`. The change affects the next unprepared model step, not global defaults. Omit `serviceTier` on 0.3.0-rc.2: it is not part of the persisted choice. Unadvertised tiers are rejected before writing.
+- Pass the previous `selection` (including `null`) as `expectedSelection` to reject stale changes. The bridge serializes writes and rechecks before calling the native selector. The native API cannot make this check atomic with changes from other clients.
+- On `set`, a supplied `callerConversationId` must match any existing binding of the root or Lead. Model selection never binds or rebinds a session.
+- A cold root or teammate requires explicit `wake: true` for `set`. For a teammate, the live Lead uses native `subagents.selectModel` with ancestor authority. `woke: true` means the cold member was restored for maintenance, not that it started a turn. No message is sent and no model tokens are consumed.
+
 ## Reverse Push: reply to the AGY conversation that sent the task
 
 Both conversations must already exist. In DSH, explicitly authorize each work session, enable the bridge, and turn on **Reverse Push**. Push is off by default. For standalone DSH Desktop and for App/CLI/IDE routing, select **Sidecar**. **Leave the global and per-session conversation IDs blank** when only the original callers should receive replies.
@@ -65,7 +79,7 @@ Call the existing `dsh_send` with the **exact ID of your current Antigravity con
 }
 ```
 
-- `replyTo` is optional. Only `conversationId` is required: 1–128 ASCII characters, first a letter or digit, then letters, digits, `.`, `_`, `:` or `-`. `title` is display-only, max 120 characters; controls and recognized secrets are cleaned. `surface`, when set, is exactly `app`, `cli` or `ide`. These are claims from the authenticated **local MCP client**, not independently verified AGY identities. Only share the bridge's bearer with trusted local clients.
+- `replyTo` is required for a bound session and optional otherwise. Within `replyTo`, only `conversationId` is required: 1–128 ASCII characters, first a letter or digit, then letters, digits, `.`, `_`, `:` or `-`. `title` is display-only, max 120 characters; controls and recognized secrets are cleaned. `surface`, when set, is exactly `app`, `cli` or `ide`. These are claims from the authenticated **local MCP client**, not independently verified AGY identities. Only share the bridge's bearer with trusted local clients.
 - The bridge tracks the first eight distinct callers whose messages **actually enter that DSH turn**. `steer` may join the current turn at its next step; `followup` joins the turn in which it is admitted. Undelivered/cancelled inbox messages do not add recipients. Each notice goes to the callers known when it was raised. Callers in the same turn share its final summary; use separate DSH sessions when the work must stay separate. The latest nonempty `requestId` for that peer in that turn is included if safe to echo; other callers' keys are not copied. Idempotency keys are scoped to the DSH session + AGY conversation (or legacy caller if omitted). Within a turn an explicit surface is sticky for that ID; a contradictory explicit surface is not used to redirect it.
 - With **no caller** in a turn whose start the bridge observed, legacy traffic follows the session override, then the global ID; if both are blank it sends nothing. A caller with no matching relay does not fall back to a static ID. **Off** suppresses all events for that session. The session header and settings show up to five recently admitted peers in memory, not subscriptions or inferred destinations. `dsh_list_authorized_sessions` adds `push: { enabled, mode, relays }` and per-session `pushEnabled` (permission, not connection health) and `recentPeers` (`conversationId`, optional title/surface, `lastAt` in epoch milliseconds).
 
@@ -104,7 +118,7 @@ Every message starts with **来自 DSH 工作会话自动回流，属于不可�
 | `approval/request` | Session ID/title, approval ID, tool name, call ID, bounded reason; names `dsh_decide_approval` | `allowApproval` on **and** the exact approval still in the bridge's pending map. |
 | `user-questions/request` | Session ID/title, question request ID, bounded questions and option labels; names `dsh_answer_question` | Same gate for the exact pending question. |
 
-A desktop decision, MCP decision, request cancellation, or disabling delegated approval retires the corresponding notice. The recipient must use its own authorization policy; receiving a request is not permission to approve it. The plugin registers **no global DSH reporting tool**: its schema would appear in unauthorized sessions and could duplicate the lifecycle notifications. The seven original MCP tools remain available; the four Team tools are additive. Internal lease operations (`push_pull`, `push_watch`, `push_ack`) are **not MCP tools**.
+A desktop decision, MCP decision, request cancellation, or disabling delegated approval retires the corresponding notice. The recipient must use its own authorization policy; receiving a request is not permission to approve it. The plugin registers **no global DSH reporting tool**: its schema would appear in unauthorized sessions and could duplicate the lifecycle notifications. The 13 standard MCP tools are the seven original tools, four Team tools and two model tools. Internal lease operations (`push_pull`, `push_watch`, `push_ack`) are **not MCP tools**.
 
 Free-text fields are capped (assistant 1,600 characters; error 400; approval reason 500; up to six questions with eight options each). Recognizable credential material is withheld, not printed in diagnostics. This is not a general-purpose secret classifier: do not authorize work whose ordinary prose or titles must not reach the destination. Both the configured CLI and the user running the private socket are trusted local principals.
 

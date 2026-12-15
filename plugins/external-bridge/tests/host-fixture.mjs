@@ -44,6 +44,7 @@ export function makeHostFixture({ root = mkdtempSync(join(tmpdir(), 'eb-host-tes
       async resolveAgent(id) { return { agent: liveAgents.get(id) }; },
     },
     connection: {
+      admit() { return { peer: { principal: { kind: 'owner' } } }; },
       fetch: {
         register(def) {
           routes.set(def.path, def);

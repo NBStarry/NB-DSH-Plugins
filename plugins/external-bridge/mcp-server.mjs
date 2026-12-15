@@ -50,7 +50,7 @@ const pick = (data, keys) => Object.fromEntries(keys.filter(key => data[key] !==
 const memberTarget = { type: 'string', minLength: 1, maxLength: 64, pattern: '^[a-z0-9]+(-[a-z0-9]+)*$',
   description: 'Existing teammate target from dsh_team_status, not its display name or session ID.' };
 const replyTo = {
-  type: 'object', description: 'Optional return address of your current Antigravity conversation. Omit if its exact ID is unknown; never guess a recent conversation.',
+  type: 'object', description: 'Return address of your current Antigravity conversation. Required for a bound session; otherwise optional. Never guess the conversation ID.',
   required: ['conversationId'], additionalProperties: false,
   properties: {
     conversationId: { type: 'string', minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]*$' },
@@ -59,6 +59,20 @@ const replyTo = {
   },
 };
 const leadSession = { type: 'string', description: 'Explicitly authorized DSH Team Lead session ID.' };
+
+const modelId = { type: 'string', minLength: 1, maxLength: 256,
+  pattern: '^[^\\s\\p{Cc}\\p{Cf}](?:[^\\p{Cc}\\p{Cf}]*[^\\s\\p{Cc}\\p{Cf}])?$' };
+const selectionFields = {
+  provider: modelId, model: modelId, reasoningEffort: modelId,
+  serviceTier: { type: 'string', enum: ['default', 'priority'] },
+};
+const modelStatusFields = {
+  sessionId: { ...modelId, description: 'Authorized ordinary session ID, or the Lead ID when targeting a teammate.' },
+  target: memberTarget,
+  action: { type: 'string', enum: ['status', 'set'] },
+  callerConversationId: { ...replyTo.properties.conversationId,
+    description: 'Your exact Antigravity conversation ID, if known. A conflicting binding blocks set. Never guess an ID.' },
+};
 
 export const TOOLS = [
   {
@@ -216,6 +230,28 @@ export const TOOLS = [
       reasoningEffort: { type: 'string', minLength: 1, maxLength: 256, description: 'Omit to use the model default.' },
     }, required: ['sessionId', 'target', 'provider', 'model'], additionalProperties: false },
   },
+  {
+    name: 'dsh_list_models',
+    description: 'List public model metadata for all registered DSH providers or one exact provider ID.',
+    annotations: { readOnlyHint: true },
+    inputSchema: { type: 'object', properties: { provider: modelId }, additionalProperties: false },
+  },
+  {
+    name: 'dsh_session_model',
+    description: 'Read the model without waking, or set provider and model for an authorized session or teammate. Only set on user request. Applies at the next unprepared model step; never changes global defaults.',
+    inputSchema: {
+      type: 'object', required: ['sessionId', 'action'], additionalProperties: false,
+      properties: {
+        ...modelStatusFields, ...selectionFields,
+        wake: { type: 'boolean', description: 'Set only. Explicit true is required for a cold root or teammate. Native maintenance restores it without sending a message or consuming model tokens.' },
+        expectedSelection: { type: ['object', 'null'], properties: selectionFields, required: ['provider', 'model'], additionalProperties: false,
+          description: 'Set only if the current selection still matches this exact status.selection.' },
+      },
+      if: { properties: { action: { const: 'set' } } },
+      then: { required: ['provider', 'model'] },
+      else: { properties: modelStatusFields, additionalProperties: false },
+    },
+  },
 ];
 
 export function resolveConnectionTarget(env = process.env) {
@@ -285,7 +321,8 @@ export function callBridgeRpc(method, params = {}, { target, env = process.env, 
         } else {
           const code = body?.error?.code ?? `HTTP_${res.statusCode}`;
           const message = body?.error?.message ?? 'Bridge request failed';
-          reject(Object.assign(new Error(`${code}: ${message}`), { code }));
+          reject(Object.assign(new Error(`${code}: ${message}`), { code,
+            ...(code === 'SESSION_BOUND_CONFLICT' && { boundTo: body.error.boundTo }) }));
         }
       });
     });
@@ -324,6 +361,10 @@ export function createMcpHandler({ rpc = callBridgeRpc } = {}) {
       }
       case 'dsh_team_select_model':
         return rpc('team_select_model', args);
+      case 'dsh_list_models':
+        return rpc('list_models', args);
+      case 'dsh_session_model':
+        return rpc('session_model', args);
       case 'dsh_team_status':
         return rpc('team_status', args);
       case 'dsh_team_read_member':
@@ -428,7 +469,8 @@ export function createMcpHandler({ rpc = callBridgeRpc } = {}) {
             jsonrpc: '2.0',
             id,
             result: {
-              content: [{ type: 'text', text: JSON.stringify({ error: error.message, code: error.code ?? 'TOOL_ERROR' }) }],
+              content: [{ type: 'text', text: JSON.stringify({ error: error.message, code: error.code ?? 'TOOL_ERROR',
+                ...(toolName === 'dsh_session_model' && error.code === 'SESSION_BOUND_CONFLICT' && { boundTo: error.boundTo }) }) }],
               isError: true,
             },
           };

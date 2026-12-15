@@ -1,12 +1,13 @@
 import http from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { constants, closeSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs';
+import { lstat, open } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as pause } from 'node:timers/promises';
 import { callBridgeRpc } from './mcp-server.mjs';
 import { classifyPushError, deliverAgentapi, isRelaySurface } from './push-transport.js';
-import { conversationTitles, createMemoryTitleJournal, createTitleSync, openTitleJournal } from './title-sync.mjs';
+import { conversationTitles, createMemoryTitleJournal, createTitleSync, openTitleJournal, safeProjectName, validProjectId } from './title-sync.mjs';
 
 const unavailable = () => new Error('Private bridge endpoint unavailable.');
 function privateOwner(stat) {
@@ -19,6 +20,51 @@ function privateFile(path, maxBytes) {
     if (!stat.isFile() || !privateOwner(stat) || stat.size > maxBytes) throw unavailable();
     return readFileSync(fd, 'utf8');
   } finally { closeSync(fd); }
+}
+
+export function createProjectNameReader(env) {
+  const appDir = env.ANTIGRAVITY_APP_DATA_DIR;
+  const configDir = env.ANTIGRAVITY_CONFIG_DIR ?? (typeof appDir === 'string' && isAbsolute(appDir) ? join(dirname(appDir), 'config') : undefined);
+  const uid = process.getuid?.(), maxBytes = 64 * 1024, cache = new Map();
+  if (typeof configDir !== 'string' || !isAbsolute(configDir) || configDir.includes('\0')) return async () => undefined;
+  const projects = join(configDir, 'projects');
+  const ownerWritable = stat => (uid === undefined || stat.uid === uid) && (stat.mode & 0o022) === 0;
+  return async (id, signal) => {
+    if (!validProjectId(id) || signal?.aborted) return;
+    let file;
+    try {
+      for (const dir of [configDir, projects]) {
+        const stat = await lstat(dir);
+        if (signal?.aborted || !stat.isDirectory() || !ownerWritable(stat)) return;
+      }
+      file = await open(join(projects, `${id}.json`), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      const stat = await file.stat();
+      if (signal?.aborted || !stat.isFile() || !ownerWritable(stat) || stat.size > maxBytes) return;
+      const stamp = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+      const cached = cache.get(id);
+      let name = cached?.name;
+      if (cached?.stamp !== stamp) {
+        const bytes = Buffer.alloc(stat.size + 1);
+        let size = 0;
+        while (size < bytes.length) {
+          if (signal?.aborted) return;
+          const { bytesRead } = await file.read(bytes, size, bytes.length - size, size);
+          if (!bytesRead) break;
+          size += bytesRead;
+        }
+        if (size !== stat.size) return;
+        const after = await file.stat();
+        if (after.size !== stat.size || after.mtimeMs !== stat.mtimeMs || after.ctimeMs !== stat.ctimeMs) return;
+        name = safeProjectName(JSON.parse(bytes.toString('utf8', 0, size))?.name);
+      }
+      if (signal?.aborted) return;
+      cache.delete(id);
+      cache.set(id, { stamp, name });
+      if (cache.size > 128) cache.delete(cache.keys().next().value);
+      return name;
+    } catch { return undefined; }
+    finally { await file?.close().catch(() => {}); }
+  };
 }
 
 export function sidecarTarget(endpointPath) {
@@ -143,6 +189,36 @@ function startTitles(endpoint, surface, env, signal) {
   return () => void tick(true);
 }
 
+export function startConversationSync({ endpoint, surface, env, signal, intervalMs = 15_000 }) {
+  if (!isRelaySurface(surface) || signal.aborted) return;
+  let client;
+  try { client = conversationTitles(env.ANTIGRAVITY_LS_ADDRESS, env.ANTIGRAVITY_CSRF_TOKEN, { resolveProjectName: createProjectNameReader(env) }); } catch { return; }
+  let running = false, lastKey;
+  async function tick() {
+    if (signal.aborted || running) return;
+    running = true;
+    try {
+      const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(3000)]);
+      const conversations = await client.listConversations(surface, requestSignal);
+      if (!conversations.length) return; // An empty page cannot clear another surface's candidates.
+      requestSignal.throwIfAborted();
+      const target = sidecarTarget(endpoint);
+      const { dev, ino, birthtimeMs } = lstatSync(target.socketPath);
+      const ordered = [...conversations].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+      // A restarted Host has an empty in-memory cache, even if its socket path stayed the same.
+      const key = JSON.stringify([target.socketPath, dev, ino, birthtimeMs, ordered]);
+      if (key === lastKey) return;
+      await callBridgeRpc('agy_conversations_sync', { conversations }, { target, signal: requestSignal, timeoutMs: 3000 });
+      lastKey = key;
+    } catch { /* No logs or writes on discovery failure; push and title sync continue independently. */ }
+    finally { running = false; }
+  }
+  const timer = setInterval(() => void tick(), intervalMs);
+  timer.unref();
+  signal.addEventListener('abort', () => clearInterval(timer), { once: true });
+  void tick();
+}
+
 async function main() {
   const options = relayOptions(process.argv.slice(2), process.env);
   const endpoint = process.env.DSH_BRIDGE_ENDPOINT;
@@ -151,6 +227,7 @@ async function main() {
   const stop = () => lifecycle.abort();
   process.once('SIGINT', stop); process.once('SIGTERM', stop); process.once('SIGHUP', stop); process.once('exit', stop);
   const refreshTitles = startTitles(endpoint, options.surface, process.env, lifecycle.signal);
+  startConversationSync({ endpoint, surface: options.surface, env: process.env, signal: lifecycle.signal });
   while (!lifecycle.signal.aborted) {
     try { if (await processOne(sidecarTarget(endpoint), lifecycle.signal, options)) { refreshTitles(); continue; } }
     catch { /* Reopen the endpoint after restart/rotation; never replay a leased job. */ }
