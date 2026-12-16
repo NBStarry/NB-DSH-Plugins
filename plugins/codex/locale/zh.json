@@ -1,0 +1,12 @@
+{
+  "meta": {
+    "title": "Codex",
+    "description": "按会话切换 Fast 优先处理和持续模式，在模型设置中管理 Codex 账号，并识别可重试的瞬态错误。Fast 可能额外消耗额度。"
+  },
+  "config": {
+    "fastDefaultForNewSessions": "新建空白根会话默认开启 Fast，优先处理可能额外消耗额度。",
+    "fastInheritSubagents": "子代理与团队成员继承根会话的 Fast 开关，单独设置优先。",
+    "overloadRetry": "仅对特定 Codex 过载与 WebSocket 瞬态错误使用宿主重试策略。",
+    "accountsFirstSnapshotTimeoutMs": "账号列表首个快照的等待上限（毫秒）。"
+  }
+}
