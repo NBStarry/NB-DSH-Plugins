@@ -44,6 +44,10 @@ export default class TeamBoard extends TypertRemoteService {
     };
   }
 
+  defaultTeamEnabled() {
+    return readBooleanConfig(this.config, 'defaultTeamEnabled', true);
+  }
+
   unifiedMessagingEnabled() {
     return readBooleanConfig(this.config, 'unifiedBoardMessaging', true);
   }
@@ -92,6 +96,14 @@ export default class TeamBoard extends TypertRemoteService {
     this.board.posts = domain.table('posts');
     this.board.overviews = domain.table('overviews');
     this.board.images = domain.table('images');
+    ctx.on('agent/created', async ({ agent, source, signal }) => {
+      if (life.signal.aborted || !this.defaultTeamEnabled()) return;
+      if (source !== 'startup' || agent.session?.header?.origin === 'subagent') return;
+      // Preserve explicit setup choices, not the parent log inherited by an ordinary fork.
+      if (typeof agent.session?.ownEvents === 'function' && agent.session.ownEvents().some(e => e.type === 'team/mode')) return;
+      if (ctx.agentTeams.isEnabled(agent)) return;
+      await ctx.agentTeams.setEnabled(agent, true, signal);
+    });
     this.board.activity = trackBoardEvents(ctx, agent => this.membership(agent), feed,
       (agent, id, target, { prompt }) => this.post(agent, { message: prompt.slice(0, 16000), kind: 'brief' }, { brief: { id, target } }),
       life.signal);

@@ -5,13 +5,15 @@ const h = R.createElement;
 const zh = {
   save: '保存设定',
   saving: '正在保存…',
-  policySummary: '讨论区统一通信、团队管理开关与可编辑协作提示词',
+  policySummary: '新会话的团队默认设置、讨论区通信、团队管理与协作提示词',
   policyTogglesHeading: '核心功能开关',
   policyPromptsHeading: '协作模式与提示词',
+  defaultTeamEnabled: '新建会话默认开启团队',
+  defaultTeamEnabledDesc: '仅对新建根会话和普通分支生效。保留手动开启或关闭的选择，不影响恢复的历史会话或子 Agent。',
   unifiedBoardMessaging: '讨论区统一通信（隐藏私发 send_message）',
   unifiedBoardMessagingDesc: '启用团队协作时，将成员间通信统一路由至共享讨论区（board_post），并隐藏直接私发工具 send_message。关闭后允许同时使用 send_message。',
   managementEnabled: '启用团队管理、角色设定与协作提示词',
-  managementEnabledDesc: '启用团队角色管理（team_roles）、协作模式提示词、成员模型切换（team_member_model）与异常汇报。关闭后仅保留团队看板与视觉进展功能。',
+  managementEnabledDesc: '启用团队角色管理（team_roles）、协作模式提示词、成员模型切换（team_member_model）与异常汇报。关闭后不影响新会话默认设置、团队看板与视觉进展。',
   managementDisabledNote: '团队管理当前已关闭；下方协作模式与提示词设定将在重新开启后生效。',
   policyMode: '主会话工作模式',
   coordinator: '默认团队执行（主会话负责协调）',
@@ -19,8 +21,8 @@ const zh = {
   coordinatorPrompt: '默认协调模式 · 负责人提示词',
   balancedPrompt: '按需委派模式 · 负责人提示词',
   memberPrompt: '团队成员通用提示词',
-  policyHint: '负责人和执行成员分别使用自己的提示词，避免互相转交任务。保存后在下一次模型步骤生效，不唤醒成员，不清空会话。仅对启用了「智能体团队协作」的会话生效。',
-  policyGuard: '这些设置仅在启用「智能体团队协作」的会话中生效，不影响普通会话、子 Agent 或工作流；成员深度与并发上限由内置子智能体设置控制。',
+  policyHint: '负责人和执行成员分别使用自己的提示词，避免互相转交任务。提示词保存后在下一次模型步骤生效，不唤醒成员，不清空会话。',
+  policyGuard: '除新会话默认设置外，其余设置仅在启用「智能体团队协作」的会话中生效。成员深度与并发上限由内置子智能体设置控制。',
   policyReset: '全部恢复继承默认值',
   policyDiscard: '放弃本页修改',
   policyUnavailable: '配置尚未加载或插件未启用。',
@@ -32,13 +34,15 @@ const zh = {
 const en = {
   save: 'Save settings',
   saving: 'Saving…',
-  policySummary: 'Board messaging, team management switches, and editable coordination prompts',
+  policySummary: 'Team defaults for new sessions, board messaging, team management, and coordination prompts',
   policyTogglesHeading: 'Feature switches',
   policyPromptsHeading: 'Coordination mode & prompts',
+  defaultTeamEnabled: 'Enable Agent Teamwork by default for new sessions',
+  defaultTeamEnabledDesc: 'Applies to new root sessions and ordinary forks only. Resumed sessions, explicit on or off choices, and subagents are unaffected.',
   unifiedBoardMessaging: 'Unified Swarm Board messaging',
   unifiedBoardMessagingDesc: 'Route Team-mode inter-agent messages through the shared Discussion Board (board_post) and hide direct send_message. Turn off to allow direct send_message alongside the Board.',
   managementEnabled: 'Enable team management, roles & coordination prompts',
-  managementEnabledDesc: 'Enable team roles (team_roles), coordination prompts, member model switching (team_member_model), and failure reporting. Turn off to keep only the Team Board and Visual Progress.',
+  managementEnabledDesc: 'Enable team roles (team_roles), coordination prompts, member model switching (team_member_model), and failure reporting. Turning this off does not change new session defaults, the Team Board, or Visual Progress.',
   managementDisabledNote: 'Team management is currently turned off; the mode and prompt settings below take effect once re-enabled.',
   policyMode: 'Main conversation mode',
   coordinator: 'Team executes by default; main conversation coordinates',
@@ -46,8 +50,8 @@ const en = {
   coordinatorPrompt: 'Coordinator mode · Lead prompt',
   balancedPrompt: 'On-demand mode · Lead prompt',
   memberPrompt: 'Shared teammate prompt',
-  policyHint: 'Leads and teammates receive distinct prompts to avoid delegation loops. Saving applies on the next model step without waking members or clearing conversations. Applies only to sessions with Agent Teamwork enabled.',
-  policyGuard: 'These fields apply only when Agent Teamwork is enabled and do not affect ordinary sessions, subagents, or workflows. Nesting depth and concurrency limits follow the built-in Subagent settings.',
+  policyHint: 'Leads and teammates receive distinct prompts to avoid delegation loops. Saved prompts apply on the next model step without waking members or clearing conversations.',
+  policyGuard: 'Except for the new session default, these settings apply only when Agent Teamwork is enabled. Nesting depth and concurrency limits follow the built-in Subagent settings.',
   policyReset: 'Restore all inherited defaults',
   policyDiscard: 'Discard page edits',
   policyUnavailable: 'Configuration has not loaded or the plugin is disabled.',
@@ -56,8 +60,8 @@ const en = {
   policySaved: 'Settings saved.',
 };
 
-const booleanKeys = new Set(['unifiedBoardMessaging', 'managementEnabled']);
-const policyKeys = ['unifiedBoardMessaging', 'managementEnabled', 'mode', 'coordinatorPrompt', 'balancedPrompt', 'memberPrompt'];
+const booleanKeys = new Set(['defaultTeamEnabled', 'unifiedBoardMessaging', 'managementEnabled']);
+const policyKeys = [...booleanKeys, 'mode', 'coordinatorPrompt', 'balancedPrompt', 'memberPrompt'];
 
 const policyCss = `
 .local-team-policy{font:inherit;color:var(--dsw-alias-label-primary);max-width:760px}
@@ -150,6 +154,15 @@ function PolicyEditor({ form, t }) {
     h('fieldset', { disabled: busy || !state.writable, style: { padding: 0, border: 0, margin: 0 } },
       h('h3', null, t('policyTogglesHeading')),
       h('div', { className: 'ltp-card' },
+        h('label', { className: 'ltp-toggle' },
+          h('span', { className: 'ltp-toggle-text' },
+            h('span', { className: 'ltp-toggle-title' }, t('defaultTeamEnabled')),
+            h('span', { className: 'ltp-toggle-desc' }, t('defaultTeamEnabledDesc'))),
+          h('input', {
+            type: 'checkbox', role: 'switch', className: 'ltp-switch',
+            checked: fieldValue(values, 'defaultTeamEnabled'),
+            onChange: e => change('defaultTeamEnabled', e.target.checked),
+          })),
         h('label', { className: 'ltp-toggle' },
           h('span', { className: 'ltp-toggle-text' },
             h('span', { className: 'ltp-toggle-title' }, t('unifiedBoardMessaging')),

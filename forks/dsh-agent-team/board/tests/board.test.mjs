@@ -45,7 +45,7 @@ const schemasteryStub = `
       default(v) { api._default = v; return api; },
       description() { return api; },
       max() { return api; },
-      volatile() { return api; },
+      volatile() { api._volatile = true; return api; },
     };
     return api;
   }
@@ -540,6 +540,81 @@ test('single-row TeamBoard mounts directly on native 0.3.0 services and fails cl
   assert.equal(ok.listenerOpts.some(l => l.name === 'session/event' && l.options?.global === true), true);
   assert.equal(ok.listenerOpts.some(l => l.name === 'tools/result' && l.options?.global === true), true);
   for (const def of ok.visibleTools(undefined)) assert.equal(def.host, 'independent');
+});
+
+async function creationFixture(t, config) {
+  const f = await mount(t, memoryStorage(), config);
+  const writes = [];
+  f.ctx.agentTeams.setEnabled = async (agent, enabled, signal) => {
+    writes.push([agent, enabled, signal]);
+    f.setTeamMode(agent, enabled);
+  };
+  // Native agent/created dispatch is serial and awaits persistence; EventEmitter.emit does not.
+  const announce = async (agent, source = 'startup') => {
+    for (const listener of f.events.listeners('agent/created')) await listener({ agent, source, signal: t.signal });
+  };
+  return { ...f, announce, writes };
+}
+
+test('startup enables a new root once with the creation signal', async t => {
+  const f = await creationFixture(t);
+  assert.equal(f.ctx.agentTeams.isEnabled(f.standalone), false);
+  await f.announce(f.standalone);
+  assert.deepEqual(f.writes, [[f.standalone, true, t.signal]]);
+  assert.equal(f.ctx.agentTeams.isEnabled(f.standalone), true);
+});
+
+test('startup treats an ordinary fork as a root, ignoring inherited mode events', async t => {
+  const f = await creationFixture(t);
+  Object.assign(f.standalone.session.header, { parentSession: f.root.id, isSeeded: true });
+  f.standalone.session.ownEvents = () => [];
+  await f.announce(f.standalone);
+  assert.deepEqual(f.writes, [[f.standalone, true, t.signal]]);
+});
+
+test('resume never enables a historical session even without a recorded choice', async t => {
+  const f = await creationFixture(t);
+  await f.announce(f.standalone, 'resume');
+  assert.deepEqual(f.writes, []);
+});
+
+test('startup preserves an explicit team/mode selection made during setup, including false', async t => {
+  const f = await creationFixture(t);
+  for (const agent of [f.standalone, f.root]) {
+    const enabled = f.ctx.agentTeams.isEnabled(agent);
+    agent.session.ownEvents = () => [{ type: 'team/mode', data: { enabled } }];
+    await f.announce(agent);
+  }
+  assert.deepEqual(f.writes, []);
+});
+
+test('startup skips subagents even when their root has Team mode off', async t => {
+  const f = await creationFixture(t);
+  f.setTeamMode(f.root, false);
+  await f.announce(f.worker);
+  assert.deepEqual(f.writes, []);
+});
+
+test('startup does not rewrite an already enabled root', async t => {
+  const f = await creationFixture(t);
+  await f.announce(f.root);
+  assert.deepEqual(f.writes, []);
+});
+
+test('volatile defaultTeamEnabled affects only subsequent creations without remounting management', async t => {
+  assert.equal(Config.shape.defaultTeamEnabled._volatile, true);
+  let enabled = true;
+  const f = await creationFixture(t, Config({ defaultTeamEnabled: { get: () => enabled } }));
+  const management = f.board.board.mgmt;
+  await f.announce(f.standalone);
+  enabled = false;
+  f.events.emit('loader/volatile-update', [['defaultTeamEnabled']]);
+  const next = f.attach('next');
+  await f.announce(next);
+  assert.deepEqual(f.writes, [[f.standalone, true, t.signal]]);
+  assert.equal(f.ctx.agentTeams.isEnabled(f.standalone), true);
+  assert.equal(f.ctx.agentTeams.isEnabled(next), false);
+  assert.equal(f.board.board.mgmt, management);
 });
 
 test('single-row live volatile toggles cleanly enable/disable management and unifiedBoardMessaging without disturbing teamBoard', async t => {

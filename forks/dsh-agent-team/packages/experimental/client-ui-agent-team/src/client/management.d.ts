@@ -8,6 +8,8 @@ export type ManagementKey =
   | 'policySummary'
   | 'policyTogglesHeading'
   | 'policyPromptsHeading'
+  | 'defaultTeamEnabled'
+  | 'defaultTeamEnabledDesc'
   | 'unifiedBoardMessaging'
   | 'unifiedBoardMessagingDesc'
   | 'managementEnabled'

@@ -1707,13 +1707,15 @@ var h = R.createElement;
 var zh = {
   save: "\u4FDD\u5B58\u8BBE\u5B9A",
   saving: "\u6B63\u5728\u4FDD\u5B58\u2026",
-  policySummary: "\u8BA8\u8BBA\u533A\u7EDF\u4E00\u901A\u4FE1\u3001\u56E2\u961F\u7BA1\u7406\u5F00\u5173\u4E0E\u53EF\u7F16\u8F91\u534F\u4F5C\u63D0\u793A\u8BCD",
+  policySummary: "\u65B0\u4F1A\u8BDD\u7684\u56E2\u961F\u9ED8\u8BA4\u8BBE\u7F6E\u3001\u8BA8\u8BBA\u533A\u901A\u4FE1\u3001\u56E2\u961F\u7BA1\u7406\u4E0E\u534F\u4F5C\u63D0\u793A\u8BCD",
   policyTogglesHeading: "\u6838\u5FC3\u529F\u80FD\u5F00\u5173",
   policyPromptsHeading: "\u534F\u4F5C\u6A21\u5F0F\u4E0E\u63D0\u793A\u8BCD",
+  defaultTeamEnabled: "\u65B0\u5EFA\u4F1A\u8BDD\u9ED8\u8BA4\u5F00\u542F\u56E2\u961F",
+  defaultTeamEnabledDesc: "\u4EC5\u5BF9\u65B0\u5EFA\u6839\u4F1A\u8BDD\u548C\u666E\u901A\u5206\u652F\u751F\u6548\u3002\u4FDD\u7559\u624B\u52A8\u5F00\u542F\u6216\u5173\u95ED\u7684\u9009\u62E9\uFF0C\u4E0D\u5F71\u54CD\u6062\u590D\u7684\u5386\u53F2\u4F1A\u8BDD\u6216\u5B50 Agent\u3002",
   unifiedBoardMessaging: "\u8BA8\u8BBA\u533A\u7EDF\u4E00\u901A\u4FE1\uFF08\u9690\u85CF\u79C1\u53D1 send_message\uFF09",
   unifiedBoardMessagingDesc: "\u542F\u7528\u56E2\u961F\u534F\u4F5C\u65F6\uFF0C\u5C06\u6210\u5458\u95F4\u901A\u4FE1\u7EDF\u4E00\u8DEF\u7531\u81F3\u5171\u4EAB\u8BA8\u8BBA\u533A\uFF08board_post\uFF09\uFF0C\u5E76\u9690\u85CF\u76F4\u63A5\u79C1\u53D1\u5DE5\u5177 send_message\u3002\u5173\u95ED\u540E\u5141\u8BB8\u540C\u65F6\u4F7F\u7528 send_message\u3002",
   managementEnabled: "\u542F\u7528\u56E2\u961F\u7BA1\u7406\u3001\u89D2\u8272\u8BBE\u5B9A\u4E0E\u534F\u4F5C\u63D0\u793A\u8BCD",
-  managementEnabledDesc: "\u542F\u7528\u56E2\u961F\u89D2\u8272\u7BA1\u7406\uFF08team_roles\uFF09\u3001\u534F\u4F5C\u6A21\u5F0F\u63D0\u793A\u8BCD\u3001\u6210\u5458\u6A21\u578B\u5207\u6362\uFF08team_member_model\uFF09\u4E0E\u5F02\u5E38\u6C47\u62A5\u3002\u5173\u95ED\u540E\u4EC5\u4FDD\u7559\u56E2\u961F\u770B\u677F\u4E0E\u89C6\u89C9\u8FDB\u5C55\u529F\u80FD\u3002",
+  managementEnabledDesc: "\u542F\u7528\u56E2\u961F\u89D2\u8272\u7BA1\u7406\uFF08team_roles\uFF09\u3001\u534F\u4F5C\u6A21\u5F0F\u63D0\u793A\u8BCD\u3001\u6210\u5458\u6A21\u578B\u5207\u6362\uFF08team_member_model\uFF09\u4E0E\u5F02\u5E38\u6C47\u62A5\u3002\u5173\u95ED\u540E\u4E0D\u5F71\u54CD\u65B0\u4F1A\u8BDD\u9ED8\u8BA4\u8BBE\u7F6E\u3001\u56E2\u961F\u770B\u677F\u4E0E\u89C6\u89C9\u8FDB\u5C55\u3002",
   managementDisabledNote: "\u56E2\u961F\u7BA1\u7406\u5F53\u524D\u5DF2\u5173\u95ED\uFF1B\u4E0B\u65B9\u534F\u4F5C\u6A21\u5F0F\u4E0E\u63D0\u793A\u8BCD\u8BBE\u5B9A\u5C06\u5728\u91CD\u65B0\u5F00\u542F\u540E\u751F\u6548\u3002",
   policyMode: "\u4E3B\u4F1A\u8BDD\u5DE5\u4F5C\u6A21\u5F0F",
   coordinator: "\u9ED8\u8BA4\u56E2\u961F\u6267\u884C\uFF08\u4E3B\u4F1A\u8BDD\u8D1F\u8D23\u534F\u8C03\uFF09",
@@ -1721,8 +1723,8 @@ var zh = {
   coordinatorPrompt: "\u9ED8\u8BA4\u534F\u8C03\u6A21\u5F0F \xB7 \u8D1F\u8D23\u4EBA\u63D0\u793A\u8BCD",
   balancedPrompt: "\u6309\u9700\u59D4\u6D3E\u6A21\u5F0F \xB7 \u8D1F\u8D23\u4EBA\u63D0\u793A\u8BCD",
   memberPrompt: "\u56E2\u961F\u6210\u5458\u901A\u7528\u63D0\u793A\u8BCD",
-  policyHint: "\u8D1F\u8D23\u4EBA\u548C\u6267\u884C\u6210\u5458\u5206\u522B\u4F7F\u7528\u81EA\u5DF1\u7684\u63D0\u793A\u8BCD\uFF0C\u907F\u514D\u4E92\u76F8\u8F6C\u4EA4\u4EFB\u52A1\u3002\u4FDD\u5B58\u540E\u5728\u4E0B\u4E00\u6B21\u6A21\u578B\u6B65\u9AA4\u751F\u6548\uFF0C\u4E0D\u5524\u9192\u6210\u5458\uFF0C\u4E0D\u6E05\u7A7A\u4F1A\u8BDD\u3002\u4EC5\u5BF9\u542F\u7528\u4E86\u300C\u667A\u80FD\u4F53\u56E2\u961F\u534F\u4F5C\u300D\u7684\u4F1A\u8BDD\u751F\u6548\u3002",
-  policyGuard: "\u8FD9\u4E9B\u8BBE\u7F6E\u4EC5\u5728\u542F\u7528\u300C\u667A\u80FD\u4F53\u56E2\u961F\u534F\u4F5C\u300D\u7684\u4F1A\u8BDD\u4E2D\u751F\u6548\uFF0C\u4E0D\u5F71\u54CD\u666E\u901A\u4F1A\u8BDD\u3001\u5B50 Agent \u6216\u5DE5\u4F5C\u6D41\uFF1B\u6210\u5458\u6DF1\u5EA6\u4E0E\u5E76\u53D1\u4E0A\u9650\u7531\u5185\u7F6E\u5B50\u667A\u80FD\u4F53\u8BBE\u7F6E\u63A7\u5236\u3002",
+  policyHint: "\u8D1F\u8D23\u4EBA\u548C\u6267\u884C\u6210\u5458\u5206\u522B\u4F7F\u7528\u81EA\u5DF1\u7684\u63D0\u793A\u8BCD\uFF0C\u907F\u514D\u4E92\u76F8\u8F6C\u4EA4\u4EFB\u52A1\u3002\u63D0\u793A\u8BCD\u4FDD\u5B58\u540E\u5728\u4E0B\u4E00\u6B21\u6A21\u578B\u6B65\u9AA4\u751F\u6548\uFF0C\u4E0D\u5524\u9192\u6210\u5458\uFF0C\u4E0D\u6E05\u7A7A\u4F1A\u8BDD\u3002",
+  policyGuard: "\u9664\u65B0\u4F1A\u8BDD\u9ED8\u8BA4\u8BBE\u7F6E\u5916\uFF0C\u5176\u4F59\u8BBE\u7F6E\u4EC5\u5728\u542F\u7528\u300C\u667A\u80FD\u4F53\u56E2\u961F\u534F\u4F5C\u300D\u7684\u4F1A\u8BDD\u4E2D\u751F\u6548\u3002\u6210\u5458\u6DF1\u5EA6\u4E0E\u5E76\u53D1\u4E0A\u9650\u7531\u5185\u7F6E\u5B50\u667A\u80FD\u4F53\u8BBE\u7F6E\u63A7\u5236\u3002",
   policyReset: "\u5168\u90E8\u6062\u590D\u7EE7\u627F\u9ED8\u8BA4\u503C",
   policyDiscard: "\u653E\u5F03\u672C\u9875\u4FEE\u6539",
   policyUnavailable: "\u914D\u7F6E\u5C1A\u672A\u52A0\u8F7D\u6216\u63D2\u4EF6\u672A\u542F\u7528\u3002",
@@ -1733,13 +1735,15 @@ var zh = {
 var en = {
   save: "Save settings",
   saving: "Saving\u2026",
-  policySummary: "Board messaging, team management switches, and editable coordination prompts",
+  policySummary: "Team defaults for new sessions, board messaging, team management, and coordination prompts",
   policyTogglesHeading: "Feature switches",
   policyPromptsHeading: "Coordination mode & prompts",
+  defaultTeamEnabled: "Enable Agent Teamwork by default for new sessions",
+  defaultTeamEnabledDesc: "Applies to new root sessions and ordinary forks only. Resumed sessions, explicit on or off choices, and subagents are unaffected.",
   unifiedBoardMessaging: "Unified Swarm Board messaging",
   unifiedBoardMessagingDesc: "Route Team-mode inter-agent messages through the shared Discussion Board (board_post) and hide direct send_message. Turn off to allow direct send_message alongside the Board.",
   managementEnabled: "Enable team management, roles & coordination prompts",
-  managementEnabledDesc: "Enable team roles (team_roles), coordination prompts, member model switching (team_member_model), and failure reporting. Turn off to keep only the Team Board and Visual Progress.",
+  managementEnabledDesc: "Enable team roles (team_roles), coordination prompts, member model switching (team_member_model), and failure reporting. Turning this off does not change new session defaults, the Team Board, or Visual Progress.",
   managementDisabledNote: "Team management is currently turned off; the mode and prompt settings below take effect once re-enabled.",
   policyMode: "Main conversation mode",
   coordinator: "Team executes by default; main conversation coordinates",
@@ -1747,8 +1751,8 @@ var en = {
   coordinatorPrompt: "Coordinator mode \xB7 Lead prompt",
   balancedPrompt: "On-demand mode \xB7 Lead prompt",
   memberPrompt: "Shared teammate prompt",
-  policyHint: "Leads and teammates receive distinct prompts to avoid delegation loops. Saving applies on the next model step without waking members or clearing conversations. Applies only to sessions with Agent Teamwork enabled.",
-  policyGuard: "These fields apply only when Agent Teamwork is enabled and do not affect ordinary sessions, subagents, or workflows. Nesting depth and concurrency limits follow the built-in Subagent settings.",
+  policyHint: "Leads and teammates receive distinct prompts to avoid delegation loops. Saved prompts apply on the next model step without waking members or clearing conversations.",
+  policyGuard: "Except for the new session default, these settings apply only when Agent Teamwork is enabled. Nesting depth and concurrency limits follow the built-in Subagent settings.",
   policyReset: "Restore all inherited defaults",
   policyDiscard: "Discard page edits",
   policyUnavailable: "Configuration has not loaded or the plugin is disabled.",
@@ -1756,8 +1760,8 @@ var en = {
   policyFailed: "Save was not accepted; your edits were kept.",
   policySaved: "Settings saved."
 };
-var booleanKeys = /* @__PURE__ */ new Set(["unifiedBoardMessaging", "managementEnabled"]);
-var policyKeys = ["unifiedBoardMessaging", "managementEnabled", "mode", "coordinatorPrompt", "balancedPrompt", "memberPrompt"];
+var booleanKeys = /* @__PURE__ */ new Set(["defaultTeamEnabled", "unifiedBoardMessaging", "managementEnabled"]);
+var policyKeys = [...booleanKeys, "mode", "coordinatorPrompt", "balancedPrompt", "memberPrompt"];
 var policyCss = `
 .local-team-policy{font:inherit;color:var(--dsw-alias-label-primary);max-width:760px}
 .local-team-policy p{margin:0 0 12px;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary)}
@@ -1860,6 +1864,23 @@ function PolicyEditor({ form, t }) {
       h(
         "div",
         { className: "ltp-card" },
+        h(
+          "label",
+          { className: "ltp-toggle" },
+          h(
+            "span",
+            { className: "ltp-toggle-text" },
+            h("span", { className: "ltp-toggle-title" }, t("defaultTeamEnabled")),
+            h("span", { className: "ltp-toggle-desc" }, t("defaultTeamEnabledDesc"))
+          ),
+          h("input", {
+            type: "checkbox",
+            role: "switch",
+            className: "ltp-switch",
+            checked: fieldValue(values, "defaultTeamEnabled"),
+            onChange: (e) => change("defaultTeamEnabled", e.target.checked)
+          })
+        ),
         h(
           "label",
           { className: "ltp-toggle" },

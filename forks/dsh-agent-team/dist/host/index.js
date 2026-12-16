@@ -130,6 +130,7 @@ function createRoleManager({ resolveMember: resolveMember2, listMembers: listMem
 
 // management/config.js
 var Config = Schema.object({
+  defaultTeamEnabled: Schema.boolean().default(true).description("\u65B0\u5EFA\u6839\u4F1A\u8BDD\uFF08\u542B\u666E\u901A\u5206\u652F\uFF09\u65F6\u9ED8\u8BA4\u81EA\u52A8\u5F00\u542F\u300C\u667A\u80FD\u4F53\u56E2\u961F\u534F\u4F5C\u300D\uFF1B\u4E0D\u5F71\u54CD\u6062\u590D\u7684\u5386\u53F2\u4F1A\u8BDD\u3001\u5DF2\u624B\u52A8\u5173\u95ED\u7684\u4F1A\u8BDD\u4E0E\u5B50 Agent\u3002").volatile(),
   unifiedBoardMessaging: Schema.boolean().default(true).description("\u542F\u7528\u56E2\u961F\u6A21\u5F0F\u65F6\u5C06\u6210\u5458\u95F4\u6D88\u606F\u7EDF\u4E00\u6536\u655B\u81F3\u5171\u4EAB\u56E2\u961F\u770B\u677F\uFF08board_post\uFF09\uFF0C\u9690\u85CF\u5E76\u62E6\u622A\u76F4\u63A5 send_message\u3002\u4E0D\u5F71\u54CD\u666E\u901A\u4F1A\u8BDD\u3002").volatile(),
   managementEnabled: Schema.boolean().default(true).description("\u542F\u7528\u56E2\u961F\u7BA1\u7406\u6269\u5C55\uFF08\u53EF\u7F16\u8F91\u6210\u5458\u89D2\u8272\u3001\u534F\u8C03\u6A21\u5F0F\u63D0\u793A\u8BCD\u3001\u6210\u5458\u6A21\u578B\u5207\u6362\u3001\u5931\u8D25\u4E0A\u62A5\u4E0E\u9632\u963B\u585E\u5B88\u536B\uFF09\u3002\u4EC5\u5BF9\u542F\u7528\u300C\u667A\u80FD\u4F53\u56E2\u961F\u534F\u4F5C\u300D\u7684\u4F1A\u8BDD\u751F\u6548\u3002").volatile(),
   mode: Schema.union(["coordinator", "balanced"]).default("coordinator").description("\u4E3B\u4F1A\u8BDD\u5DE5\u4F5C\u6A21\u5F0F\uFF1Acoordinator \u9ED8\u8BA4\u534F\u8C03\u5E76\u59D4\u6D3E\u6267\u884C\uFF1Bbalanced \u6309\u9700\u59D4\u6D3E\u3002\u4EC5\u5728\u542F\u7528\u300C\u667A\u80FD\u4F53\u56E2\u961F\u534F\u4F5C\u300D\u7684\u4F1A\u8BDD\u4E2D\u751F\u6548\u3002").volatile(),
@@ -1722,6 +1723,9 @@ var TeamBoard = class extends TypertRemoteService {
       reconcileMessaging: null
     };
   }
+  defaultTeamEnabled() {
+    return readBooleanConfig(this.config, "defaultTeamEnabled", true);
+  }
   unifiedMessagingEnabled() {
     return readBooleanConfig(this.config, "unifiedBoardMessaging", true);
   }
@@ -1768,6 +1772,13 @@ var TeamBoard = class extends TypertRemoteService {
     this.board.posts = domain.table("posts");
     this.board.overviews = domain.table("overviews");
     this.board.images = domain.table("images");
+    ctx.on("agent/created", async ({ agent, source, signal }) => {
+      if (life.signal.aborted || !this.defaultTeamEnabled()) return;
+      if (source !== "startup" || agent.session?.header?.origin === "subagent") return;
+      if (typeof agent.session?.ownEvents === "function" && agent.session.ownEvents().some((e) => e.type === "team/mode")) return;
+      if (ctx.agentTeams.isEnabled(agent)) return;
+      await ctx.agentTeams.setEnabled(agent, true, signal);
+    });
     this.board.activity = trackBoardEvents(
       ctx,
       (agent) => this.membership(agent),

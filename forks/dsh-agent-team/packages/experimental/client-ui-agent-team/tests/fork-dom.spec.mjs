@@ -1,4 +1,4 @@
-// Real fork browser artifact + React DOM/jsdom: verifies single-row 0.3.0 registration, unified config card, and stylesheet lifecycle.
+// Real fork browser artifact + React DOM/jsdom: verifies single-row registration, unified config card, and stylesheet lifecycle.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
@@ -78,7 +78,7 @@ function fixture({ language = 'en' } = {}) {
   };
 }
 
-test('single-row 0.3.0 plugin uses local.teamBoard, registers #fork-board config, and cleans stylesheet on dispose', () => {
+test('single-row plugin uses local.teamBoard, registers #fork-board config, and cleans stylesheet on dispose', () => {
   const f = fixture();
   try {
     assert.deepEqual([...f.plugin.inject], ['sessions', 'uiWorkspace', 'slots', 'locale', 'remote']);
@@ -117,16 +117,21 @@ test('unified #fork-board config card toggles switches and updates mode while pr
       mutate: async (...args) => { writes.push(args); return true; },
     };
     const view = render(React.createElement(row.component, { view: 'page', form, t: key => f.translations[key] }));
+    const defaultSwitch = view.getByRole('switch', { name: /^Enable Agent Teamwork by default for new sessions/ });
+    assert.equal(view.getAllByRole('switch')[0], defaultSwitch);
+    assert.equal(defaultSwitch.checked, true);
     const unifiedSwitch = view.getByRole('switch', { name: new RegExp(f.dict.unifiedBoardMessaging) });
     const managementSwitch = view.getByRole('switch', { name: new RegExp(f.dict.managementEnabled) });
     assert.equal(unifiedSwitch.checked, true);
     assert.equal(managementSwitch.checked, true);
 
+    fireEvent.click(defaultSwitch);
     fireEvent.click(unifiedSwitch);
     fireEvent.change(view.getByLabelText(f.dict.policyMode), { target: { value: 'coordinator' } });
     fireEvent.click(view.getByRole('button', { name: f.dict.save }));
     await waitFor(() => assert.equal(writes.length, 1));
     assert.deepEqual(JSON.parse(JSON.stringify(writes[0])), [[
+      { op: 'set', path: ['defaultTeamEnabled'], value: false },
       { op: 'set', path: ['unifiedBoardMessaging'], value: false },
       { op: 'set', path: ['mode'], value: 'coordinator' },
     ], 7]);
@@ -146,13 +151,13 @@ test('unified #fork-board config card toggles switches and updates mode while pr
   }
 });
 
-test('unified config card handles revision conflicts, reset of all 6 keys, and zh translations', async () => {
+test('unified config card handles revision conflicts, reset of all 7 keys, and zh translations', async () => {
   const f = fixture({ language: 'zh' });
   try {
     const row = f.registrations.find(entry => entry.options.key === CONFIG_KEY);
     const writes = [];
     const baseValue = {
-      unifiedBoardMessaging: true, managementEnabled: true,
+      defaultTeamEnabled: false, unifiedBoardMessaging: true, managementEnabled: true,
       mode: 'coordinator', coordinatorPrompt: 'p1', balancedPrompt: 'p2', memberPrompt: 'p3',
     };
     const makeForm = (revision, writable = true) => ({
@@ -160,6 +165,7 @@ test('unified config card handles revision conflicts, reset of all 6 keys, and z
       mutate: async (...args) => { writes.push(args); return true; },
     });
     const view = render(React.createElement(row.component, { view: 'page', form: makeForm(3), t: key => f.translations[key] }));
+    assert.equal(view.getByRole('switch', { name: /^新建会话默认开启团队/ }).checked, false);
     fireEvent.change(view.getByLabelText(f.dict.policyMode), { target: { value: 'balanced' } });
     view.rerender(React.createElement(row.component, { view: 'page', form: makeForm(4), t: key => f.translations[key] }));
     assert.ok(view.getByRole('alert').textContent.includes(f.dict.policyConflict));
@@ -170,6 +176,7 @@ test('unified config card handles revision conflicts, reset of all 6 keys, and z
     await waitFor(() => assert.equal(writes.length, 1));
     assert.deepEqual(JSON.parse(JSON.stringify(writes[0])), [
       [
+        { op: 'unset', path: ['defaultTeamEnabled'] },
         { op: 'unset', path: ['unifiedBoardMessaging'] },
         { op: 'unset', path: ['managementEnabled'] },
         { op: 'unset', path: ['mode'] },
