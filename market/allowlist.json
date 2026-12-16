@@ -1,5 +1,5 @@
 [
-  { "path": "forks/dsh-agent-team", "name": "@local/dsh-agent-team-fork", "version": "0.3.0" },
+  { "path": "forks/dsh-agent-team", "name": "@local/dsh-agent-team-fork", "version": "0.3.1" },
   { "path": "plugins/backlog-plugin", "name": "@local/dsh-session-backlog", "version": "1.0.0" },
   { "path": "plugins/connection-stability", "name": "@local/dsh-connection-stability", "version": "0.1.0" },
   { "path": "plugins/dsh-session-messenger", "name": "@local/dsh-session-messenger", "version": "0.1.0" },

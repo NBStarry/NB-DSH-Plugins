@@ -1,4 +1,4 @@
-/** Packaging, single-row patch topology, and profile conflict tests for @local/dsh-agent-team-fork 0.3.0. */
+/** Packaging, single-row patch topology, and profile conflict tests for @local/dsh-agent-team-fork. */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -23,7 +23,7 @@ test('pre-dist and strict single-row package checks pass', () => {
   assert.match(checker(['--strict']), /check-package: ok \(strict\)/)
 })
 
-test('0.3.0 cordis.patch.yml has strictly 1 row (fork-board), zero disabled rows, and 1 Host + 1 Client export', () => {
+test('cordis.patch.yml has strictly 1 row (fork-board), zero disabled rows, and 1 Host + 1 Client export', () => {
   const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
   assert.equal(manifest.main, 'dist/host/index.js')
   assert.deepEqual(Object.keys(manifest.exports).sort(), ['.', './client', './cordis.patch.yml', './icon', './package.json'])
@@ -38,6 +38,7 @@ test('0.3.0 cordis.patch.yml has strictly 1 row (fork-board), zero disabled rows
   assert.equal(rows.some(row => row.disabled === true), false)
   assert.deepEqual(rows.map(row => row.id), ['fork-board'])
   assert.equal(rows[0].name, manifest.name)
+  assert.equal(rows[0].config?.defaultTeamEnabled, true)
   assert.equal(rows[0].config?.unifiedBoardMessaging, true)
   assert.equal(rows[0].config?.managementEnabled, true)
 

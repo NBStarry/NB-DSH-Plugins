@@ -8,5 +8,6 @@
     - id: fork-board
       name: '@local/dsh-agent-team-fork'
       config:
+        defaultTeamEnabled: true
         unifiedBoardMessaging: true
         managementEnabled: true

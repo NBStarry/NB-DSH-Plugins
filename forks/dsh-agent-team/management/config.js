@@ -5,6 +5,8 @@ import { COORDINATOR_PROMPT, BALANCED_PROMPT, MEMBER_PROMPT } from './core.js';
 // Updating these references takes effect live without restarting TeamBoard or
 // dropping active watch streams.
 export const Config = Schema.object({
+  defaultTeamEnabled: Schema.boolean().default(true)
+    .description('新建根会话（含普通分支）时默认自动开启「智能体团队协作」；不影响恢复的历史会话、已手动关闭的会话与子 Agent。').volatile(),
   unifiedBoardMessaging: Schema.boolean().default(true)
     .description('启用团队模式时将成员间消息统一收敛至共享团队看板（board_post），隐藏并拦截直接 send_message。不影响普通会话。').volatile(),
   managementEnabled: Schema.boolean().default(true)

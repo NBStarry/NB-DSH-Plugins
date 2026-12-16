@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** Pre-install checks for @local/dsh-agent-team-fork 0.3.0 single-row bundle (no install, no network). */
+/** Pre-install checks for the @local/dsh-agent-team-fork single-row bundle (no install, no network). */
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -140,7 +140,7 @@ export function detectProfileConflict(profileDir, packageName) {
 function checkManifest() {
   const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
   if (manifest.name !== '@local/dsh-agent-team-fork') fail(`manifest name is ${manifest.name}`)
-  if (manifest.version !== '0.3.0') fail(`manifest version must be 0.3.0 (got ${manifest.version})`)
+  if (manifest.version !== '0.3.1') fail(`manifest version must be 0.3.1 (got ${manifest.version})`)
   if (manifest.private !== true) fail('manifest must stay private (local installable bundle)')
   if (manifest.type !== 'module') fail('manifest type must be module')
   if (manifest.engines?.dsh !== '^0.3.0-alpha.1') fail(`engines.dsh must be ^0.3.0-alpha.1 (got ${manifest.engines?.dsh})`)
@@ -204,6 +204,9 @@ function checkPatch(manifest) {
   const [row] = inserts
   if (!row || row.id !== 'fork-board' || row.name !== manifest.name) {
     fail(`single patch row must be id=fork-board name=${manifest.name} (got id=${row?.id} name=${row?.name})`)
+  }
+  if (row?.config?.defaultTeamEnabled !== true) {
+    fail('fork-board must enable defaultTeamEnabled: true')
   }
   if (row?.config?.unifiedBoardMessaging !== true) {
     fail('fork-board must enable unifiedBoardMessaging: true')
@@ -284,7 +287,7 @@ function checkDist(manifest, strict) {
   if (!/export\s*\{[^}]*\bas default\b/.test(hostSource) && !hostSource.includes('export default')) {
     fail('dist/host/index.js root entry does not export default TeamBoard service')
   }
-  for (const marker of ['unifiedBoardMessaging', 'managementEnabled', 'local_team_board', 'local_team_roles']) {
+  for (const marker of ['defaultTeamEnabled', 'unifiedBoardMessaging', 'managementEnabled', 'local_team_board', 'local_team_roles']) {
     if (!hostSource.includes(marker)) {
       fail(`dist/host/index.js is missing unified single-row marker ${marker}`)
     }
