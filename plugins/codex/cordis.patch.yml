@@ -1,0 +1,4 @@
+- insert:
+    - id: nbstarry-codex
+      name: '@nbstarry/dsh-codex'
+      config: {}

@@ -3,5 +3,6 @@
   "forks/dsh-plugin-notify-local": "Local notification fork; not approved for market distribution.",
   "plugins/codex-accounts": "Private local account integration; not for market distribution.",
   "plugins/external-bridge": "Private local Unix-socket and MCP session control bridge; not for public market distribution.",
+  "plugins/session-codex-fast": "Superseded by unified @nbstarry/dsh-codex (plugins/codex) for DSH 0.3+.",
   "plugins/team-only": "Same npm package name as published plugins/team-policy; retained as a separate workspace exception pending an explicit naming decision."
 }

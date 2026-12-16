@@ -1,0 +1,67 @@
+{
+  "name": "@nbstarry/dsh-codex",
+  "version": "0.1.0",
+  "description": "Session Fast and Persistent modes, native Codex accounts and transient error classification for DSH.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "dsh": "^0.3.0-alpha.1"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "state.js",
+    "stream.js",
+    "transport.js",
+    "fast.js",
+    "persistent.js",
+    "accounts/host.js",
+    "accounts/contract.js",
+    "lib/client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "LICENSE",
+    "README.md",
+    "THIRD_PARTY_LICENSES/ZOD-LICENSE"
+  ],
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --experimental-vm-modules --import ./tests/runtime.mjs --test tests/*.test.mjs accounts/tests/*.test.mjs"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": ">=0.0.0-0",
+    "@deepseek-ai/dsh-llm": ">=0.0.0-0",
+    "@deepseek-ai/dsh-session-store": ">=0.0.0-0",
+    "@deepseek-ai/dsh-typert-protocol": ">=0.0.0-0",
+    "@deepseek-ai/schemastery": ">=0.0.0-0"
+  },
+  "dependencies": {
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-api-remotes",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-model-selection",
+        "@deepseek-ai/dsh-client-ui-plugin-manager",
+        "@deepseek-ai/dsh-client-ui-settings-models"
+      ]
+    }
+  }
+}

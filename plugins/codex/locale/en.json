@@ -1,0 +1,12 @@
+{
+  "meta": {
+    "title": "Codex",
+    "description": "Toggle priority processing and Persistent mode by session, manage Codex accounts in Models, and identify transient failures for retry. Fast can use extra credits."
+  },
+  "config": {
+    "fastDefaultForNewSessions": "Enable Fast in new blank root sessions. Priority processing can use extra credits.",
+    "fastInheritSubagents": "Inherit Fast from the root session unless the subagent or teammate has its own setting.",
+    "overloadRetry": "Classify exact overload and WebSocket failures for native retries.",
+    "accountsFirstSnapshotTimeoutMs": "Time limit for the first account snapshot (ms)."
+  }
+}
