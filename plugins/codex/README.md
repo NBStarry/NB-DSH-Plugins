@@ -28,6 +28,8 @@
 
 ## 离线校验
 
+`npm test` 只跑无需第三方依赖的传输和账号界面夹具。完整套件使用 `npm run test:runtime`，环境要求如下。
+
 使用 Node 24 和已构建的 DSH 0.3 工作区（含测试依赖）。`DSH_TEST_RUNTIME` 指向可通过 `node_modules` 解析 DSH、esbuild、React、jsdom 和 Zod 的目录；以下为 pnpm 工作区示例。测试通过假传输、临时 Session 和内存账号运行，不需要登录。
 
 ```sh

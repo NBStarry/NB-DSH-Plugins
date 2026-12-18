@@ -1,9 +1,10 @@
 {
   "name": "@local/dsh-session-backlog",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "A session-scoped requirements backlog for people and agents.",
   "private": true,
   "type": "module",
+  "scripts": { "test": "node --test host.test.mjs" },
   "dependencies": {
     "zod": "4.4.3"
   },

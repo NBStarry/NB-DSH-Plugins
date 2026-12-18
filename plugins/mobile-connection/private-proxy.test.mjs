@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
 import { once } from 'node:events';
-import { mkdtemp, lstat, readdir, writeFile, unlink, rmdir } from 'node:fs/promises';
+import { lstat, readdir, writeFile, unlink, rmdir } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { listenPrivateProxy } from './private-proxy.mjs';
+import { makeParent, skipSocket } from './socket-fixture.mjs';
 
 const authority = 'device.example.test:18443';
 const probe = { path: '/probe/synthetic-path-123456789', challenge: 'synthetic_challenge_0123456789' };
@@ -24,8 +25,8 @@ function request(socketPath, headers = {}) {
   });
 }
 
-test('private random socket forwards HTTP, rejects foreign host, and shuts down', { timeout: 5000 }, async t => {
-  const parent = await mkdtemp(join(process.cwd(), '.mpt-'));
+test('private random socket forwards HTTP, rejects foreign host, and shuts down', { timeout: 5000, skip: skipSocket }, async t => {
+  const parent = await makeParent();
   let upstream, first, second;
   t.after(async () => { if (first) await first.stop(); if (second) await second.stop(); if (upstream) await close(upstream); await rmdir(parent); });
   upstream = await upstreamServer((_req, res) => { res.setHeader('Set-Cookie', ['a=SYNTHETIC; HttpOnly']); res.end('synthetic'); });
@@ -42,8 +43,8 @@ test('private random socket forwards HTTP, rejects foreign host, and shuts down'
   await assert.rejects(request(first.socketPath));
 });
 
-test('WebSocket upgrade traverses Unix listener and stop tears down sockets', { timeout: 5000 }, async t => {
-  const parent = await mkdtemp(join(process.cwd(), '.mpt-'));
+test('WebSocket upgrade traverses Unix listener and stop tears down sockets', { timeout: 5000, skip: skipSocket }, async t => {
+  const parent = await makeParent();
   let upstream, proxy; const upstreamSockets = new Set();
   t.after(async () => { if (proxy) await proxy.stop(); for (const socket of upstreamSockets) socket.destroy(); if (upstream) await close(upstream); await rmdir(parent); });
   upstream = await upstreamServer();
@@ -61,8 +62,8 @@ test('WebSocket upgrade traverses Unix listener and stop tears down sockets', { 
   const closed = once(client, 'close'); await proxy.stop(); await closed;
 });
 
-test('Tailscale Unix mode requires localhost and restores authority without trusting forwarded headers', { timeout: 5000 }, async t => {
-  const parent = await mkdtemp(join(process.cwd(), '.mpt-'));
+test('Tailscale Unix mode requires localhost and restores authority without trusting forwarded headers', { timeout: 5000, skip: skipSocket }, async t => {
+  const parent = await makeParent();
   let upstream, proxy; const seen = [];
   t.after(async () => { if (proxy) await proxy.stop(); if (upstream) await close(upstream); await rmdir(parent); });
   upstream = await upstreamServer((req, res) => { seen.push(req.headers); res.end('ok'); });
@@ -79,21 +80,21 @@ test('Tailscale Unix mode requires localhost and restores authority without trus
 });
 
 test('private entry rejects missing probe without creating anything', async t => {
-  const parent = await mkdtemp(join(process.cwd(), '.mpt-'));
+  const parent = await makeParent();
   t.after(() => rmdir(parent));
   await assert.rejects(listenPrivateProxy({ parent, authority, getUpstreamPort: () => 1 }), /verified probe required/);
   assert.deepEqual(await readdir(parent), []);
 });
 
 test('long socket path fails before creating a private directory', async t => {
-  const parent = await mkdtemp(join(process.cwd(), `.mpt-${'x'.repeat(60)}-`));
+  const parent = await makeParent('x'.repeat(70));
   t.after(() => rmdir(parent));
   await assert.rejects(listenPrivateProxy({ parent, authority, probe, getUpstreamPort: () => 1 }), /path too long/);
   assert.deepEqual(await readdir(parent), []);
 });
 
-test('stop never recursively removes an unknown file', { timeout: 5000 }, async t => {
-  const parent = await mkdtemp(join(process.cwd(), '.mpt-'));
+test('stop never recursively removes an unknown file', { timeout: 5000, skip: skipSocket }, async t => {
+  const parent = await makeParent();
   let proxy, other;
   t.after(async () => { if (other) await unlink(other); if (proxy) await proxy.stop(); await rmdir(parent); });
   proxy = await listenPrivateProxy({ parent, authority, probe, getUpstreamPort: () => 1 });

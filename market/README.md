@@ -41,6 +41,8 @@ node market/verify-deployed.mjs <generated-index.json>
 
 The `market-check` job in `.github/workflows/market-check.yml` runs for every pull request targeting `main`. It is a read-only `pull_request` job (not `pull_request_target`), has no Pages permissions, checks out the exact PR event commit (`GITHUB_SHA`) with full history and disabled persisted credentials, verifies the base commit is available, and compares that exact candidate with `pull_request.base.sha`. It installs only the market validator dependencies, runs generator, market-check and deployment-verifier tests, runs the candidate/base comparison, then generates and validates the index from the exact candidate. It never deploys. It does not use a moving `refs/pull/.../merge` checkout.
 
+The same gate also runs offline plugin tests and mirror permission tests. It requires the Apple Silicon `desktop-contract` job to succeed; those tests use synthetic fixtures, not a real desktop build or installation.
+
 To make this required, configure a branch protection rule or ruleset for `main`: **Require a pull request before merging**, require the **`market-check`** status check, and require the branch to be up to date before merging. Do not allow direct-push bypasses if every release must pass the gate. Adding the workflow alone does not change these repository settings.
 
 ## Pages publish and post-deploy readback

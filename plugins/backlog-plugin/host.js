@@ -1,19 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import { z } from 'zod'
 
 export const name = 'session-backlog'
 export const inject = ['storageDomain', 'tools', 'commands']
 
-// A session sidecar rather than a new Session event type.
-const recordSchema = z.object({ items: z.array(z.object({
-  id: z.string(), title: z.string(), details: z.string(),
-  status: z.enum(['pending', 'done']), revision: z.number().int().positive().safe(),
-  createdAt: z.string(), updatedAt: z.string(),
-}).strict()) }).strict()
-const domainSpec = {
-  name: 'session_backlog', version: 1, layout: 'per-record',
-  tables: { sessions: { valueSchema: recordSchema } },
-}
 const allowed = new Set(['action', 'id', 'expectedRevision', 'title', 'details', 'status'])
 const invalid = (message) => ({ code: 'invalid_request', message })
 
@@ -41,11 +30,13 @@ function validate(input) {
 /** Shared operation for the UI command and agent tool. */
 export function createBacklog(table, options = {}) {
   const queues = new Map()
+  let closing = false
   const now = options.now ?? (() => new Date().toISOString())
   const uuid = options.uuid ?? randomUUID
   const snapshot = sessionId => (table.get(sessionId)?.items ?? []).map(item => ({ ...item }))
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
   async function run(sessionId, input, signal) {
+    if (closing) throw new Error('Backlog is closing.')
     if (typeof sessionId !== 'string' || !sessionId) throw new Error('An owning agent session is required.')
     // Serialize even list requests with writes in this process. No stale
     // pre-write read can overwrite a concurrent agent or UI mutation.
@@ -75,7 +66,11 @@ export function createBacklog(table, options = {}) {
     queues.set(sessionId, current)
     try { return await current } finally { if (queues.get(sessionId) === current) queues.delete(sessionId) }
   }
-  return { run }
+  async function close() {
+    closing = true
+    await Promise.allSettled([...queues.values()])
+  }
+  return { run, close }
 }
 
 function sessionId(agent) {
@@ -85,10 +80,26 @@ function sessionId(agent) {
 }
 
 export async function apply(ctx) {
-  const domain = await ctx.storageDomain.open(domainSpec)
+  const { z } = await import('zod')
+  const recordSchema = z.object({ items: z.array(z.object({
+    id: z.string(), title: z.string(), details: z.string(),
+    status: z.enum(['pending', 'done']), revision: z.number().int().positive().safe(),
+    createdAt: z.string(), updatedAt: z.string(),
+  }).strict()) }).strict()
+  const domain = await ctx.storageDomain.open({
+    name: 'session_backlog', version: 1, layout: 'per-record',
+    tables: { sessions: { valueSchema: recordSchema } },
+  })
+  registerBacklog(ctx, domain)
+}
+
+export function registerBacklog(ctx, domain) {
   // Release the resource on plugin unload, including when a later registration fails.
-  ctx.effect(() => () => domain.close())
-  const backlog = createBacklog(domain.table('sessions'))
+  let backlog
+  ctx.effect(() => async () => {
+    try { await backlog?.close() } finally { await domain.close() }
+  })
+  backlog = createBacklog(domain.table('sessions'))
   ctx.effect(() => ctx.commands.register({
     name: 'session-backlog',
     description: 'Read or edit the current session requirements list.',

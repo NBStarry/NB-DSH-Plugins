@@ -1,8 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { apply } from './lib/index.js';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { apply, renderTemplate } from './lib/index.js';
 
-function setup() {
+function setup(config = {}) {
   const routes = new Map();
   const listeners = new Map();
   const headers = new Map();
@@ -16,11 +19,72 @@ function setup() {
     get() { return undefined; },
     logger: { warn() {} },
   };
-  apply(ctx, { directory: '/nonexistent/notify-test-dir' });
+  apply(ctx, { directory: '/nonexistent/notify-test-dir', ...config });
   const event = listeners.get('session/event');
   const get = async (path) => { const response = await routes.get(path.split('?')[0])(new Request('http://localhost' + path)); return { status: response.status, body: await response.json() }; };
-  return { headers, observations, event, get };
+  const post = async (route, data) => {
+    const path = '/api/dsh-plugin-notify/' + route;
+    const response = await routes.get(path)(new Request('http://localhost' + path, { method: 'POST', body: JSON.stringify(data) }));
+    return { status: response.status, body: await response.json() };
+  };
+  return { headers, observations, event, get, post };
 }
+
+test('DingTalk receives both dispatched events and channel tests', async t => {
+  const url = 'https://example.invalid/ding';
+  const { event, post } = setup({ webhooks: { dingtalk: { enabled: true, url, bodyTemplate: 'session: {{sessionId}}' } } });
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (target, init) => {
+    calls.push([target, JSON.parse(init.body)]);
+    return Response.json({ errcode: 0 });
+  });
+  event({ id: 'main', header: { id: 'main' } }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 1);
+  assert.equal((await post('test', { channel: 'dingtalk' })).status, 200);
+  assert.deepEqual(calls, ['main', ''].map(id => [url, { msgtype: 'text', text: { content: `session: ${id}` } }]));
+});
+
+test('object and array placeholders cannot add JSON fields; text stays literal', () => {
+  const title = 'title "quoted"\\dir\n", "injected": true, "x": "';
+  const body = 'line 1\nline 2\\", "injected": true, "x": "';
+  const message = { title, body };
+  const object = ' {"title":"{{ title }}","body":"{{body}}"}';
+  assert.deepEqual(JSON.parse(renderTemplate(object, message)), message);
+  assert.deepEqual(JSON.parse(renderTemplate(`\n[${object}]`, message)), [message]);
+  assert.equal(renderTemplate('{{title}}\n{{body}}', message), `${title}\n${body}`);
+  assert.equal(renderTemplate('text: {{body}} {{unknown}}', message), `text: ${body} {{unknown}}`);
+});
+
+async function configFixture(t) {
+  const directory = await mkdtemp(join(tmpdir(), 'notify-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  return { directory, file: join(directory, 'config.json'), ...setup({ directory }) };
+}
+
+test('concurrent saves compare and publish one consistent revision', async t => {
+  const { file, post } = await configFixture(t);
+  const responses = await Promise.all(['a', 'b'].map(id => post('config', {
+    expectedRevision: 0, config: { webhooks: { dingtalk: { url: `https://example.invalid/${id}`, secret: id } } },
+  })));
+  const [ok, conflict] = responses.sort((a, b) => a.status - b.status);
+  assert.deepEqual([ok.status, conflict.status, conflict.body.code], [200, 409, 'stale-config']);
+  assert.deepEqual([ok.body.revision, conflict.body.revision], [1, 1]);
+  assert.deepEqual(conflict.body.config, ok.body.config);
+  assert.equal(ok.body.config.webhooks.dingtalk.secret, '');
+  assert.equal((await stat(file)).mode & 0o777, 0o600);
+  const saved = JSON.parse(await readFile(file, 'utf8'));
+  assert.equal(saved.webhooks.dingtalk.url, ok.body.config.webhooks.dingtalk.url);
+  assert.ok(saved.webhooks.dingtalk.url.endsWith('/' + saved.webhooks.dingtalk.secret));
+});
+
+test('failed config rename removes its temporary file without advancing revision', async t => {
+  const { directory, file, post, get } = await configFixture(t);
+  await mkdir(file);
+  assert.equal((await post('config', { config: {} })).body.code, 'storage-failed');
+  assert.deepEqual(await readdir(directory), ['config.json']);
+  assert.equal((await get('/api/dsh-plugin-notify/config')).body.revision, 0);
+});
 
 test('host filters children but keeps ordinary and forked sessions', async () => {
   const { event, get } = setup();

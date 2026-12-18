@@ -205,9 +205,8 @@ test('mcp-server.mjs runs over real stdio JSON-RPC even when invoked via symlink
       child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
       child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' })}\n`);
       child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'dsh_list_authorized_sessions', arguments: {} } })}\n`);
-      child.stdin.end();
-
       await waitForCount(3);
+      child.stdin.end();
       await exited;
     } finally {
       if (child.exitCode === null && child.signalCode === null) child.kill();

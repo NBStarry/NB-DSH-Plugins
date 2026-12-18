@@ -1,20 +1,20 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtemp, writeFile, readFile, rm, chmod, stat } from 'node:fs/promises';
+import { writeFile, readFile, rm, chmod, stat, symlink, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { once } from 'node:events';
-import { tmpdir } from 'node:os';
+import { makeSocketDir } from './host-fixture.mjs';
 import { setTimeout as pause } from 'node:timers/promises';
 import { deliverAgentapi, validAgentapiPath, validConversationId, PUSH_ERRORS, classifyPushError } from '../push-transport.js';
 import { sidecarTarget, processOne, relayOptions } from '../push-sidecar.mjs';
 import { startSocketServer } from '../socket-server.js';
-import { TOOLS, callBridgeRpc, createMcpHandler } from '../mcp-server.mjs';
+import { TOOLS, callBridgeRpc, createMcpHandler, resolveConnectionTarget } from '../mcp-server.mjs';
 
 async function fixture(t) {
-  const dir = await mkdtemp(join(tmpdir(), 'dsh-push-'));
+  const dir = makeSocketDir();
   t.after(() => rm(dir, { recursive: true, force: true }));
   const agentapiPath = join(dir, 'test cli.cjs'), record = join(dir, 'argv.json');
   async function stub(script) { await writeFile(agentapiPath, `#!/usr/bin/env node\n${script}\n`, { mode: 0o700 }); }
@@ -30,6 +30,58 @@ async function host(t, f, dispatchRpc) {
   await writeFile(endpoint, JSON.stringify({ socketPath, tokenPath }), { mode: 0o600 });
   t.after(server.stop);
   return { server, endpoint, target: sidecarTarget(endpoint) };
+}
+
+test('MCP and sidecar reject redirected or non-private endpoint credentials', async t => {
+  const f = await fixture(t), other = await fixture(t);
+  const { endpoint, target } = await host(t, f, () => ({}));
+  const tokenPath = join(f.dir, 'bridge.token'), foreign = join(other.dir, 'bridge.token');
+  const env = { DSH_BRIDGE_ENDPOINT: endpoint };
+  const rejected = () => {
+    assert.throws(() => resolveConnectionTarget(env), /endpoint unavailable/);
+    assert.throws(() => sidecarTarget(endpoint), /endpoint unavailable/);
+  };
+  assert.deepEqual(resolveConnectionTarget(env), target);
+  for (const [path, mode] of [[endpoint, 0o600], [tokenPath, 0o600], [target.socketPath, 0o600], [f.dir, 0o700]]) {
+    await chmod(path, mode | 0o044);
+    rejected();
+    await chmod(path, mode);
+  }
+  await writeFile(foreign, target.token, { mode: 0o600 });
+  const metadata = tokenPath => JSON.stringify({ socketPath: target.socketPath, tokenPath });
+  await writeFile(endpoint, metadata(foreign));
+  rejected();
+  await writeFile(endpoint, metadata(tokenPath));
+  await writeFile(tokenPath, 'invalid');
+  rejected();
+  await unlink(tokenPath);
+  await symlink(foreign, tokenPath);
+  rejected();
+  const direct = { ...env, DSH_BRIDGE_SOCKET: target.socketPath };
+  assert.deepEqual(resolveConnectionTarget({ ...direct, DSH_BRIDGE_TOKEN: target.token }), target);
+  assert.deepEqual(resolveConnectionTarget({ ...direct, DSH_BRIDGE_TOKEN_FILE: foreign }), target);
+});
+
+for (const stop of ['stdin', 'SIGINT', 'SIGTERM']) {
+  test(`MCP ${stop} closes an in-flight wait RPC`, { timeout: 5000 }, async t => {
+    const f = await fixture(t), entered = Promise.withResolvers(), aborted = Promise.withResolvers();
+    const { endpoint } = await host(t, f, (method, _, signal) => {
+      entered.resolve(method);
+      signal.addEventListener('abort', () => aborted.resolve(), { once: true });
+      return aborted.promise;
+    });
+    const child = spawn(process.execPath, [fileURLToPath(new URL('../mcp-server.mjs', import.meta.url))], {
+      env: { DSH_BRIDGE_ENDPOINT: endpoint }, stdio: ['pipe', 'ignore', 'inherit'],
+    });
+    const exited = once(child, 'exit');
+    t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); });
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
+      params: { name: 'dsh_wait_turn', arguments: { sessionId: 'synthetic', timeoutMs: 300000 } } }) + '\n');
+    assert.equal(await entered.promise, 'wait_turn');
+    if (stop === 'stdin') child.stdin.end(); else child.kill(stop);
+    await aborted.promise;
+    assert.deepEqual(await exited, [0, null]);
+  });
 }
 
 test('relay resolves exact surface and executable priorities without reading AGY executable hints', () => {

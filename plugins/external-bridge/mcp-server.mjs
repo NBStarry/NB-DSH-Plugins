@@ -21,6 +21,7 @@ import { join, resolve } from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
+import { sidecarTarget } from './endpoint-target.mjs';
 import { RELAY_SURFACES, validConversationId } from './push-transport.js';
 import { peerTitle } from './push-content.js';
 
@@ -219,22 +220,7 @@ export function resolveConnectionTarget(env = process.env) {
   }
   const home = env.DSH_HOME || join(homedir(), '.dsh');
   const endpointPath = env.DSH_BRIDGE_ENDPOINT || join(home, 'storages', 'dsh-external-bridge', 'endpoint.json');
-  let endpoint;
-  try {
-    endpoint = JSON.parse(readFileSync(endpointPath, 'utf8'));
-  } catch (error) {
-    throw new Error(`External bridge endpoint unavailable at ${endpointPath} (is DSH running with external-bridge enabled?): ${error.message}`);
-  }
-  if (!endpoint?.socketPath || !endpoint?.tokenPath) {
-    throw new Error(`Invalid endpoint metadata in ${endpointPath}`);
-  }
-  let token;
-  try {
-    token = readFileSync(endpoint.tokenPath, 'utf8').trim();
-  } catch (error) {
-    throw new Error(`Unable to read bridge token at ${endpoint.tokenPath}: ${error.message}`);
-  }
-  return { socketPath: endpoint.socketPath, token };
+  return sidecarTarget(endpointPath);
 }
 
 export function callBridgeRpc(method, params = {}, { target, env = process.env, timeoutMs = 310_000, signal } = {}) {
@@ -430,11 +416,15 @@ export function createMcpHandler({ rpc = callBridgeRpc } = {}) {
 }
 
 function startStdio() {
-  const handle = createMcpHandler();
+  const lifecycle = new AbortController();
+  const handle = createMcpHandler({ rpc: (method, params) => callBridgeRpc(method, params, { signal: lifecycle.signal }) });
   process.stdout.on('error', (err) => {
     if (err?.code === 'EPIPE') process.exit(0);
   });
   const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  rl.once('close', () => lifecycle.abort());
+  process.once('SIGINT', () => rl.close());
+  process.once('SIGTERM', () => rl.close());
   rl.on('line', (line) => {
     const trimmed = line.trim();
     if (!trimmed) return;

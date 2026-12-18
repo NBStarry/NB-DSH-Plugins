@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { apply } from '../index.js';
-import { resolveSocketPath } from '../socket-server.js';
 
-export function makeHostFixture({ root = mkdtempSync(join(tmpdir(), 'eb-host-test-')), events = [
+// macOS limits the entire Unix socket path to 103 bytes, including a private test TMPDIR.
+export function makeSocketDir() {
+  return mkdtempSync(join(realpathSync(process.env.DSH_TEST_SOCKET_DIR ?? tmpdir()), '.s'));
+}
+
+export function makeHostFixture({ root = makeSocketDir(), events = [
   { seq: 1, type: 'assistant/message', time: 100, data: { turn: 1, message: { content: [{ type: 'text', text: 'Ready' }] } } },
 ] } = {}) {
   const routes = new Map();
@@ -70,6 +74,7 @@ export function makeHostFixture({ root = mkdtempSync(join(tmpdir(), 'eb-host-tes
 
   apply(ctx, {
     dshHome: root,
+    socketPath: join(root, 's'),
     directory: join(root, 'storage'),
   });
 
@@ -84,17 +89,12 @@ export function makeHostFixture({ root = mkdtempSync(join(tmpdir(), 'eb-host-tes
     return { status: res.status, data: await res.json() };
   }
 
-  const expectedSocket = resolveSocketPath(root);
   return {
     root, routes, listeners, agent1, uiCall, ctx, liveAgents, events,
     endpointPath: join(root, 'storage', 'endpoint.json'),
     async unload({ keepRoot = false } = {}) {
       for (const dispose of effects.splice(0).reverse()) await dispose?.();
       if (!keepRoot) rmSync(root, { recursive: true, force: true });
-      const sockDir = dirname(expectedSocket);
-      if (sockDir !== join(root, 'run') && /dsh-eb-/.test(sockDir)) {
-        rmSync(sockDir, { recursive: true, force: true });
-      }
     },
   };
 }

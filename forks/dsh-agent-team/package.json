@@ -1,8 +1,9 @@
 {
   "name": "@local/dsh-agent-team-fork",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "private": true,
   "type": "module",
+  "scripts": { "test": "node --test tests/loader-topology.test.mjs management/tests/policy.test.mjs" },
   "description": "Single-row Swarm Discussion Board, Visual Progress, and Team Management extension layered on native DSH 0.3.0 Agent Teams",
   "license": "MIT",
   "engines": {

@@ -50,7 +50,7 @@
 import { createHmac } from "node:crypto";
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir, rename, writeFile } from "node:fs/promises";
+import { mkdir, rename, unlink, writeFile } from "node:fs/promises";
 import { homedir, platform } from "node:os";
 import { join } from "node:path";
 
@@ -519,6 +519,9 @@ export async function sendWecom(cfg, text, fetchImpl = fetch) {
 /** Render a generic webhook body template with message placeholders. */
 export function renderTemplate(template, message) {
   if (typeof template !== "string" || template.trim() === "") return message.body;
+  // The default plain-text template starts with a placeholder, not a JSON object.
+  const trimmed = template.trim();
+  const json = trimmed.startsWith("[") || (trimmed.startsWith("{") && !trimmed.startsWith("{{"));
   const vars = {
     title: message.title,
     body: message.body,
@@ -529,7 +532,10 @@ export function renderTemplate(template, message) {
     reason: message.reason ?? "",
     time: message.time ?? "",
   };
-  return template.replace(/\{\{\s*(\w+)\s*\}\}/g, (match, key) => (key in vars ? vars[key] : match));
+  return template.replace(/\{\{\s*(\w+)\s*\}\}/g, (match, key) => {
+    if (!Object.hasOwn(vars, key)) return match;
+    return json ? JSON.stringify(String(vars[key])).slice(1, -1) : vars[key];
+  });
 }
 
 /** Generic JSON/plain webhook: user URL, optional headers, optional template. */
@@ -696,8 +702,13 @@ export function handleSessionEvent(cfg, session, event, impls, logger, options =
 
 async function writeAtomic(file, data) {
   const tmp = `${file}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  await writeFile(tmp, data, { mode: 0o600 });
-  await rename(tmp, file);
+  await writeFile(tmp, data, { mode: 0o600, flag: "wx" });
+  try {
+    await rename(tmp, file);
+  } catch (error) {
+    await unlink(tmp).catch(() => {});
+    throw error;
+  }
 }
 
 /** Serialize concurrent writes through one in-process chain. */
@@ -814,7 +825,7 @@ export function apply(ctx, config = {}) {
       if (systemCfg.sound) return playSystemSound().catch(() => {});
     }),
     feishu: (cfg, text) => sendFeishu(cfg, text),
-    dingtalk: (cfg, text) => sendDingtalk(cfg, text),
+    dingtalk: (cfg, text) => sendDingTalk(cfg, text),
     wecom: (cfg, text) => sendWecom(cfg, text),
     generic: (cfg, message) => sendGeneric(cfg, message),
   };
@@ -842,15 +853,17 @@ export function apply(ctx, config = {}) {
       if (body.config === null || typeof body.config !== "object" || Array.isArray(body.config)) {
         throw httpError(400, "invalid-config");
       }
-      const expected = body.expectedRevision;
-      if (Number.isInteger(expected) && expected !== revision) {
-        return sendJson(409, { ok: false, code: "stale-config", error: "stale config", ...redactConfig(current), revision });
-      }
-      const merged = mergeSecrets(current, body.config, body.clearSecrets);
-      const invalid = firstInvalidUrl(merged);
-      if (invalid !== undefined) throw httpError(400, "invalid-url", invalid);
-      const normalized = await mutex(() => writeConfig(merged));
-      return sendJson(200, { ok: true, ...redactConfig(normalized), revision, meta: meta() });
+      return await mutex(async () => {
+        const expected = body.expectedRevision;
+        if (Number.isInteger(expected) && expected !== revision) {
+          return sendJson(409, { ok: false, code: "stale-config", error: "stale config", ...redactConfig(current), revision });
+        }
+        const merged = mergeSecrets(current, body.config, body.clearSecrets);
+        const invalid = firstInvalidUrl(merged);
+        if (invalid !== undefined) throw httpError(400, "invalid-url", invalid);
+        const normalized = await writeConfig(merged);
+        return sendJson(200, { ok: true, ...redactConfig(normalized), revision, meta: meta() });
+      });
     } catch (error) {
       return handleError(error);
     }
@@ -889,7 +902,7 @@ export function apply(ctx, config = {}) {
         if (!isValidHttpUrl(testCfg.url)) throw httpError(400, "invalid-url", `${channel}.url`);
         try {
           if (channel === "feishu") await sendFeishu(testCfg, renderChannelText(testCfg, message));
-          else if (channel === "dingtalk") await sendDingtalk(testCfg, renderChannelText(testCfg, message));
+          else if (channel === "dingtalk") await sendDingTalk(testCfg, renderChannelText(testCfg, message));
           else await sendWecom(testCfg, renderChannelText(testCfg, message));
         } catch (error) {
           throw httpError(502, "channel-failed", String(error?.message ?? error));

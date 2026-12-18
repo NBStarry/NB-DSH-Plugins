@@ -1,10 +1,29 @@
 import { execFile } from 'node:child_process';
+import { accessSync, constants, statSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
 
 // Invoke the installed native executable directly: no shell, PATH lookup,
 // wrapper auto-install, credential reads, or remote writes.
 export const CLI_PATH = '/opt/homebrew/lib/node_modules/@larksuite/cli/bin/lark-cli';
+const CLI_PATHS = [
+  CLI_PATH,
+  '/usr/local/lib/node_modules/@larksuite/cli/bin/lark-cli',
+  '/usr/lib/node_modules/@larksuite/cli/bin/lark-cli',
+];
 const MAX_PAGES = 20;
 const MAX_DURATION = 60_000;
+
+export function resolveCliPath(cliPath, candidates = CLI_PATHS) {
+  for (const file of cliPath === undefined ? candidates : [cliPath]) {
+    if (typeof file !== 'string' || !isAbsolute(file) || /\p{Cc}/u.test(file)) continue;
+    try {
+      if (!statSync(file).isFile()) continue;
+      accessSync(file, constants.X_OK);
+      return file;
+    } catch { /* An absent or inaccessible installation is not a usable candidate. */ }
+  }
+  throw failure('CLI_MISSING', '找不到可执行的飞书 CLI，无法读取任务。');
+}
 
 function failure(code, message) {
   const error = new Error(message);
@@ -77,7 +96,7 @@ function normalize(item) {
 
 // Injection exists only for offline tests; UI inputs never select an executable,
 // command, environment variable, or arbitrary CLI flag.
-export function createTaskLoader(runFile = execFile) {
+export function createTaskLoader(runFile = execFile, getPath = resolveCliPath) {
   return async function loadTasks({ status = 'todo', signal, profile } = {}) {
     if (!['todo', 'done', 'all'].includes(status)) throw failure('INVALID_STATUS', '无效的任务状态筛选。');
     if (profile !== undefined && !validProfile(profile)) throw failure('INVALID_ACCOUNT', '无效的账号筛选。');
@@ -97,7 +116,7 @@ export function createTaskLoader(runFile = execFile) {
       const args = ['task', 'tasks', 'list', '--as', 'user', '--format', 'json', '--params', JSON.stringify(params)];
       if (profile !== undefined) args.push('--profile', profile);
       const stdout = await new Promise((resolve, reject) => {
-        runFile(CLI_PATH, args, {
+        runFile(getPath(), args, {
           signal, timeout: Math.min(15_000, remaining), maxBuffer: 8 * 1024 * 1024,
           encoding: 'utf8', windowsHide: true,
           env: { ...process.env, LARKSUITE_CLI_NO_UPDATE_NOTIFIER: '1', LARKSUITE_CLI_NO_SKILLS_NOTIFIER: '1' },
@@ -138,11 +157,11 @@ export function safeErrorCode(error) {
 }
 
 /** Only public profile metadata is retained; no config/credential files are read. */
-export function createProfileLister(runFile = execFile) {
+export function createProfileLister(runFile = execFile, getPath = resolveCliPath) {
   return async function listProfiles({ signal } = {}) {
     if (signal?.aborted) throw aborted();
     const output = await new Promise((resolve, reject) => {
-      runFile(CLI_PATH, ['profile', 'list'], {
+      runFile(getPath(), ['profile', 'list'], {
         signal, timeout: 15_000, maxBuffer: 1024 * 1024, encoding: 'utf8', windowsHide: true,
         env: { ...process.env, LARKSUITE_CLI_NO_UPDATE_NOTIFIER: '1', LARKSUITE_CLI_NO_SKILLS_NOTIFIER: '1' },
       }, (error, stdout, stderr) => {
@@ -164,12 +183,12 @@ export function createProfileLister(runFile = execFile) {
   };
 }
 
-export function createTaskGetter(runFile = execFile) {
+export function createTaskGetter(runFile = execFile, getPath = resolveCliPath) {
   return async function getTask({ guid, profile, signal, timeoutMs = 10_000 }) {
     if (!validProfile(profile) || typeof guid !== 'string' || !guid || guid.length > 200 || /[\u0000-\u001f]/u.test(guid)) throw shapeError();
     if (signal?.aborted) throw aborted();
     const args = ['task', 'tasks', 'get', '--as', 'user', '--format', 'json', '--params', JSON.stringify({ task_guid: guid, user_id_type: 'open_id' }), '--profile', profile];
-    const output = await new Promise((resolve, reject) => runFile(CLI_PATH, args, {
+    const output = await new Promise((resolve, reject) => runFile(getPath(), args, {
       signal, timeout: Math.max(1, Math.min(10_000, timeoutMs)), maxBuffer: 1024 * 1024, encoding: 'utf8', windowsHide: true,
       env: { ...process.env, LARKSUITE_CLI_NO_UPDATE_NOTIFIER: '1', LARKSUITE_CLI_NO_SKILLS_NOTIFIER: '1' },
     }, (error, stdout, stderr) => {
@@ -221,7 +240,12 @@ export function createAncestorLoader(getTask = createTaskGetter(), now = Date.no
 }
 
 /** Each selected profile owns its pagination, timeout, deduplication and failure. */
-export function createMultiAccountLoader({ listProfiles = createProfileLister(), taskLoader = loadTasks, ancestorLoader = createAncestorLoader() } = {}) {
+export function createMultiAccountLoader({ cliPath, listProfiles, taskLoader, ancestorLoader } = {}) {
+  const getPath = () => resolveCliPath(cliPath);
+  if (cliPath !== undefined) getPath(); // Reject invalid explicit configuration before registering routes.
+  listProfiles ??= createProfileLister(execFile, getPath);
+  taskLoader ??= createTaskLoader(execFile, getPath);
+  ancestorLoader ??= createAncestorLoader(createTaskGetter(execFile, getPath));
   return async function loadAccountTasks({ status = 'todo', account = 'all', signal } = {}) {
     if (!['todo', 'done', 'all'].includes(status)) throw failure('INVALID_STATUS', '无效的任务状态筛选。');
     if (account !== 'all' && !validProfile(account)) throw failure('INVALID_ACCOUNT', '无效的账号筛选。');

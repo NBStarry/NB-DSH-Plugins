@@ -1,6 +1,28 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CLI_PATH, createTaskLoader, createProfileLister, createMultiAccountLoader, createTaskGetter, createAncestorLoader } from './data.js';
+import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { CLI_PATH, resolveCliPath, createTaskLoader as taskLoader, createProfileLister as profileLister, createMultiAccountLoader, createTaskGetter as taskGetter, createAncestorLoader } from './data.js';
+
+// Mocked invocations must not depend on the developer's CLI installation.
+const createTaskLoader = run => taskLoader(run, () => CLI_PATH);
+const createProfileLister = run => profileLister(run, () => CLI_PATH);
+const createTaskGetter = run => taskGetter(run, () => CLI_PATH);
+
+test('CLI probes fixed candidates in order; explicit paths never fall back', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'cli-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, 'cli'), link = join(dir, 'link'), missing = join(dir, 'missing');
+  await writeFile(file, '', { mode: 0o600 });
+  await symlink(process.execPath, link);
+  assert.equal(resolveCliPath(undefined, [missing, dir, file, link, process.execPath]), link);
+  assert.equal(resolveCliPath(process.execPath, [link]), process.execPath);
+  assert.throws(() => resolveCliPath(undefined, [missing, file]), { code: 'CLI_MISSING' });
+  for (const path of [null, true, '', 'lark-cli', '../cli', dir, file, missing, link + '\n', link + '\0', link + '\u007f']) {
+    assert.throws(() => resolveCliPath(path, [link]), { code: 'CLI_MISSING' });
+  }
+});
 
 const item = (guid = 'task-1', extra = {}) => ({
   guid, summary: '示例任务', status: 'todo', completed_at: '0',

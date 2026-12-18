@@ -1150,7 +1150,7 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     return x.origin;
   }
   function validateMemberSend({ text, requestId, replyTo, mode = 'steer' }) {
-    if (typeof text !== 'string' || !text.trim() || text.length > MAX_MESSAGE_LENGTH || Buffer.byteLength(text) > MAX_MESSAGE_LENGTH) {
+    if (typeof text !== 'string' || !text.trim() || text.length > MAX_MESSAGE_LENGTH) {
       throw bridgeError('INVALID_REQUEST', 'Invalid member message text');
     }
     if (mode !== 'steer' && mode !== 'followup') throw bridgeError('INVALID_REQUEST', 'Invalid send mode');
@@ -1222,8 +1222,8 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
   const onAgentCreated = agent => {
     for (const x of memberSends.values()) if (x.scope.memberId === agent.id && !exact(teamScope(agent) ?? {}, x.scope)) release(agent.id, true, 'Invalid restored member');
   };
-  const onArchived = ids => { for (const id of ids) { dispatches.clear(id); releaseMembers(id, 'Session was archived'); } };
-  const onAgentDisposed = a => { if (a?.id) { dispatchDisposed(a); releaseMembers(a.id, 'Agent disposed'); } };
+  const onArchived = ids => { for (const id of ids) { dispatches.clear(id); release(id, true, 'Session was archived'); } };
+  const onAgentDisposed = a => { if (a?.id) { dispatchDisposed(a); release(a.id, true, 'Agent disposed'); } };
 
   function onRevokeAll() {
     dispatches.clear();

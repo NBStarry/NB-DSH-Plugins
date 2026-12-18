@@ -1,6 +1,6 @@
 {
   "name": "@nbstarry/dsh-codex",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Session Fast and Persistent modes, native Codex accounts and transient error classification for DSH.",
   "type": "module",
   "license": "MIT",
@@ -34,7 +34,8 @@
   ],
   "scripts": {
     "build": "node build.mjs",
-    "test": "node --experimental-vm-modules --import ./tests/runtime.mjs --test tests/*.test.mjs accounts/tests/*.test.mjs"
+    "test": "node --experimental-vm-modules --test tests/transport.test.mjs accounts/tests/client.test.mjs",
+    "test:runtime": "node --experimental-vm-modules --import ./tests/runtime.mjs --test tests/*.test.mjs accounts/tests/*.test.mjs"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": ">=0.0.0-0",

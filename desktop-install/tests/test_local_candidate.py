@@ -17,6 +17,7 @@ import importlib.util
 import json
 import os
 import plistlib
+import shlex
 import shutil
 import subprocess
 import sys
@@ -31,6 +32,9 @@ HERE = Path(__file__).resolve().parent
 DESKTOP_INSTALL = HERE.parent
 CLI = DESKTOP_INSTALL / "local-candidate.py"
 PYTHON = sys.executable
+NODE = shutil.which('node')
+if not NODE:
+    raise RuntimeError('Node.js is required for the desktop contract fixtures')
 
 
 def _write_executable(path: Path, body: str) -> None:
@@ -90,13 +94,13 @@ class CandidateFixture:
         self.commit = self.git_main("rev-parse", "HEAD").strip()
         self.git_main("worktree", "add", "--detach", str(self.worktree), self.commit)
         self.node = root / "fake-node"
-        self.pnpm = root / "fake-pnpm"
+        self.pnpm = root / "fake-pnpm.cjs"
         self.marker = root / "build-invoked"
         _write_executable(
             self.node,
             "#!/bin/sh\n"
             "if [ \"$1\" = --version ]; then echo v24.9.0; exit 0; fi\n"
-            "exec /opt/homebrew/bin/node \"$@\"\n",
+            f"exec {shlex.quote(NODE)} \"$@\"\n",
         )
         _write_executable(
             self.pnpm,
@@ -472,7 +476,7 @@ class LocalCandidateContractTest(unittest.TestCase):
         tool = builder / 'icons@1.2.3/icon-tool.js'
         tool.parent.mkdir(parents=True)
         tool.write_text("console.log(require('node:path').basename(__filename));\n")
-        node = ['/opt/homebrew/bin/node', str(tool)]
+        node = [NODE, str(tool)]
         m.inspect_electron_builder_cache(self.fx.cache)
         self.assertFalse(marker.exists())
         before = subprocess.run(node, capture_output=True, text=True, env=self.fx.env(), timeout=10)
@@ -948,7 +952,7 @@ class LocalCandidateContractTest(unittest.TestCase):
         original = self.root / 'node-install/bin/node'
         original.parent.mkdir(parents=True)
         # Probe the real Node execPath, not argv[0] or the PATH string.
-        shutil.copy2('/opt/homebrew/bin/node', original)
+        shutil.copy2(NODE, original)
         staged, prefix = m.stage_node(original, self.fx.ready_headers, run)
         self.assertEqual(prefix, run / 'node-prefix')
         self.assertEqual(staged, prefix / 'bin/node')
@@ -956,7 +960,7 @@ class LocalCandidateContractTest(unittest.TestCase):
         self.assertEqual(staged.stat().st_mode & 0o777, 0o755)
         self.assertEqual(hashlib.sha256(staged.read_bytes()).digest(), hashlib.sha256(original.read_bytes()).digest())
         # Homebrew's Node dynamically links libnode relative to its original prefix.
-        env = dict(self.fx.env(), DYLD_LIBRARY_PATH=str(Path('/opt/homebrew/bin/node').resolve().parents[1] / 'lib'))
+        env = dict(self.fx.env(), DYLD_LIBRARY_PATH=str(Path(NODE).resolve().parents[1] / 'lib'))
         invoked = Path(subprocess.check_output([str(staged), '-p', 'process.execPath'], text=True, env=env).strip())
         self.assertEqual(invoked, staged)
         linked = invoked.parent.parent / 'include/node'

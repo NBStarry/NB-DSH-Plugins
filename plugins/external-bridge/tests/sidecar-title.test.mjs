@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { readFile, rm, stat, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as pause } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { startSocketServer } from '../socket-server.js';
+import { makeSocketDir } from './host-fixture.mjs';
 
 const id = 'synthetic-title-123';
 const leaseId = 'synthetic-title-lease';
@@ -19,7 +20,7 @@ const active = (state = 'running') => ({ conversations: [{ conversationId: id, s
 const sidecar = fileURLToPath(new URL('../push-sidecar.mjs', import.meta.url));
 
 async function fixture(t, custom = 'Original title', surface = 'app') {
-  const dir = await mkdtemp(join(await realpath('/tmp'), 'dsh-sidecar-title-'));
+  const dir = makeSocketDir();
   const endpoint = join(dir, 'endpoint.json'), socketPath = join(dir, 's'), tokenPath = join(dir, 'bridge.token');
   const token = 'synthetic-sidecar-title-token-0123456', agentapiPath = join(dir, 'agentapi');
   const journal = join(dir, `.dsh-bridge-title-sync-${surface}.json`);

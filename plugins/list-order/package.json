@@ -1,8 +1,9 @@
 {
   "name": "@local/dsh-list-order",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "type": "module",
+  "scripts": { "test": "node --test tests/*.test.mjs" },
   "description": "Show newest-created Team tasks and subagents first without changing stored order.",
   "engines": { "dsh": "0.2.2-alpha.2" },
   "exports": { ".": "./index.js", "./client": "./client.js", "./locale/*.json": "./locale/*.json", "./icon": "./icon.svg" },

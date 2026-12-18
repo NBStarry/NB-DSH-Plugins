@@ -91,10 +91,10 @@ function delay(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
  * per-connection verified upstream and guarantee trusted parent/ACL. Polling
  * bounds detection latency; it cannot make status, process and traffic atomic.
  */
-export function createServeRuntime({ authority, createProxy, adapter = createTailscaleAdapter(), timeoutMs = 3000, startupMs = 10000, pollMs = 1000 } = {}) {
+export function createServeRuntime({ authority, createProxy, adapter = createTailscaleAdapter(), timeoutMs = 3000, startupMs = 10000, pollMs = 1000, monitorPollMs = 15000 } = {}) {
   const port = parseAuthority(authority);
   if (typeof createProxy !== 'function' || typeof adapter.status !== 'function' || typeof adapter.launch !== 'function' ||
-      ![timeoutMs, startupMs, pollMs].every(v => Number.isSafeInteger(v) && v > 0 && v <= 60000)) throw unavailable();
+      ![timeoutMs, startupMs, pollMs, monitorPollMs].every(v => Number.isSafeInteger(v) && v > 0 && v <= 60000)) throw unavailable();
   let phase = 'idle', proxy, proxyPending, child, childDone, startPromise, stopPromise, monitor, proxyCleanup;
   let stopped = false, childExited = false, notifyFailed;
   const failed = new Promise(resolve => { notifyFailed = resolve; });
@@ -139,12 +139,15 @@ export function createServeRuntime({ authority, createProxy, adapter = createTai
     if (stopped) throw unavailable();
     return classifyStatus(value, authority, proxy?.socketPath);
   };
+  function scheduleMonitor() {
+    monitor = setTimeout(monitorOnce, monitorPollMs);
+    monitor.unref?.();
+  }
   async function monitorOnce() {
     if (stopped) return;
     try {
       if (await status() !== 'matching' || childExited || stopped) throw unavailable();
-      monitor = setTimeout(() => { void monitorOnce(); }, pollMs);
-      monitor.unref?.();
+      scheduleMonitor();
     } catch { if (!stopped) fail(); }
   }
   async function run() {
@@ -178,7 +181,7 @@ export function createServeRuntime({ authority, createProxy, adapter = createTai
         const current = await status();
         if (current === 'matching') {
           if (stopped || childExited) throw unavailable();
-          phase = 'ready'; monitor = setTimeout(() => { void monitorOnce(); }, pollMs); monitor.unref?.();
+          phase = 'ready'; scheduleMonitor();
           return;
         }
         if (current !== 'empty') throw unavailable();

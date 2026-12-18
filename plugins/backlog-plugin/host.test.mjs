@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { apply, createBacklog } from './host.js'
+import { apply, createBacklog, registerBacklog } from './host.js'
 
 function table() {
   const records = new Map()
@@ -54,16 +54,35 @@ test('limit rejects creates but permits editing and deletion even when over limi
   assert.equal((await backlog.run('a', { action: 'delete', id: '0', expectedRevision: 2 })).items.length, 100)
 })
 
-test('registered command and tool share operations and scope to caller session', async () => {
+test('close drains queued writes across sessions even when one fails and rejects new work', async () => {
+  const store = table()
+  const calls = []
+  const backlog = createBacklog({ ...store, async put(key, value) {
+    calls.push(key)
+    if (key === 'bad') throw new Error('disk failure')
+    await store.put(key, value)
+  } })
+  const saves = ['a', 'bad', 'a', 'b'].map(id => backlog.run(id, create(id)))
+  const failed = assert.rejects(saves[1], /disk failure/)
+  const closing = backlog.close()
+  await assert.rejects(backlog.run('a', { action: 'list' }), /closing/)
+  await closing
+  assert.equal(calls.length, 4)
+  assert.equal(store.get('a').items.length, 2)
+  assert.equal(store.get('b').items.length, 1)
+  await Promise.all([saves[0], failed, saves[2], saves[3]])
+  await assert.rejects(backlog.run('new', create('late')), /closing/)
+})
+
+test('registered command and tool drain the active put before closing their domain', async () => {
   const store = table()
   let cmd, tool, closed = false
   const ctx = {
-    storageDomain: { async open(spec) { assert.equal(spec.name, 'session_backlog'); return { table: () => store, close: async () => { closed = true } } } },
     effect(fn) { const cleanup = fn(); this.cleanups.push(cleanup); return cleanup }, cleanups: [],
     commands: { register(def) { cmd = def; return () => {} } },
     tools: { register(def) { tool = def; return () => {} } },
   }
-  await apply(ctx)
+  registerBacklog(ctx, { table: () => store, close: async () => { closed = true } })
   assert.equal(cmd.recordInput, false)
   const a = { id: 'a' }, b = { id: 'b' }
   const created = JSON.parse((await cmd.handler({ agent: a, rawInput: JSON.stringify(create('from human')) })).text)
@@ -72,6 +91,38 @@ test('registered command and tool share operations and scope to caller session',
   assert.equal((await tool.execute({ action: 'list' }, { agent: b })).items.length, 0)
   assert.throws(() => tool.execute({ action: 'list' }, {}), /owning agent/)
   assert.equal((await cmd.handler({ agent: a, rawInput: '{' })).kind, 'error')
-  for (const cleanup of ctx.cleanups.reverse()) await cleanup()
+  const started = Promise.withResolvers(), finish = Promise.withResolvers()
+  store.put = async (key, value) => {
+    started.resolve()
+    await finish.promise
+    assert.equal(closed, false)
+    store.records.set(key, value)
+  }
+  const saving = tool.execute(create('last'), { agent: a })
+  await started.promise
+  const unload = Promise.all(ctx.cleanups.reverse().map(cleanup => cleanup()))
+  await assert.rejects(tool.execute(create('late'), { agent: b }), /closing/)
+  assert.equal(closed, false)
+  finish.resolve()
+  await Promise.all([unload, saving])
+  assert.ok(store.get('a').items.some(item => item.title === 'last'))
   assert.equal(closed, true)
+})
+
+test('Host opens the strict session schema with the installed runtime dependency', async t => {
+  try { import.meta.resolve('zod') } catch (error) {
+    if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error
+    return t.skip('Optional activation test requires zod; queue and teardown tests run without it')
+  }
+  const domain = { table: () => table(), close() {} }
+  const effects = []
+  await apply({
+    storageDomain: { async open(spec) {
+      assert.equal(spec.name, 'session_backlog')
+      assert.equal(spec.tables.sessions.valueSchema.safeParse({ items: [], extra: true }).success, false)
+      return domain
+    } },
+    effect(fn) { effects.push(fn()) }, tools: { register: () => () => {} }, commands: { register: () => () => {} },
+  })
+  for (const cleanup of effects.reverse()) await cleanup()
 })

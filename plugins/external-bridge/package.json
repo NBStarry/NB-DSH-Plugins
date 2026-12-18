@@ -25,6 +25,7 @@
     "socket-server.js",
     "client.js",
     "mcp-server.mjs",
+    "endpoint-target.mjs",
     "reverse-push.js",
     "push-content.js",
     "push-queue.js",

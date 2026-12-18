@@ -13,14 +13,14 @@ class Child extends EventEmitter {
   kills = [];
   kill(signal) { this.kills.push(signal); queueMicrotask(() => this.emit('exit', null, signal)); return true; }
 }
-function setup({ statuses = [{}, {}, matching()], createProxy, child = new Child(), timeoutMs = 100, startupMs = 300, pollMs = 10 } = {}) {
+function setup({ statuses = [{}, {}, matching()], createProxy, child = new Child(), timeoutMs = 100, startupMs = 300, pollMs = 10, monitorPollMs } = {}) {
   let calls = 0, stopped = 0, launched;
   const proxy = { socketPath, stop: async () => { stopped++; }, failed: new Promise(() => {}) };
   const adapter = {
     status: async () => statuses[Math.min(calls++, statuses.length - 1)],
     launch: args => { launched = args; return child; },
   };
-  const runtime = createServeRuntime({ authority, createProxy: createProxy ?? (async () => proxy), adapter, timeoutMs, startupMs, pollMs });
+  const runtime = createServeRuntime({ authority, createProxy: createProxy ?? (async () => proxy), adapter, timeoutMs, startupMs, pollMs, monitorPollMs });
   return { runtime, child, proxy, get stopped() { return stopped; }, get launched() { return launched; } };
 }
 
@@ -63,8 +63,29 @@ test('conflicting post-launch status and child exit fail closed', async () => {
   assert.equal(y.stopped, 1); assert.deepEqual(y.child.kills, []);
 });
 
+test('startup and recurring ready checks use separate default intervals', async t => {
+  const timers = t.mock.method(globalThis, 'setTimeout');
+  const x = setup({ statuses: [{}, {}, {}, matching()], pollMs: 5 });
+  t.after(() => x.runtime.stop());
+  await x.runtime.start();
+  const delays = () => timers.mock.calls.map(call => call.arguments[1]);
+  assert.ok(delays().includes(5));
+  assert.equal(delays().at(-1), 15000);
+  const first = timers.mock.calls.at(-1);
+  clearTimeout(first.result);
+  await first.arguments[0]();
+  assert.equal(delays().filter(ms => ms === 15000).length, 2);
+});
+
+test('monitor interval must be an integer in 1..60000', () => {
+  for (const monitorPollMs of [0, -1, 1.5, 60001, NaN, Infinity, null, '1000']) {
+    assert.throws(() => setup({ monitorPollMs }), /Serve unavailable/);
+  }
+  for (const monitorPollMs of [1, 60000]) assert.doesNotThrow(() => setup({ monitorPollMs }));
+});
+
 test('status changes or failure after readiness shut down proxy', async () => {
-  const x = setup({ statuses: [{}, {}, matching(), { unexpected: true }], pollMs: 5 });
+  const x = setup({ statuses: [{}, {}, matching(), { unexpected: true }], monitorPollMs: 5 });
   await x.runtime.start();
   assert.equal(await Promise.race([x.runtime.failed, pause(500).then(() => 'timeout')]), 'serve-failed');
   await x.runtime.stop(); assert.equal(x.stopped, 1);

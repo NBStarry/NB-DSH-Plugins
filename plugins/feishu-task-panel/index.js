@@ -1,4 +1,4 @@
-import { loadAccountTasks, safeErrorCode } from './data.js';
+import { createMultiAccountLoader, loadAccountTasks, safeErrorCode } from './data.js';
 
 export const inject = ['webServer', 'connection', 'tools'];
 export const TASK_PATH = '/api/feishu-tasks';
@@ -45,8 +45,8 @@ export function createResource(connection, service) {
   };
 }
 
-export function apply(ctx) {
-  const service = createTaskService();
+export function apply(ctx, { cliPath } = {}) {
+  const service = createTaskService(createMultiAccountLoader({ cliPath }));
   ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: TASK_PATH, resource: createResource(ctx.connection, service) }));
   ctx.effect(() => ctx.tools.register({
     name: 'feishu_tasks_list',

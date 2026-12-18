@@ -37,8 +37,12 @@ def test_profile() -> Path:
 
 def isolated_env() -> dict[str, str]:
     """The same isolation start.sh uses: no inherited credentials or profile variables."""
-    for name in ('home', 'tmp', 'dsh-home', 'agents-home', 'cache', 'config', 'data', 'workspace'):
-        (STATE / name).mkdir(parents=True, exist_ok=True)
+    for name in ('', 'home', 'tmp', 'dsh-home', 'agents-home', 'cache', 'config', 'data', 'workspace'):
+        directory = STATE / name
+        if directory.is_symlink():
+            raise RuntimeError(f'Refusing symlink in mirror state: {directory}')
+        directory.mkdir(mode=0o700, exist_ok=True)
+        directory.chmod(0o700)
     return {
         'HOME': str(STATE / 'home'),
         'USER': os.environ.get('USER', ''),

@@ -8,8 +8,24 @@ permissions:
   contents: read
 
 jobs:
+  desktop-contract:
+    # The candidate CLI checks Apple Silicon and exercises /usr/bin/ditto.
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Test desktop candidate contracts
+        run: python3 -m unittest desktop-install/tests/test_local_candidate.py
+
   market-check:
     name: market-check
+    needs: desktop-contract
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -51,3 +67,13 @@ jobs:
         run: |
           node market/generate.mjs "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$RUNNER_TEMP/plugin-index/index.json"
           node market/validate.mjs "$RUNNER_TEMP/plugin-index/index.json"
+
+      - name: Run offline plugin tests
+        run: node scripts/test-plugins.mjs
+
+      - name: Test mirror directory permissions
+        run: python3 .github/tests/test_mirror_permissions.py
+
+      - name: Require desktop contract success for the market-check gate
+        if: needs.desktop-contract.result != 'success'
+        run: exit 1

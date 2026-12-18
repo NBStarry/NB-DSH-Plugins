@@ -3,6 +3,7 @@
   "version": "0.1.0-alpha.1",
   "description": "Human-operated Codex account management over a native multi-account owner.",
   "type": "module",
+  "scripts": { "test": "node --experimental-vm-modules --test tests/client.test.mjs" },
   "license": "MIT",
   "exports": {
     ".": "./index.js",

@@ -4,12 +4,13 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
 import { once } from 'node:events';
-import { mkdtemp, rmdir } from 'node:fs/promises';
+import { rmdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { listenPrivateProxy } from './private-proxy.mjs';
 import { registerProbeResource } from './probe-resource.mjs';
 import { createProxy } from './proxy.mjs';
+import { makeParent, skipSocket } from './socket-fixture.mjs';
 
 const authority = 'device.example.test:18443';
 const packages = process.env.DSH_ISOLATED_TEST_PACKAGE_ROOT;
@@ -24,10 +25,10 @@ function request(socketPath, path, headers = {}) {
   });
 }
 
-test('real isolated WebServer, probe and private proxy handle HTTP and WS', { timeout: 8000, skip: !packages }, async t => {
+test('real isolated WebServer, probe and private proxy handle HTTP and WS', { timeout: 8000, skip: !packages || skipSocket }, async t => {
   const { Context } = await import(moduleUrl('@deepseek-ai/cordis/lib/index.js'));
   const { WebServer } = await import(moduleUrl('@deepseek-ai/dsh-host-webserver/lib/index.js'));
-  const parent = await mkdtemp(join(process.cwd(), '.mpt-'));
+  const parent = await makeParent();
   const root = new Context();
   const handle = root.plugin(WebServer, { host: '127.0.0.1', port: 0, compression: 'gzip', compressionLevel: 6, compressionThresholdBytes: 0 });
   let proxy, marker, unregisterApp, unregisterWs, client;
@@ -58,8 +59,8 @@ test('real isolated WebServer, probe and private proxy handle HTTP and WS', { ti
   const closed = once(client, 'close'); await proxy.stop(); await closed;
 });
 
-test('port replacement receives only an unauthenticated probe', { timeout: 8000 }, async t => {
-  const parent = await mkdtemp(join(process.cwd(), '.mpt-'));
+test('port replacement receives only an unauthenticated probe', { timeout: 8000, skip: skipSocket }, async t => {
+  const parent = await makeParent();
   const probe = { path: '/probe/synthetic', challenge: 'synthetic_challenge_0123456789' };
   const original = http.createServer((_req, res) => res.end());
   original.listen(0, '127.0.0.1'); await once(original, 'listening'); const port = original.address().port;
@@ -112,8 +113,8 @@ test('resume retry still requires an isolated real Connection browser cookie', {
 });
 
 for (const mode of ['client cancellation', 'listener shutdown']) {
-  test(`pending probe is cancelled on ${mode}`, { timeout: 8000 }, async t => {
-    const parent = await mkdtemp(join(process.cwd(), '.mpt-'));
+  test(`pending probe is cancelled on ${mode}`, { timeout: 8000, skip: skipSocket }, async t => {
+    const parent = await makeParent();
     let socket, proxy;
     const upstream = net.createServer(connection => { socket = connection; socket.on('error', () => {}); socket.on('data', () => {}); });
     upstream.listen(0, '127.0.0.1'); await once(upstream, 'listening');

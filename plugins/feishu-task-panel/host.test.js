@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createTaskService, createResource, apply, TASK_PATH } from './index.js';
 const owner = { principal: { kind: 'owner' }, signal: new AbortController().signal };
 const request = (query = '', init = {}) => new Request(`http://localhost${TASK_PATH}${query}`, init);
@@ -64,6 +66,27 @@ test('CLI failures preserve safe code but never raw stderr', async () => {
     assert.deepEqual(await response.json(), { error: { code: code === 'UNKNOWN' ? 'LOAD_FAILED' : code } });
   }
 });
+test('only plugin configuration selects the CLI for profiles, tasks and parent reads', async t => {
+  assert.throws(() => apply({}, { cliPath: 'relative' }), { code: 'CLI_MISSING' });
+  const dir = await mkdtemp(join(tmpdir(), 'feishu-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const cliPath = join(dir, 'test cli;not-a-shell');
+  await writeFile(cliPath, `#!/usr/bin/env node
+const [command, , action] = process.argv.slice(2);
+const item = { guid: 'parent', summary: 'parent', status: 'todo' };
+const profiles = [{ name: 'synthetic' }];
+const data = action === 'get' ? { task: item } : { items: [{ ...item, guid: 'child', parent_task_guid: 'parent' }], has_more: false };
+console.log(JSON.stringify(command === 'profile' ? profiles : { ok: true, identity: 'user', data }));
+`, { mode: 0o700 });
+  let tool, route;
+  apply({ effect(fn) { fn(); }, webServer: { register(def) { route = def; } }, tools: { register(def) { tool = def; } } }, { cliPath });
+  const result = await tool.execute({ cliPath: 'ignored' }, {});
+  assert.equal(result.tasks[0].accountId, 'synthetic');
+  assert.equal(result.contextTasks[0].guid, 'parent');
+  const response = await route.resource(request('?cliPath=ignored'), owner);
+  assert.equal((await response.json()).tasks[0].guid, 'child');
+});
+
 test('apply owns disposable registrations and read-only tool uses shared validated service', async () => {
   let route, tool, disposed = 0;
   const effects = [];

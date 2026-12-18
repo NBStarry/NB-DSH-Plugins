@@ -6,7 +6,11 @@ set -euo pipefail
 HERE="$(cd -- "$(dirname -- "$0")" && pwd -P)"
 STATE="$HERE/state"
 DSH="${DSH_CLI:-/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh}"
-for dir in home tmp dsh-home agents-home cache config data workspace; do mkdir -p "$STATE/$dir"; done
+for dir in "$STATE" "$STATE"/{home,tmp,dsh-home,agents-home,cache,config,data,workspace}; do
+  if [[ -L "$dir" ]]; then echo "Refusing symlink in mirror state: $dir" >&2; exit 1; fi
+  mkdir -p -m 700 "$dir"
+  chmod 700 "$dir"
+done
 cd "$STATE/workspace"
 exec env -i \
   HOME="$STATE/home" \

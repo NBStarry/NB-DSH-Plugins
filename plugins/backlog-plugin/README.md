@@ -27,3 +27,9 @@ Agent 工具 `session_backlog` 接受 `action`（`list`、`create`、`update` �
 - `locale/` 与 `icon.svg`：插件管理器中展示的中英文资料和原创图标。
 
 插件依赖当前 profile 已提供的 DSH `storageDomain`、`commands` 和 `tools` 服务，以及 Web Client 的会话 UI 插件。缺少这些运行时能力时无法完整使用。Host 还依赖 `zod` 4.4.3，安装时需要可解析该包；此 bundle 不声明安装脚本。
+
+## 离线验证
+
+- `npm test`：验证队列、并发修订和卸载排空。能解析 `zod` 时还验证 Host 的存储 schema，否则明确跳过该项。
+- `DSH_UI_TEST_ROOT=/path/to/test-project node ui-test.mjs`：从指定的测试项目解析 React、React DOM 和 jsdom，验证模拟界面。
+- `DSH_NODE_MODULES=/path/to/unpacked/node_modules/@deepseek-ai node host-persistence-test`：需要 `zod` 与解包的 DSH 存储依赖，只对临时目录验证持久化和重开。未指定测试路径时，后两项不会自动查找本机运行时。

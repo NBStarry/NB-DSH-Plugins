@@ -1,44 +1,15 @@
 import http from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { constants, closeSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs';
-import { basename, dirname, isAbsolute, join } from 'node:path';
+import { realpathSync } from 'node:fs';
+import { basename, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as pause } from 'node:timers/promises';
 import { callBridgeRpc } from './mcp-server.mjs';
+import { sidecarTarget, unavailable } from './endpoint-target.mjs';
 import { classifyPushError, deliverAgentapi, isRelaySurface } from './push-transport.js';
 import { conversationTitles, createMemoryTitleJournal, createTitleSync, openTitleJournal } from './title-sync.mjs';
 
-const unavailable = () => new Error('Private bridge endpoint unavailable.');
-function privateOwner(stat) {
-  return typeof process.getuid === 'function' && stat.uid === process.getuid() && (stat.mode & 0o077) === 0;
-}
-function privateFile(path, maxBytes) {
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  try {
-    const stat = fstatSync(fd);
-    if (!stat.isFile() || !privateOwner(stat) || stat.size > maxBytes) throw unavailable();
-    return readFileSync(fd, 'utf8');
-  } finally { closeSync(fd); }
-}
-
-export function sidecarTarget(endpointPath) {
-  try {
-    if (typeof endpointPath !== 'string' || !isAbsolute(endpointPath)) throw unavailable();
-    const privateDir = path => {
-      const stat = lstatSync(dirname(path));
-      if (!stat.isDirectory() || !privateOwner(stat)) throw unavailable();
-    };
-    privateDir(endpointPath);
-    const { socketPath, tokenPath } = JSON.parse(privateFile(endpointPath, 8192));
-    if (!isAbsolute(socketPath) || tokenPath !== join(dirname(endpointPath), 'bridge.token')) throw unavailable();
-    privateDir(socketPath);
-    const socket = lstatSync(socketPath);
-    if (!socket.isSocket() || !privateOwner(socket)) throw unavailable();
-    const token = privateFile(tokenPath, 256).trim();
-    if (!/^[A-Za-z0-9_-]{32,256}$/.test(token)) throw unavailable();
-    return { socketPath, token };
-  } catch { throw unavailable(); }
-}
+export { sidecarTarget };
 
 // A watch grants exactly one start. Its socket must stay open until ack or cancellation.
 function watchLease(target, leaseId, workerId, lifecycle) {

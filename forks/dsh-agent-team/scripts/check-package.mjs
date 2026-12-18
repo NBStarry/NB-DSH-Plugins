@@ -140,7 +140,7 @@ export function detectProfileConflict(profileDir, packageName) {
 function checkManifest() {
   const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
   if (manifest.name !== '@local/dsh-agent-team-fork') fail(`manifest name is ${manifest.name}`)
-  if (manifest.version !== '0.3.1') fail(`manifest version must be 0.3.1 (got ${manifest.version})`)
+  if (manifest.version !== '0.3.2') fail(`manifest version must be 0.3.2 (got ${manifest.version})`)
   if (manifest.private !== true) fail('manifest must stay private (local installable bundle)')
   if (manifest.type !== 'module') fail('manifest type must be module')
   if (manifest.engines?.dsh !== '^0.3.0-alpha.1') fail(`engines.dsh must be ^0.3.0-alpha.1 (got ${manifest.engines?.dsh})`)

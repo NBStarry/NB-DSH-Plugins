@@ -83,6 +83,17 @@ test('official send binds only the verified relay before its receipt and never e
   assert.equal((await h.rpc('team_send_member', params)).deduplicated, true); assert.equal(sends, 1);
 });
 
+test('member sends use the same character budget as root sends, not a UTF-8 byte budget', async t => {
+  const h = fixture(t); h.grant(h.lead);
+  const text = '中'.repeat(11_001);
+  assert.ok(Buffer.byteLength(text) > 32_000);
+  let sent;
+  h.teams.sendMessage = async (_, { content }) => { sent = content.at(-1).text; return { messageId: 'long-message' }; };
+  assert.equal((await h.rpc('team_send_member', { target: 'worker', text })).accepted, true);
+  assert.ok(sent.endsWith(text));
+  await assert.rejects(h.rpc('team_send_member', { target: 'worker', text: '中'.repeat(32_001) }), { code: 'INVALID_REQUEST' });
+});
+
 test('hold synchronously aborts native admission and blocks new Team reads until released', async t => {
   const h = fixture(t); h.grant(h.lead); let notify;
   const started = new Promise(r => { notify = r; });
@@ -212,6 +223,35 @@ const questions = [{ id: 'q', question: 'Choose?', options: [{ label: 'OK' }] }]
 const answers = [{ id: 'q', selected: ['OK'] }];
 const approval = (h, a, ui) => h.core.handleApprovalRequest({ agent: a, toolName: 'synthetic', reason: a.id, signal: new AbortController().signal }, ui);
 const question = (h, a, ui) => h.core.handleQuestionRequest({ agent: a, questions, signal: new AbortController().signal }, ui);
+
+for (const [reason, dispose] of [
+  ['Session was archived', h => h.core.onArchived([h.lead.id])],
+  ['Agent disposed', h => h.core.onAgentDisposed(h.lead)],
+]) {
+  test(`${reason}: release pending root and member interactions and turn waiters`, { timeout: 2000 }, async t => {
+    const h = fixture(t); h.grant(h.lead);
+    const unavailable = () => Promise.resolve('unavailable');
+    const noProvider = () => Promise.reject(Object.assign(new Error('no UI'), { code: 'NO_PROVIDER' }));
+    const approvals = [h.lead, h.worker].map(a => approval(h, a, unavailable));
+    const questions = [h.lead, h.worker].map(a => assert.rejects(question(h, a, noProvider), { code: 'NO_PROVIDER' }));
+    await nextTick();
+    assert.equal(h.core.pendingSummary().approvals.length, 2);
+    assert.equal(h.core.pendingSummary().questions.length, 2);
+    dispose(h);
+    assert.deepEqual(h.core.pendingSummary().approvals, []);
+    assert.deepEqual(h.core.pendingSummary().questions, []);
+    assert.deepEqual(await Promise.all(approvals), ['unavailable', 'unavailable']);
+    await Promise.all(questions);
+
+    // A wait with a pending interaction would return immediately, not register a waiter.
+    const waiting = fixture(t); waiting.grant(waiting.lead);
+    const waits = [{}, { target: 'worker' }].map(params => assert.rejects(
+      waiting.rpc('wait_turn', { ...params, timeoutMs: 60_000 }), { code: 'FORBIDDEN', message: reason }));
+    await nextTick();
+    dispose(waiting);
+    await Promise.all(waits);
+  });
+}
 
 test('an absent optional Team service is fail-closed, without affecting ordinary root reads', async t => {
   const h = fixture(t, { service: false }); h.grant(h.lead);

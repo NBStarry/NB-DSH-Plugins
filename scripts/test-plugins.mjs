@@ -119,6 +119,9 @@ function runNpmTest(pkg, tempRoot) {
     PATH: process.env.PATH ?? '/usr/bin:/bin:/usr/sbin:/sbin',
     HOME: home,
     TMPDIR: tmp,
+    // A long private TMPDIR can exceed the Unix socket limit on macOS.
+    ...(pkg.rel === 'plugins/external-bridge' && process.env.DSH_TEST_SOCKET_DIR &&
+      { DSH_TEST_SOCKET_DIR: process.env.DSH_TEST_SOCKET_DIR }),
     npm_config_offline: 'true',
     npm_config_cache: cache,
   };
@@ -173,6 +176,10 @@ async function main() {
       if (ok) {
         passed.push(entry);
         console.log(`PASS ${entry.name} (exit 0)`);
+        // Preserve node:test counts and explicit skips (spec or TAP) in CI logs.
+        for (const line of result.output.split('\n')) {
+          if (/^(?:ℹ|#) (?:tests|pass|fail|cancelled|skipped|todo) \d+$|^﹣ |# SKIP\b/i.test(line)) console.log(`  ${line}`);
+        }
       } else {
         failed.push(entry);
         const how = result.error ? 'spawn-error' : result.signal ? `signal ${result.signal}` : `exit ${result.code}`;

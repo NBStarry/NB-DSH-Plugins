@@ -5,9 +5,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { apply } from './host.js'
 
-// This optional integration test uses the already available shipped-artifact copy.
-// Override DSH_NODE_MODULES to test against a different unpacked runtime.
-const runtime = process.env.DSH_NODE_MODULES ?? '../codex-fast-prototype/plugin-bundle/.installed-artifacts/desktop-CxMOMA/dsh/node_modules/@deepseek-ai'
+const runtime = process.env.DSH_NODE_MODULES
+if (!runtime) {
+  console.log('SKIP backlog persistence: set DSH_NODE_MODULES to an unpacked runtime node_modules/@deepseek-ai directory')
+  process.exit(0)
+}
 const { DomainFacility } = await import(`${runtime}/dsh-storage-domain/lib/index.js`)
 const { JsonStorageBackend } = await import(`${runtime}/dsh-storage-json/lib/index.js`)
 
