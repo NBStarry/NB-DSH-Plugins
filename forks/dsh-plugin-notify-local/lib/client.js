@@ -1129,8 +1129,21 @@ window.__ModuleLoader__.load({
         props.children);
     }
 
+    function resolveStore(store) {
+      return store &&
+        typeof store.subscribe === "function" &&
+        typeof store.getSnapshot === "function" &&
+        typeof store.load === "function" &&
+        typeof store.save === "function" &&
+        typeof store.test === "function" &&
+        typeof store.openSystemSettings === "function"
+        ? store
+        : EMPTY_STORE;
+    }
+
     function useStore(store) {
-      return React.useSyncExternalStore(store.subscribe, store.getSnapshot);
+      var target = resolveStore(store);
+      return React.useSyncExternalStore(target.subscribe, target.getSnapshot);
     }
 
     function headersTextsOf(config) {
@@ -1323,8 +1336,10 @@ window.__ModuleLoader__.load({
       var t = typeof props.t === "function"
         ? props.t
         : (typeof props.fallbackT === "function" ? props.fallbackT : function (key) { return key; });
-      var store = props.store;
-      var toastStore = props.toastStore;
+      var store = resolveStore(props.store);
+      var toastStore = props.toastStore && typeof props.toastStore.push === "function"
+        ? props.toastStore
+        : EMPTY_TOAST_STORE;
       var snap = useStore(store);
       var desktop = isDesktop() || snap.meta?.desktop === true;
       var dirtyRef = React.useRef(false);

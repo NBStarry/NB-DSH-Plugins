@@ -191,3 +191,42 @@ test('unknown session is suppressed and disposal cancels retry', async () => {
   assert.equal(s.messages.length, 0);
   s.stop();
 });
+
+test('useStore and NotifySection fall back to EMPTY_STORE when store is missing or incomplete', async () => {
+  const emptyStart = source.indexOf('    var EMPTY_STORE_SNAPSHOT =');
+  const emptyEnd = source.indexOf('\n    function identitySnapshot(value) {');
+  const resolveStart = source.indexOf('    function resolveStore(store) {');
+  const resolveEnd = source.indexOf('\n    function headersTextsOf(config) {');
+  const sectionStart = source.indexOf('    function NotifySection(props) {');
+  const sectionEnd = source.indexOf('\n    // ── settings error boundary', sectionStart);
+  assert.ok(emptyStart >= 0 && emptyEnd > emptyStart && resolveStart >= 0 && resolveEnd > resolveStart && sectionStart >= 0 && sectionEnd > sectionStart);
+  const sectionEffects = [];
+  const el = (type, props, ...children) => ({ type, props: props || {}, children });
+  const sectionReact = {
+    createElement: el,
+    useSyncExternalStore: (subscribe, getSnapshot) => { assert.equal(typeof subscribe, 'function'); return getSnapshot(); },
+    useRef: (initial) => ({ current: initial }),
+    useState: (initial) => [typeof initial === 'function' ? initial() : initial, () => {}],
+    useEffect: (fn) => { sectionEffects.push(fn); },
+  };
+  const { useStore, NotifySection, EMPTY_STORE_SNAPSHOT } = new Function('React', 'el', 'isDesktop', 'clockTime', 'format', 'headersTextsOf', 'Card', 'Toggle', 'WebhookCard', 'GenericWebhookCard',
+    source.slice(emptyStart, emptyEnd) + '\n' + source.slice(resolveStart, resolveEnd) + '\n' + source.slice(sectionStart, sectionEnd) + '\nreturn { useStore, NotifySection, EMPTY_STORE_SNAPSHOT };')(
+    sectionReact, el, () => false, () => '', (_t, key) => key, () => ({}), () => null, () => null, () => null, () => null,
+  );
+  const partial = { subscribe: () => () => {}, getSnapshot: () => ({ status: 'loading', config: null, secretSet: {}, revision: 0, meta: {}, error: null, rev: 0 }) };
+  assert.deepEqual(useStore(undefined), EMPTY_STORE_SNAPSHOT);
+  assert.deepEqual(useStore({}), EMPTY_STORE_SNAPSHOT);
+  assert.deepEqual(useStore(partial), EMPTY_STORE_SNAPSHOT);
+
+  const tree = NotifySection({ store: partial, t: (key) => key });
+  for (const fn of sectionEffects) fn();
+  const findButton = (node) => {
+    if (!node || typeof node !== 'object') return undefined;
+    if (node.type === 'button') return node;
+    for (const child of node.children || []) { const hit = findButton(child); if (hit) return hit; }
+    return undefined;
+  };
+  const retry = findButton(tree);
+  assert.ok(retry);
+  await assert.doesNotReject(async () => retry.props.onClick());
+});

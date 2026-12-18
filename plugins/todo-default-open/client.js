@@ -24,7 +24,7 @@ window.__ModuleLoader__.load({
           h('span', { style: { color: 'var(--dsw-alias-label-secondary)', flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, counts),
           h('span', { 'aria-hidden': true }, open ? '⌄' : '⌃')),
         open && h('ul', { style: { listStyle: 'none', padding: 0, margin: '8px 0 0', maxHeight: 180, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 8 } },
-          todos.map(item => h('li', { key: item.content, style: { display: 'flex', alignItems: 'center', gap: 10, color: 'var(--dsw-alias-label-secondary)', lineHeight: '20px' } },
+          todos.map((item, i) => h('li', { key: item.id != null && item.id !== '' ? `id:${item.id}` : `fallback:${i}:${item.content}`, style: { display: 'flex', alignItems: 'center', gap: 10, color: 'var(--dsw-alias-label-secondary)', lineHeight: '20px' } },
             h('span', { role: 'img', 'aria-label': labels[item.status], style: { width: 16, textAlign: 'center', color: colors[item.status], flex: 'none' } }, item.status === 'completed' ? '●' : item.status === 'in_progress' ? '◉' : '○'),
             h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, item.content)))));
     }

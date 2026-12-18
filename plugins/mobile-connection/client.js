@@ -234,7 +234,7 @@ window.__ModuleLoader__.load({
               const controller = new AbortController();
               statusRequest.current = controller;
               try {
-                const response = await fetch('api/mobile-connection/status', {
+                const response = await fetch('/api/mobile-connection/status', {
                   method: 'GET', credentials: 'same-origin', cache: 'no-store', signal: controller.signal,
                 });
                 if (!response.ok) throw new Error('unavailable');
@@ -321,7 +321,7 @@ window.__ModuleLoader__.load({
               ? { connectionEnabled: true, authority: authority.trim(), socketParent: socketParent.trim(), tailscaleExecutable: executable.trim(), confirmed: true }
               : { connectionEnabled: false };
             try {
-              const response = await fetch('api/mobile-connection/configure', {
+              const response = await fetch('/api/mobile-connection/configure', {
                 method: 'POST', credentials: 'same-origin', cache: 'no-store',
                 headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: controller.signal,
               });
@@ -349,7 +349,7 @@ window.__ModuleLoader__.load({
             trustRequest.current = controller;
             const timeout = setTimeout(() => controller.abort(), 10000);
             try {
-              const response = await fetch('api/mobile-connection/trust/preview', {
+              const response = await fetch('/api/mobile-connection/trust/preview', {
                 method: 'POST', credentials: 'same-origin', cache: 'no-store',
                 headers: { 'content-type': 'application/json' }, body: '{}', signal: controller.signal,
               });
@@ -394,7 +394,7 @@ window.__ModuleLoader__.load({
               }
             }, 60000);
             try {
-              const response = await fetch('api/mobile-connection/trust/apply', {
+              const response = await fetch('/api/mobile-connection/trust/apply', {
                 method: 'POST', credentials: 'same-origin', cache: 'no-store',
                 headers: { 'content-type': 'application/json' }, body: JSON.stringify({ revision: preview.revision, confirmed: true }), signal: controller.signal,
               });
@@ -416,7 +416,7 @@ window.__ModuleLoader__.load({
             const controller = new AbortController(); revealRequest.current = controller;
             setBusy(true);
             try {
-              const response = await fetch('api/mobile-connection/reveal', {
+              const response = await fetch('/api/mobile-connection/reveal', {
                 method: 'POST', credentials: 'same-origin', cache: 'no-store', signal: controller.signal,
               });
               if (!response.ok) throw new Error('unavailable');

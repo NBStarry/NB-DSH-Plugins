@@ -60,9 +60,13 @@ const response = value => ({ ok: true, status: 200, json: async () => value });
 
 test('reveal, cancel stale response, show QR, hide, and unmount', async () => {
   let revealResolve;
-  const h = harness(url => url.endsWith('/status')
-    ? Promise.resolve(response({ state: 'ready', available: true, connectionEnabled: true }))
-    : new Promise(resolve => { revealResolve = resolve; }));
+  const seenUrls = [];
+  const h = harness(url => {
+    seenUrls.push(url);
+    return url === '/api/mobile-connection/status'
+      ? Promise.resolve(response({ state: 'ready', available: true, connectionEnabled: true }))
+      : new Promise(resolve => { revealResolve = resolve; });
+  });
   const dummy = () => response({ url: 'https://synthetic.invalid/#TEST', qrSvg: '<svg></svg>' });
   const link = tree => h.walk(tree, node => node.type === 'input' && node.props.id === 'mobile-connection-owner-link');
   try {
@@ -76,6 +80,8 @@ test('reveal, cancel stale response, show QR, hide, and unmount', async () => {
     assert.ok(link(tree));
     assert.ok(h.walk(tree, node => node.type === 'img').props.src.startsWith('data:image/svg+xml,'));
     h.button(tree, 'hide').props.onClick(); tree = h.render(); assert.equal(link(tree), undefined);
+    assert.ok(seenUrls.includes('/api/mobile-connection/status'));
+    assert.ok(seenUrls.includes('/api/mobile-connection/reveal'));
   } finally { h.cleanup(); }
 });
 
@@ -107,8 +113,8 @@ test('owner must confirm enable, status verifies configuration, disable sends no
   let current = { state: 'disabled', available: false, connectionEnabled: false, authority: 'device.example.test:8443', socketParent: '/trusted', tailscaleExecutable: '/trusted/tailscale' };
   const writes = [];
   const h = harness(async (url, options) => {
-    if (url.endsWith('/status')) return response(current);
-    assert.equal(url, 'api/mobile-connection/configure');
+    if (url === '/api/mobile-connection/status') return response(current);
+    assert.equal(url, '/api/mobile-connection/configure');
     writes.push(options);
     return { ok: true, status: 202 };
   });
@@ -187,7 +193,9 @@ test('trust preview requires explicit confirmation and 202 waits for effective r
     await h.button(tree, 'trustApply').props.onClick(); assert.equal(writes.length, 1);
     h.walk(tree, node => node.type === 'input' && node.props.type === 'checkbox').props.onChange({ target: { checked: true } });
     tree = h.render(); await h.button(tree, 'trustApply').props.onClick(); tree = h.render();
+    assert.equal(writes[0].url, '/api/mobile-connection/trust/preview');
     assert.equal(writes[0].options.body, '{}');
+    assert.equal(writes[1].url, '/api/mobile-connection/trust/apply');
     assert.deepEqual(JSON.parse(writes[1].options.body), { revision: 'SYNTHETIC_REVISION', confirmed: true });
     assert.equal(writes[1].options.headers['content-type'], 'application/json');
     assert.ok(ptext(h, tree, 'trustPending')); assert.equal(ptext(h, tree, 'trustEffective'), undefined);
