@@ -38,13 +38,15 @@ export function createDispatchState({ now = Date.now, limit = 128, ttlMs = 60 * 
   }
 
   return {
-    add({ sessionId, messageId, surface = 'app', sessionTitle, sentAt, pushEnabled = false, peer }) {
+    add({ sessionId, memberId, target, teamId, messageId, surface = 'app', sessionTitle, sentAt, pushEnabled = false, peer, beforeSeq }) {
       const at = now(), key = keyOf(sessionId, messageId);
       const existing = liveEntry(key, at);
       if (existing) return existing.row;
       const active = collect(row => next.has(row.dispatchState), at).length;
       const dispatchState = !pushEnabled ? 'push_disabled' : active >= limit ? 'failed' : 'queued';
       const row = { sessionId, messageId, sessionTitle, surface, sentAt: sentAt ?? at, pushEnabled, peer, dispatchState };
+      if (memberId) Object.assign(row, { memberId, target, teamId });
+      if (beforeSeq !== undefined) row.beforeSeq = beforeSeq;
       if (dispatchState === 'failed') row.errorCode = 'TRACKING_CAPACITY';
       if (dispatchState !== 'queued') row.finishedAt = at;
       entries.set(key, { row, expiresAt: at + (row.finishedAt === undefined ? ttlMs : terminalTtlMs) });
@@ -52,7 +54,10 @@ export function createDispatchState({ now = Date.now, limit = 128, ttlMs = 60 * 
       return row;
     },
     get(sessionId, messageId) { return liveEntry(keyOf(sessionId, messageId), now())?.row; },
-    forSession(sessionId) { return collect(row => row.sessionId === sessionId); },
+    forSession(sessionId, { includeMember = false } = {}) {
+      return collect(row => row.sessionId === sessionId || (includeMember && row.memberId === sessionId));
+    },
+    forAgent(id) { return collect(row => (row.memberId ?? row.sessionId) === id); },
     forSurface(surface) { return collect(row => row.surface === surface); },
     update(row, state, errorCode) {
       if (!row) return false;
@@ -66,7 +71,7 @@ export function createDispatchState({ now = Date.now, limit = 128, ttlMs = 60 * 
     },
     clear(sessionId) {
       if (sessionId === undefined) entries.clear();
-      else for (const [key, { row }] of entries) if (row.sessionId === sessionId) entries.delete(key);
+      else for (const [key, { row }] of entries) if (row.sessionId === sessionId || row.memberId === sessionId) entries.delete(key);
     },
   };
 }

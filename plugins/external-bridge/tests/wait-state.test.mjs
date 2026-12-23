@@ -309,3 +309,206 @@ test('dispatch tracking expires with a controlled clock and stays bounded', () =
   clock = 120;
   assert.deepEqual(state.forSurface('app'), []);
 });
+
+const peer = { conversationId: 'AGY-delegation', surface: 'cli' };
+const run = { id: 'child-session', parentSessionId: alpha, provider: 'local', local: true, runId: 'child-run' };
+const remote = { ...run, id: 'external', runId: 'external-run', provider: 'remote', local: false };
+const notice = (senderSessionId, kind = 'subagent-settled') => ({ role: 'user', id: 'notice-' + senderSessionId,
+  source: { senderSessionId, kind, form: kind === 'agent-message' ? 'relay' : 'notice' }, content: [{ type: 'text', text: prompt }] });
+const queue = async f => (await f.uiCall('/api/external-bridge/status')).data.pushStatus;
+const finishRun = (f, info) => emit(f, 'subagent/end', { ...info, stopReason: 'completed' });
+function begin(f, turn, message) {
+  f.agent1.status = 'running';
+  append(f, 'turn/start', { turn });
+  if (message) append(f, 'user/message', message, 'append');
+}
+function finish(f, turn, kind = 'completed') {
+  append(f, 'assistant/message', { turn, message: { content: [{ type: 'text', text: answer + turn }] } }, 'append');
+  append(f, 'turn/end', { turn, reason: { kind } });
+  f.agent1.status = 'idle';
+}
+
+async function delegate(t, { published = run, resident = published?.local, queued, allowApproval = true } = {}) {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now); // Advance the real queue's delivery slots and the core TTL together.
+  const f = await setup(t), lead = f.agent1, events = [];
+  const child = { id: run.id, status: 'running', options: { subagentDepth: 1 }, session: { id: run.id, firstLiveSeq: 0,
+    header: { id: run.id, origin: 'subagent', parentSession: alpha, delegationDepth: 1 },
+    get seq() { return events.length; }, snapshotEvents: () => events } };
+  const service = { rootOf: a => a === child ? lead : a, namesOf: a => a === child ? { self: 'worker', parent: 'lead' } : { self: 'lead' } };
+  f.ctx.get = key => key === 'subagents' ? service : undefined;
+  f.ctx.agents.list = () => [...f.liveAgents.values()];
+  lead.inbox = { nextTurn: [], nextStep: [] };
+  await post(f, '/sessions/authorize', { sessionId: alpha, authorized: true, allowApproval });
+  const receipt = await send(f, { requestId: 'original', replyTo: peer });
+  begin(f, 2, lead.steered[0]);
+  if (resident) f.liveAgents.set(child.id, child);
+  if (published) emit(f, 'subagent/start', published);
+  if (queued) lead.inbox.nextStep.push(queued);
+  if (queued && published) {
+    if (resident) { f.liveAgents.delete(child.id); emit(f, 'agent/disposed', { agent: child }); }
+    finishRun(f, published);
+  }
+  finish(f, 2);
+  if (!published && !resident && !queued) lead.status = 'running'; // Still busy while the ACK arrives.
+  const check = async state => assert.deepEqual(await waitState(f, 'cli'), state ? {
+    conversations: [group(peer.conversationId, state, [waitRow(receipt, state)])],
+  } : empty);
+  async function deliver(turn, code = 'OK') {
+    now += 4000;
+    const workerId = 'delegation-worker';
+    assert.ok((await queue(f)).queueLength, 'missing queued return notice');
+    const { leaseId } = await rpc(f, 'push_pull', { workerId, surface: 'cli' });
+    const job = await watch(t, sidecarTarget(f.endpointPath), leaseId, workerId);
+    assert.equal(job.conversationId, peer.conversationId);
+    assert.doesNotMatch(job.body, /PRIVATE_FIXTURE/);
+    const data = JSON.parse(job.body.split('\n').at(-1));
+    assert.equal(data.sessionId, alpha);
+    if (typeof turn === 'number') {
+      assert.equal(data.requestId, 'original'); assert.equal(data.turn, turn); assert.equal(data.assistant, answer + turn);
+    } else { assert.equal(data.event, turn); assert.equal(data.target, 'worker'); }
+    assert.deepEqual(await rpc(f, 'push_ack', { workerId, leaseId, code }), { accepted: true });
+  }
+  await deliver(2);
+  assert.equal((await getDispatch(f, receipt)).dispatchState, 'delivered');
+  await check(published || resident || queued ? 'running' : null);
+  assert.deepEqual(await waitState(f, 'ide'), empty);
+  return { f, lead, child, events, deliver, check, advance(ms) { now += ms; } };
+}
+
+test('delegation: child disposal precedes settlement; only the last inherited Lead ACK clears the wait', async t => {
+  const { f, lead, deliver, check, child } = await delegate(t);
+  f.liveAgents.delete(child.id); emit(f, 'agent/disposed', { agent: child });
+  lead.inbox.nextTurn.push(notice(child.id)); finishRun(f, run);
+  await check('running');
+  begin(f, 3, lead.inbox.nextTurn.shift());
+  emit(f, 'subagent/start', remote); finish(f, 3);
+  await deliver(3); await check('running');
+  // A native wake can consume the inbox and start a turn before end, but commit the message later.
+  begin(f, 4); finishRun(f, remote); await check('running');
+  append(f, 'user/message', notice(remote.id), 'append'); finish(f, 4);
+  await check('delivering'); await deliver(4); await check(null);
+  assert.equal((await queue(f)).queueLength, 0);
+});
+
+for (const published of [run, remote]) test('delegation: queued relay outlives early ' + published.provider + ' end', async t => {
+  const { f, lead, check, deliver } = await delegate(t, { published, queued: notice(published.id, 'agent-message') });
+  begin(f, 3, lead.inbox.nextStep.shift()); finish(f, 3);
+  await check('delivering'); await deliver(3); await check(null);
+});
+
+test('delegation: nested external relay survives sender retirement, unrelated relay has no return address', async t => {
+  const { f, lead, check, deliver } = await delegate(t, { published: remote });
+  const nested = { ...remote, parentSessionId: remote.id, id: 'nested', runId: 'nested-run' };
+  emit(f, 'subagent/start', nested); finishRun(f, remote);
+  begin(f, 3, notice('unrelated', 'agent-message')); finish(f, 3);
+  assert.equal((await queue(f)).queueLength, 0); await check('running');
+  lead.inbox.nextStep.push(notice(nested.id, 'agent-message')); finishRun(f, nested);
+  await check('running'); begin(f, 4, lead.inbox.nextStep.shift()); finish(f, 4);
+  await check('delivering'); await deliver(4, 'CLI_FAILED'); await check(null);
+});
+
+for (const allowApproval of [false, true]) test('delegation: UI waits survive push permission=' + allowApproval, async t => {
+  const { f, child, check, events, deliver } = await delegate(t, { allowApproval });
+  function childEvent(type, data) {
+    const event = { type, data, time: Date.now(), seq: events.length };
+    events.push(event); emit(f, 'session/event', child.session, event);
+  }
+  childEvent('turn/start', { turn: 1 });
+  const question = Promise.withResolvers(), approval = Promise.withResolvers();
+  const ask = f.listeners.get('user-questions/request')[0]({ agent: child, questions: [{ id: 'q', question: 'Continue?' }] }, () => question.promise);
+  await check('waiting_question');
+  if (allowApproval) await deliver('user-questions/request');
+  const use = f.listeners.get('approval/request')[0]({ agent: child, toolName: 'tool' }, () => approval.promise);
+  await check('waiting_approval');
+  if (allowApproval) await deliver('approval/request');
+  assert.equal((await queue(f)).queueLength, 0);
+  approval.resolve('allowed-once'); await use; await check('waiting_question');
+  question.resolve({ answers: [] }); await ask; await check('running');
+  childEvent('turn/end', { turn: 1, reason: { kind: 'completed' } });
+  assert.equal((await queue(f)).queueLength, 0, 'delegated child replies belong to the Lead');
+});
+
+test('delegation: a dropped final notice must not strand delivering on a paused relay', async t => {
+  const { f, child, deliver, check } = await delegate(t);
+  const ui = Promise.withResolvers();
+  const result = f.listeners.get('approval/request')[0]({ agent: child, toolName: 'tool' }, () => ui.promise);
+  await deliver('approval/request', 'CLI_DENIED'); ui.resolve('rejected'); await result;
+  begin(f, 3, notice(run.id)); child.status = 'idle'; finishRun(f, run); finish(f, 3);
+  assert.equal((await queue(f)).recent[0].status, 'dropped'); await check(null);
+});
+
+test('delegation: a running Lead alone does not arm a delegation at turn/end', async t => {
+  const { f } = await delegate(t, { published: null });
+  await post(f, '/push/config', { defaultConversationId: 'Static-Fallback' });
+  begin(f, 3, notice(run.id)); finish(f, 3);
+  assert.equal((await queue(f)).queueLength, 0);
+});
+
+test('delegation: an already queued settlement keeps the Lead waiting only until discarded', async t => {
+  const { f, lead, check } = await delegate(t, { published: null, queued: notice(run.id) });
+  emit(f, 'agent/inbox/discarded', { agent: lead, message: lead.inbox.nextStep.shift() });
+  await check(null);
+});
+
+test('delegation: running resident fallback ends when the untracked child disappears', async t => {
+  const { f, child, check } = await delegate(t, { published: null, resident: true });
+  f.liveAgents.delete(child.id); emit(f, 'agent/disposed', { agent: child }); await check(null);
+});
+
+for (const order of ['manual first', 'manual steer', 'fresh send']) test('delegation isolation: ' + order, async t => {
+  const { f, check } = await delegate(t, { published: remote });
+  await post(f, '/push/config', { defaultConversationId: 'Static-Fallback' });
+  await check('running');
+  const fresh = order === 'fresh send' ? await send(f, { requestId: 'new', replyTo: { ...peer, surface: 'ide' } }) : null;
+  const local = fresh ? f.agent1.steered.at(-1) : { role: 'user', id: 'web-input', source: { kind: 'user' } };
+  const continuation = notice(remote.id);
+  begin(f, 3, order === 'manual first' ? local : continuation);
+  append(f, 'user/message', order === 'manual first' ? continuation : local, 'append');
+  if (!fresh) {
+    const ui = Promise.withResolvers();
+    const pending = f.listeners.get('approval/request')[0]({ agent: f.agent1, toolName: 'manual' }, () => ui.promise);
+    assert.equal((await queue(f)).queueLength, 0, 'no manual approval via fallback');
+    ui.resolve('allowed-once'); await pending;
+  }
+  finish(f, 3); await check(null);
+  assert.equal((await queue(f)).queueLength, fresh ? 1 : 0);
+  if (fresh) assert.equal((await getDispatch(f, fresh)).dispatchState, 'delivering');
+  else {
+    begin(f, 4, { ...local, id: 'unrelated-input' }); finish(f, 4);
+    assert.equal((await queue(f)).queueLength, 1, 'unrelated local turns retain their static route');
+  }
+});
+
+for (const cause of ['end', 'dispose child', 'dispose lead', 'abort', 'revoke', 'revoke all', 'rebind', 'archive', 'policy off', 'expiry']) {
+  test('delegation teardown: ' + cause, async t => {
+    const { f, child, lead, check, advance } = await delegate(t);
+    child.status = 'idle';
+    if (cause === 'end') finishRun(f, run);
+    if (cause.startsWith('dispose')) {
+      const agent = cause === 'dispose child' ? child : lead;
+      f.liveAgents.delete(agent.id); emit(f, 'agent/disposed', { agent });
+    }
+    if (cause === 'abort') { begin(f, 3, notice(child.id)); finish(f, 3, 'aborted'); }
+    if (cause === 'revoke') { await authorize(f, alpha, false); await authorize(f, alpha); }
+    if (cause === 'revoke all') { await post(f, '/sessions/revoke-all', {}); await authorize(f, alpha); }
+    if (cause === 'rebind') await post(f, '/sessions/bind', { sessionId: alpha, conversationId: 'Other-Target', force: true });
+    if (['dispose child', 'revoke all', 'rebind'].includes(cause)) {
+      await check(null);
+      begin(f, 3, notice(cause === 'dispose child' ? 'other-child' : child.id)); finish(f, 3);
+      assert.equal((await queue(f)).queueLength, 0, 'stale wake cannot reuse a retired caller');
+    }
+    if (cause === 'archive') {
+      f.ctx.workspaceRegistry.archivedSessionIds = [alpha];
+      emit(f, 'domain/changed', { domain: 'workspace', table: '', operation: 'put', value: f.ctx.workspaceRegistry });
+      f.ctx.workspaceRegistry.archivedSessionIds = [];
+    }
+    if (cause === 'policy off') {
+      begin(f, 3, notice(child.id));
+      for (const mode of ['off', 'inherit']) await post(f, '/sessions/push', { sessionId: alpha, mode });
+      finish(f, 3); assert.equal((await queue(f)).queueLength, 0);
+    }
+    if (cause === 'expiry') { advance(3_590_000); await check('running'); advance(10_000); }
+    await check(null);
+  });
+}

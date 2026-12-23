@@ -39,7 +39,8 @@ test('native subagent admission and V4 log bind a cold-addressed teammate turn t
   await store.setEnabled(true);
   await store.setSessionAuthorization(lead.id, { authorized: true });
   await store.setPushConfig({ enabled: true, mode: 'sidecar', events: { turnEnd: true }, agentapiPath: '/not-executed/agentapi' });
-  const core = createBridgeCore(ctx, store), push = createReversePush(ctx, store, core);
+  const core = createBridgeCore(ctx, store, { dispatchPush: (scope, peer) => push.dispatchMeta(scope, peer) });
+  const push = createReversePush(ctx, store, core);
   const nativeFixture = {
     rootOf: teams.rootOf, pathOf: () => '', resident: new Map(), assertAdmitting(a) { assert.equal(a, lead); },
     deliverToMember(parent, addressedId, content, { source, signal, delivery, authorize }) {
@@ -55,6 +56,8 @@ test('native subagent admission and V4 log bind a cold-addressed teammate turn t
     const receipt = await core.dispatchRpc('team_send_member', { sessionId: lead.id, target, text: 'synthetic task', requestId: 'synthetic-request',
       replyTo: { conversationId: 'agy-caller-1', title: 'Test origin', surface: 'ide' } });
     assert.equal(observations, 1); assert.equal(receipt.messageId, delivered.id); assert.equal(receipt.memberId, id);
+    const state = async () => (await core.dispatchRpc('get_dispatch_status', { sessionId: lead.id, messageId: delivered.id })).dispatchState;
+    assert.equal(receipt.dispatchState, 'queued');
     assert.deepEqual(delivered.source, { kind: 'agent-message', form: 'relay', senderSessionId: lead.id });
     assert.equal(delivered.content[0].text, 'Agent lead sent a message: ');
     assert.match(delivered.content[1].text, /^\[External bridge dispatch: [0-9a-f-]{36}\]$/);
@@ -72,8 +75,11 @@ test('native subagent admission and V4 log bind a cold-addressed teammate turn t
     commit('agent/inbox/spliced', { target: 'next-step', start: 0, removed: [], inserted: [delivered] });
     commit('turn/start', { turn: 1 }); commit('turn/end', { turn: 1, reason: { kind: 'completed' } });
     assert.equal(push.status().queueLength, 0, 'inbox acceptance alone cannot select a return turn');
+    assert.equal(await state(), 'queued');
     commit('turn/start', { turn: 2 }); commit('user/message', delivered, { surfaceOp: 'append' });
+    assert.equal(await state(), 'running');
     commit('turn/end', { turn: 2, reason: { kind: 'completed' } });
+    assert.equal(await state(), 'delivering');
     const signal = AbortSignal.timeout(3000), workerId = 'test-worker';
     const { leaseId } = await push.rpc('push_pull', { surface: 'ide', workerId }, signal); assert.ok(leaseId);
     const { job } = await push.rpc('push_watch', { leaseId, workerId }, signal);
@@ -82,5 +88,7 @@ test('native subagent admission and V4 log bind a cold-addressed teammate turn t
     assert.deepEqual([notice.sessionId, notice.target, notice.requestId, notice.turn], [lead.id, target, 'synthetic-request', 2]);
     assert.doesNotMatch(job.body, /External bridge dispatch|synthetic task/);
     assert.deepEqual(push.rpc('push_ack', { workerId, leaseId, code: 'OK' }, signal), { accepted: true });
+    assert.equal(await state(), 'delivered');
+    assert.deepEqual(core.waitState('ide'), { conversations: [] });
   } finally { await push.stop(); core.close(); await rm(directory, { recursive: true, force: true }); }
 });

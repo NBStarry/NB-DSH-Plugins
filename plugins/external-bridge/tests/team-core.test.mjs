@@ -5,7 +5,7 @@ import { createBridgeCore } from '../core.js';
 import { assertCompatibleBinding } from '../store.js';
 
 // Two Teams reuse the same human-facing name; object identity, not a field on the Agent, proves membership.
-function fixture(t, { service = true } = {}) {
+function fixture(t, { service = true, dispatchPush } = {}) {
   const live = new Map(), memberships = new Map(), rosters = new Map(), saved = new Map(), grants = new Map();
   const archived = [], observations = [], wakes = [], audit = [];
   function agent(id, name, root) {
@@ -67,7 +67,7 @@ function fixture(t, { service = true } = {}) {
     authorizedSessionIds: () => [...grants.keys()], isApprovalAllowed: id => grants.get(id)?.allowApproval === true,
     getPushConfig: () => ({ enabled: false, mode: 'direct' }), recordAudit(entry) { audit.push(entry); },
   };
-  const core = createBridgeCore(ctx, store);
+  const core = createBridgeCore(ctx, store, { dispatchPush });
   t.after(() => { core.close(); assert.deepEqual(wakes, []); });
   const grant = (a, allowApproval = true) => grants.set(a.id, { authorizedAt: 1, allowApproval });
   const rpc = (method, params = {}) => core.dispatchRpc(method, { sessionId: lead.id, ...params });
@@ -76,7 +76,8 @@ function fixture(t, { service = true } = {}) {
 }
 
 test('official send binds only the verified relay before its receipt and never executes followup as steer', async t => {
-  const h = fixture(t); h.grant(h.lead);
+  const h = fixture(t, { dispatchPush: () => ({ pushEnabled: true, relayOnline: 2 }) }); h.grant(h.lead);
+  h.ctx.sessionQuery.readTitle = async id => ({ title: id === h.lead.id ? 'Build' : 'Wrong title' });
   let sends = 0, observed;
   h.teams.sendMessage = async (caller, id, content, { signal }) => {
     assert.equal(caller, h.lead); assert.equal(id, h.worker.id); assert.ok(!signal.aborted);
@@ -87,15 +88,27 @@ test('official send binds only the verified relay before its receipt and never e
     assert.equal(h.core.takeTeamOrigin(h.core.teamScope(h.helper), data), null);
     assert.equal(h.core.takeTeamOrigin(scope, { ...data, source: { ...data.source, senderSessionId: h.otherLead.id } }), null);
     assert.equal(h.core.takeTeamOrigin(scope, { ...data, content: [{ type: 'text', text: 'Team message from lead:' }, ...content] }), null);
+    assert.deepEqual(h.core.waitState('cli').conversations, []);
     observed = h.core.takeTeamOrigin(scope, data);
     assert.equal(h.core.takeTeamOrigin(scope, data), null);
+    const event = { type: 'user/message', seq: h.worker.session.seq, surfaceOp: 'append', data };
+    h.saved.get(id).events.push(event);
+    h.core.dispatchAdmitted(h.worker.session, event, 2, scope, observed);
     return data.id;
   };
   const params = { target: 'worker', text: 'synthetic', requestId: 'proof', replyTo: { conversationId: 'agy-synthetic', surface: 'cli' } };
   await assert.rejects(h.rpc('team_send_member', { ...params, mode: 'followup' }), { code: 'DELIVERY_MODE_UNAVAILABLE' });
   const first = await h.rpc('team_send_member', params);
   assert.equal(first.messageId, 'from-native-team'); assert.equal(observed.senderConversationId, 'agy-synthetic'); assert.equal(observed.senderSurface, 'cli');
-  assert.equal((await h.rpc('team_send_member', params)).deduplicated, true); assert.equal(sends, 1);
+  assert.deepEqual([first.beforeSeq, first.sessionTitle, first.dispatchState, first.pushEnabled, first.relayOnline],
+    [0, 'Build · worker', 'running', true, 2]);
+  assert.ok(Number.isSafeInteger(first.sentAt));
+  const end = { ...h.core.teamScope(h.worker), type: 'turnEnd', turn: 2, seq: 2, reason: 'completed', peer: params.replyTo };
+  h.core.dispatchTurnEnd(end, [end]); h.core.dispatchSettled(end, 'sent');
+  const duplicate = await h.rpc('team_send_member', params);
+  assert.equal(duplicate.deduplicated, true); assert.equal(sends, 1);
+  assert.equal(duplicate.messageId, first.messageId); assert.equal(duplicate.sentAt, first.sentAt);
+  assert.equal(duplicate.dispatchState, 'delivered'); assert.ok(duplicate.elapsedMs >= 0);
 });
 
 test('hold synchronously aborts native admission and blocks new Team reads until released', async t => {
@@ -157,15 +170,33 @@ test('wait linked to a message skips earlier completed turns', async t => {
 });
 
 test('after native receipt only the exact committed message consumes its source', async t => {
-  const h = fixture(t); h.grant(h.lead); let content;
+  const h = fixture(t, { dispatchPush: () => ({ pushEnabled: true, relayOnline: 1 }) }); h.grant(h.lead); let content;
   h.teams.sendMessage = async (lead, id, blocks) => { content = blocks; return 'receipt-id'; };
   const result = await h.rpc('team_send_member', {target: 'worker', text: 'x', replyTo: {conversationId: 'handle-one'}});
   assert.equal(result.messageId, 'receipt-id');
   const scope = h.core.teamScope(h.worker), data = { id: result.messageId, role:'user', source: { kind:'agent-message', form:'relay', senderSessionId:h.lead.id },
     content:[{type:'text',text:'Team message from coordinator:'}, ...content] };
   assert.equal(h.core.takeTeamOrigin(scope, {...data,id:'other-id'}), null);
-  assert.equal(h.core.takeTeamOrigin(scope, data).senderConversationId, 'handle-one');
+  const source = h.core.takeTeamOrigin(scope, data);
+  assert.equal(source.senderConversationId, 'handle-one');
   assert.equal(h.core.takeTeamOrigin(scope, data), null);
+  const event = { type: 'user/message', surfaceOp: 'append', data, seq: result.beforeSeq + 1 };
+  const { session } = h.worker;
+  const admit = (patch = {}, from = source, owner = scope, target = session) =>
+    h.core.dispatchAdmitted(target, { ...event, ...patch }, 2, owner, from);
+  admit({ seq: result.beforeSeq }); admit({ surfaceOp: 'replace' });
+  h.core.dispatchAdmitted(session, event, 1.5, scope, source);
+  admit({}, data.source); admit({}, { ...source, senderConversationId: 'other' }); admit({}, { ...source, senderSurface: 'cli' });
+  admit({}, source, scope, { ...session }); admit({}, source, scope, h.helper.session);
+  admit({}, source, h.core.teamScope(h.helper), h.helper.session);
+  h.grants.delete(h.lead.id); admit();
+  await assert.rejects(dispatchStatus(h, result), { code: 'NOT_FOUND' });
+  h.grant(h.lead); h.grant(h.otherLead);
+  await assert.rejects(dispatchStatus(h, { ...result, sessionId: h.otherLead.id }), { code: 'NOT_FOUND' });
+  await assert.rejects(dispatchStatus(h, { ...result, sessionId: h.worker.id }), { code: 'NOT_FOUND' });
+  assert.equal((await dispatchStatus(h, result)).dispatchState, 'queued');
+  admit();
+  assert.equal((await dispatchStatus(h, result)).dispatchState, 'running');
 });
 
 test('member model reflects current runtime model and independently falls back per valid field', async t => {
@@ -227,6 +258,130 @@ const questions = [{ id: 'q', question: 'Choose?', options: [{ label: 'OK' }] }]
 const answers = [{ id: 'q', selected: ['OK'] }];
 const approval = (h, a, ui) => h.core.handleApprovalRequest({ agent: a, toolName: 'synthetic', reason: a.id, signal: new AbortController().signal }, ui);
 const question = (h, a, ui) => h.core.handleQuestionRequest({ agent: a, questions, signal: new AbortController().signal }, ui);
+
+const teamPeer = { conversationId: 'agy-team', surface: 'cli' };
+const dispatchStatus = (h, { sessionId, messageId }) => h.rpc('get_dispatch_status', { sessionId, messageId });
+
+function trackedTeam(t) {
+  const disabled = new Set(), messages = new Map();
+  const h = fixture(t, { dispatchPush: scope => ({ pushEnabled: !disabled.has(scope.memberId), relayOnline: 1 }) });
+  h.grant(h.lead);
+  h.ctx.agents.turnBoundaryOf = () => ({ lastTurn: 2 });
+  h.teams.sendMessage = async (lead, id, blocks) => {
+    const messageId = 'native-' + messages.size;
+    messages.set(messageId, { id: messageId, role: 'user', source: { kind: 'agent-message', form: 'relay', senderSessionId: lead.id },
+      content: [{ type: 'text', text: 'Agent coordinator sent a message: ' }, ...blocks] });
+    return messageId;
+  };
+  const send = target => h.rpc('team_send_member', { target, text: 'work', replyTo: teamPeer });
+  function admit(receipt) {
+    const agent = h.live.get(receipt.memberId), scope = h.core.teamScope(agent), data = messages.get(receipt.messageId);
+    const event = { type: 'user/message', surfaceOp: 'append', seq: agent.session.seq, data };
+    h.saved.get(agent.id).events.push(event);
+    const source = h.core.takeTeamOrigin(scope, data);
+    assert.ok(source);
+    h.core.dispatchAdmitted(agent.session, event, 2, scope, source);
+    return { ...scope, type: 'turnEnd', turn: 2, seq: event.seq + 1, reason: 'completed', peer: teamPeer };
+  }
+  return { ...h, disabled, send, admit, state: async receipt => (await dispatchStatus(h, receipt)).dispatchState };
+}
+
+test('concurrent member dispatches isolate wait counters, turn ends and ACKs at identical turns and sequences', async t => {
+  const h = trackedTeam(t); h.lead.status = 'idle';
+  const worker = await h.send('worker'), helper = await h.send('helper'), queued = await h.send('worker');
+  const end = h.admit(worker), other = h.admit(helper);
+  const q = Promise.withResolvers(), a = Promise.withResolvers(), b = Promise.withResolvers();
+  const asking = question(h, h.worker, () => q.promise);
+  const first = approval(h, h.worker, () => a.promise), second = approval(h, h.worker, () => b.promise);
+  const wait = () => h.core.waitState('cli').conversations;
+  assert.deepEqual(wait(), [{ conversationId: teamPeer.conversationId, state: 'waiting_approval', count: 3, sessions: [
+    { sessionId: h.lead.id, target: 'worker', title: 'worker', state: 'waiting_approval', startedAt: worker.sentAt },
+    { sessionId: h.lead.id, target: 'helper', title: 'helper', state: 'running', startedAt: helper.sentAt },
+  ] }]);
+  assert.deepEqual(h.core.waitState('app').conversations, []);
+  assert.equal((await dispatchStatus(h, worker)).sessionStatus, 'waiting_approval');
+  assert.equal((await dispatchStatus(h, helper)).sessionStatus, 'running');
+  assert.equal(await h.state(queued), 'queued');
+  a.resolve('allowed-once'); await first; assert.equal(await h.state(worker), 'waiting_approval');
+  b.resolve('allowed-once'); await second; assert.equal(await h.state(worker), 'waiting_question');
+  q.resolve({ answers }); await asking; assert.equal(await h.state(worker), 'running');
+
+  h.core.dispatchTurnEnd({ ...end, sessionId: h.otherLead.id }, [end]);
+  h.core.dispatchTurnEnd({ ...end, turn: 1 }, [end]);
+  assert.equal(await h.state(worker), 'running');
+  h.core.dispatchTurnEnd(end, [end]); assert.equal(await h.state(helper), 'running');
+  h.core.dispatchTurnEnd(other, [other]);
+  for (const patch of [{ sessionId: h.otherLead.id }, { seq: end.seq + 1 }, { peer: { ...teamPeer, surface: 'app' } },
+    { peer: { ...teamPeer, conversationId: 'other' } }]) h.core.dispatchSettled({ ...end, ...patch }, 'sent');
+  assert.equal(await h.state(worker), 'delivering');
+  h.core.dispatchSettled(end, 'sent');
+  assert.equal(await h.state(worker), 'delivered'); assert.equal(await h.state(helper), 'delivering');
+  h.core.dispatchSettled(other, 'failed', 'DELIVERY_UNAVAILABLE');
+  assert.equal(await h.state(helper), 'failed'); assert.equal(await h.state(queued), 'queued');
+  assert.deepEqual(wait()[0].sessions, [{ sessionId: h.lead.id, target: 'worker', title: 'worker', state: 'queued', startedAt: queued.sentAt }]);
+  h.core.dispatchDiscarded(h.helper, { id: queued.messageId }); assert.equal(await h.state(queued), 'queued');
+  h.core.dispatchDiscarded(h.worker, { id: queued.messageId }); assert.equal(await h.state(queued), 'cancelled');
+  assert.deepEqual(wait(), []);
+});
+
+test('no return peer creates no dispatch; disabling member push never leaks a wait', async t => {
+  const h = trackedTeam(t);
+  const bare = await h.rpc('team_send_member', { target: 'worker', text: 'no reply' });
+  assert.equal(bare.pushEnabled, false); assert.equal(bare.dispatchState, 'push_disabled');
+  await assert.rejects(dispatchStatus(h, bare), { code: 'NOT_FOUND' });
+  h.disabled.add(h.worker.id);
+  const disabled = await h.send('worker');
+  assert.equal(disabled.dispatchState, 'push_disabled');
+  assert.deepEqual(h.core.waitState('cli').conversations, []);
+});
+
+test('member teardown cancels only its own rows; archive and Lead revocation remove status access', async t => {
+  for (const cause of ['dispose', 'roster', 'policy', 'archive']) {
+    const h = trackedTeam(t);
+    const worker = await h.send('worker'), helper = await h.send('helper');
+    h.admit(worker);
+    if (cause === 'dispose') h.core.onAgentDisposed(h.worker);
+    if (cause === 'roster') {
+      h.live.set(h.worker.id, { ...h.worker });
+      h.core.onTeamRosterChanged(h.lead.id);
+      h.live.set(h.worker.id, h.worker);
+    }
+    if (cause === 'policy') {
+      h.disabled.add(h.worker.id);
+      h.core.dispatchPolicy(e => e.memberId === h.worker.id && e.target === 'worker' && e.teamId === h.lead.id);
+      h.disabled.clear();
+    }
+    if (cause === 'archive') {
+      h.core.onArchived([h.worker.id]);
+      await assert.rejects(dispatchStatus(h, worker), { code: 'NOT_FOUND' });
+    } else assert.equal(await h.state(worker), 'cancelled', cause);
+    assert.equal(await h.state(helper), 'queued', cause);
+    h.core.onSessionRevoked(h.lead.id);
+    await assert.rejects(dispatchStatus(h, helper), { code: 'NOT_FOUND' });
+    assert.deepEqual(h.core.waitState('cli').conversations, []);
+  }
+});
+
+test('a directly dispatched child still running at Lead turn end cannot arm a delegated return', async t => {
+  const h = trackedTeam(t); h.helper.status = 'idle';
+  h.ctx.agents.list = () => [...h.live.values()];
+  let message;
+  h.lead.steer = h.lead.followup = data => { message = data; };
+  const root = await h.rpc('send_message', { text: 'Lead', replyTo: teamPeer });
+  h.core.dispatchAdmitted(h.lead.session, { type: 'user/message', seq: 1, surfaceOp: 'append', data: message }, 2);
+  const member = await h.send('worker');
+  h.core.onSubagentStart({ runId: 'direct-run', id: h.worker.id, parentSessionId: h.lead.id, provider: 'local', local: true });
+  h.admit(member);
+  assert.deepEqual(h.core.waitState('cli').conversations, [{ conversationId: teamPeer.conversationId, state: 'running', count: 2, sessions: [
+    { sessionId: h.lead.id, title: null, state: 'running', startedAt: root.sentAt },
+    { sessionId: h.lead.id, target: 'worker', title: 'worker', state: 'running', startedAt: member.sentAt },
+  ] }]);
+  const end = { type: 'turnEnd', sessionId: h.lead.id, turn: 2, seq: 2, peer: teamPeer, reason: 'completed' };
+  h.core.dispatchTurnEnd(end, [end]); h.core.dispatchSettled(end, 'sent');
+  assert.equal(await h.state(root), 'delivered'); assert.equal(await h.state(member), 'running');
+  assert.equal(h.core.claimDelegationTurn(h.lead.id, 3), null);
+  assert.equal(h.core.waitState('cli').conversations[0].count, 1);
+});
 
 test('an absent optional Team service is fail-closed, without affecting ordinary root reads', async t => {
   const h = fixture(t, { service: false }); h.grant(h.lead);

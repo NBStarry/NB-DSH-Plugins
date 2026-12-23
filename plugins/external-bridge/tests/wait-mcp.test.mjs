@@ -25,6 +25,7 @@ test('a SEP-1865 connection discovers one App-only tool and the exact CSP-protec
   const { tools } = (await mcp(frame('tools/list'))).result;
   assert.equal(tools.length, TOOLS.length + 1);
   assert.deepEqual(tools.find(t => t.name === 'dsh_send')._meta.ui, { resourceUri: uri });
+  assert.deepEqual(tools.find(t => t.name === 'dsh_team_send_member')._meta.ui, { resourceUri: uri });
   const hidden = tools.find(t => t.name === statusTool);
   assert.deepEqual(hidden._meta.ui.visibility, ['app']);
   assert.equal(hidden.annotations.readOnlyHint, true);
@@ -57,7 +58,10 @@ test('non-App clients never see or call the helper; dsh_send preserves the origi
       sentAt: 175, elapsedMs: 0, errorCode: 'TRACKING_CAPACITY' };
   } });
   await mcp(frame('initialize', { protocolVersion: '2024-11-05' }));
-  assert.equal((await mcp(frame('tools/list'))).result.tools.length, 13);
+  const { tools } = (await mcp(frame('tools/list'))).result;
+  assert.equal(tools.length, 13);
+  assert.equal(tools.some(t => t.name === statusTool), false);
+  assert.deepEqual(tools.find(t => t.name === 'dsh_team_send_member')._meta.ui, { resourceUri: uri });
   assert.equal((await call(mcp, statusTool, statusArgs)).isError, true);
   const args = { sessionId, text: 'PRIVATE_TEST_PROMPT', requestId: 'repeat-once', replyTo: explicit };
   const result = await call(mcp, 'dsh_send', args);
@@ -66,6 +70,31 @@ test('non-App clients never see or call the helper; dsh_send preserves the origi
   assert.deepEqual(result.structuredContent, { sessionId, sessionTitle: 'Fixture', messageId, mode: 'steer', requestId: 'repeat-once',
     replyTo: explicit, dispatchState: 'failed', relayOnline: 1, pushEnabled: true, sentAt: 175, elapsedMs: 0, errorCode: 'TRACKING_CAPACITY' });
   assert.doesNotMatch(JSON.stringify(result), /PRIVATE_TEST_PROMPT/);
+});
+
+test('member receipts preserve scope and failed waits in text, not in the card', async () => {
+  const prior = { accepted: true, ...statusArgs, mode: 'steer', target: 'worker', teamId: sessionId, memberId: 'child-1', beforeSeq: 7 };
+  const meta = { sessionTitle: 'Lead · worker', dispatchState: 'queued', pushEnabled: true, relayOnline: 1, sentAt: 175 };
+  const args = { sessionId, target: prior.target, text: 'PRIVATE_TASK', requestId: 'member-1', replyTo: explicit, waitMs: 200 };
+  function rpc(method, params) {
+    if (method === 'team_send_member') return { ...prior, ...meta };
+    if (method === 'wait_turn') throw Object.assign(new Error('PRIVATE_WAIT'), { code: 'ABORTED' });
+    assert.equal(method, 'get_dispatch_status');
+    assert.deepEqual(params, statusArgs);
+    return { ...prior, ...meta, dispatchState: 'running' };
+  }
+  for (const capabilities of [{}, appCaps]) {
+    const mcp = createMcpHandler({ rpc });
+    await mcp(frame('initialize', { capabilities }));
+    const result = await call(mcp, 'dsh_team_send_member', args);
+    assert.equal(result.isError, false);
+    assert.deepEqual(content(result), { ...prior, wait: { event: 'unavailable', code: 'ABORTED' } });
+    assert.deepEqual(result.structuredContent, { ...statusArgs, ...meta, mode: 'steer', requestId: args.requestId, replyTo: explicit });
+    const { sessionId, messageId } = result.structuredContent;
+    const status = await call(mcp, statusTool, { sessionId, messageId });
+    if (capabilities === appCaps) assert.deepEqual(status.structuredContent, { ...statusArgs, ...meta, dispatchState: 'running' });
+    else assert.equal(status.isError, true);
+  }
 });
 
 test('App dispatch queries require exact session and receipt IDs and recheck authorization over Unix', async t => {

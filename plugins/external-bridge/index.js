@@ -85,7 +85,7 @@ export function apply(ctx, config = {}) {
   const store = createBridgeStore({ directory, logger: ctx.logger });
   const core = createBridgeCore(ctx, store, {
     onPending: e => push.pending(e), onSettled: e => push.settled(e),
-    pushSummary: () => push.summary(), describePush: id => push.describe(id), dispatchPush: (id, peer) => push.dispatchMeta(id, peer),
+    pushSummary: () => push.summary(), describePush: id => push.describe(id), dispatchPush: (scope, peer) => push.dispatchMeta(scope, peer),
   });
   const push = createReversePush(ctx, store, core);
 
@@ -500,6 +500,8 @@ export function apply(ctx, config = {}) {
       } else { core.onSessionEvent(session, event); push.onEvent(session, event); }
     } catch { /* never disrupt session stream */ }
   });
+  ctx.on('subagent/start', info => core.onSubagentStart(info));
+  ctx.on('subagent/end', info => core.onSubagentEnd(info));
   ctx.on('agent/created', ({ agent }) => { core.onAgentCreated(agent); push.baseline(agent.id, agent.session); });
   ctx.on('agent/inbox/discarded', ({ agent, message }) => core.dispatchDiscarded(agent, message));
   ctx.on('agent/disposed', ({ agent }) => { core.onAgentDisposed(agent); push.detached(agent); });

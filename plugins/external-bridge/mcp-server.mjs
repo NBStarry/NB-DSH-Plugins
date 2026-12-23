@@ -209,6 +209,7 @@ export const TOOLS = [
   {
     name: 'dsh_team_send_member',
     description: 'Send directly to one existing teammate, without prompting the Lead. Acceptance is not completion.',
+    _meta: { ui: { resourceUri: SEND_STATUS_URI } },
     inputSchema: {
       type: 'object', properties: {
         sessionId: leadSession, target: memberTarget,
@@ -350,7 +351,7 @@ export function createMcpHandler({ rpc = callBridgeRpc } = {}) {
         const { properties } = uiStatusTool.inputSchema;
         if (Object.keys(args).length !== 2 || Object.entries(properties).some(([key, p]) =>
           typeof args[key] !== 'string' || args[key].length > p.maxLength || !new RegExp(p.pattern, 'u').test(args[key]))) {
-          throw Object.assign(new Error('Expected the sessionId and messageId from dsh_send.'), { code: 'INVALID_REQUEST' });
+          throw Object.assign(new Error('Expected the sessionId and messageId from dsh_send or dsh_team_send_member.'), { code: 'INVALID_REQUEST' });
         }
         try {
           return pick(await rpc('get_dispatch_status', { sessionId: args.sessionId, messageId: args.messageId }), STATUS_FIELDS);
@@ -446,7 +447,7 @@ export function createMcpHandler({ rpc = callBridgeRpc } = {}) {
         try {
           const result = await executeTool(toolName, toolArgs);
           let text = result, structuredContent;
-          if (toolName === 'dsh_send') {
+          if (toolName === 'dsh_send' || toolName === 'dsh_team_send_member') {
             text = Object.fromEntries(Object.entries(result).filter(([key]) => !APP_FIELDS.includes(key)));
             const address = toolArgs.replyTo, title = peerTitle(address?.title);
             structuredContent = { ...pick(result, ['sessionId', 'messageId', 'mode', ...APP_FIELDS]),

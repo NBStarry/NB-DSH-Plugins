@@ -163,6 +163,13 @@ export function createReversePush(ctx, store, core) {
   }
 
   function notices(event, turn) {
+    if (turn?.suppressFallback && !turn.callers.size) return [];
+    if (turn?.inherited) {
+      // A revoked delegation must not revive on re-enable or fall back to a static peer.
+      const peer = core.delegationPeer?.(event.sessionId);
+      const caller = peer && turn.callers.get(peer.conversationId);
+      if (!caller || caller.surface !== peer.surface) return [];
+    }
     return turn?.callers.size ? Array.from(turn.callers.values(), ({ conversationId, surface, requestId }) =>
       ({ ...event, peer: { conversationId, surface }, requestId })) : [event];
   }
@@ -216,8 +223,22 @@ export function createReversePush(ctx, store, core) {
     if (!turn) return;
     if (type === 'user/message') {
       if (event.surfaceOp === 'append') {
-        const source = scope ? core.takeTeamOrigin(scope, data) : data?.source;
-        if (!scope) core.dispatchAdmitted?.(session, event, turn.number);
+        let source = scope ? core.takeTeamOrigin(scope, data) : data?.source;
+        if (scope && !source) return;
+        core.dispatchAdmitted?.(session, event, turn.number, scope || null, source);
+        if (!scope && (source?.kind === MESSAGE_SOURCE_KIND || source?.kind === 'user')) {
+          const disarmed = core.clearDelegation?.(id);
+          if (source.kind === 'user' && (disarmed || turn.inherited)) turn.suppressFallback = true;
+          // A fresh steer can supersede a settlement in the same turn, but not other direct callers.
+          if (turn.inherited) {
+            turn.callers.clear(); turn.assistant = ''; turn.inherited = false;
+          }
+        } else if (!scope && !turn.callers.size && (source?.kind === 'subagent-settled' ||
+            (source?.kind === 'agent-message' && core.isDescendantOf?.(id, source.senderSessionId)))) {
+          if (source.kind === 'subagent-settled') turn.suppressFallback = true;
+          source = core.claimDelegationTurn?.(id, turn.number, source.senderSessionId);
+          turn.inherited = !!source;
+        }
         addCaller(state.scope, turn, source, Number.isFinite(event.time) ? event.time : Date.now());
       }
       return;
@@ -238,7 +259,14 @@ export function createReversePush(ctx, store, core) {
   function pending(e) {
     const state = sessions.get(e.memberId ?? e.sessionId), turn = state?.turn;
     if (e.memberId) {
-      if (turn && ctx.agents.get(e.memberId)?.session === state.session && sameScope(state.scope, e)) offer(e, turn);
+      const child = ctx.agents.get(e.memberId);
+      if (!child || (e.type !== 'approvalRequest' && e.type !== 'questionRequest')) return;
+      if (turn?.callers.size) {
+        if (child.session === state.session && sameScope(state.scope, e)) offer(e, turn);
+      } else if (sameScope(core.teamScope(child), e)) {
+        const peer = core.delegationPeer?.(e.sessionId, e.memberId);
+        if (peer) offer({ ...e, peer });
+      }
       return;
     }
     // If we attached mid-turn, don't send to a fallback on the assumption that
@@ -313,9 +341,10 @@ export function createReversePush(ctx, store, core) {
     return { pushEnabled: allowed && EVENT_TYPES.some(type => !!permitted({ sessionId, type })), recentPeers: allowed ? peers.get(sessionId) ?? [] : [] };
   }
 
-  function dispatchMeta(sessionId, peer) {
+  function dispatchMeta(scopeOrId, peer) {
+    const scope = typeof scopeOrId === 'string' ? { sessionId: scopeOrId } : scopeOrId;
     // Status reads the committed policy. Actual enqueue/watch/ACK still enforce live holds.
-    const pushEnabled = !!route({ sessionId, peer, type: 'turnEnd' }, true);
+    const pushEnabled = !!route({ ...scope, peer, type: 'turnEnd' }, true);
     const relayOnline = pushEnabled && store.getPushConfig().mode === 'sidecar'
       ? queue?.status().relays.find(r => r.surface === (peer?.surface ?? 'app'))?.count ?? 0 : 0;
     return { pushEnabled, relayOnline };
