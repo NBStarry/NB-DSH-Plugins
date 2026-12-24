@@ -1,7 +1,7 @@
 const stopped = ['failed', 'cancelled', 'push_disabled'];
 const inTurn = ['running', 'waiting_approval', 'waiting_question', 'delivering', ...stopped];
 const next = new Map([
-  ['queued', ['running', ...stopped]],
+  ['queued', ['running', 'delivering', ...stopped]],
   ['running', inTurn],
   ['waiting_approval', inTurn],
   ['waiting_question', inTurn],

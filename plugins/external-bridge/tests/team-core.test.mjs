@@ -283,8 +283,56 @@ function trackedTeam(t) {
     h.core.dispatchAdmitted(agent.session, event, 2, scope, source);
     return { ...scope, type: 'turnEnd', turn: 2, seq: event.seq + 1, reason: 'completed', peer: teamPeer };
   }
-  return { ...h, disabled, send, admit, state: async receipt => (await dispatchStatus(h, receipt)).dispatchState };
+  return { ...h, disabled, messages, send, admit, state: async receipt => (await dispatchStatus(h, receipt)).dispatchState };
 }
+
+test('a failed no-peer claim wakes only its live member waiter; a committed retry supersedes the failure', async t => {
+  const h = trackedTeam(t), { session } = h.worker, events = h.saved.get(h.worker.id).events;
+  const { messageId, beforeSeq } = await h.rpc('team_send_member', { target: 'worker', text: 'no reply' });
+  const message = h.messages.get(messageId);
+  const append = (type, data, surfaceOp) => {
+    const event = { seq: events.length, type, data, surfaceOp };
+    events.push(event); h.core.onSessionEvent(session, event); return event.seq;
+  };
+  const wait = (params = {}) => h.rpc('wait_turn', { target: 'worker', sinceSeq: beforeSeq, messageId, timeoutMs: 5000, ...params });
+  append('turn/start', { turn: 2 });
+  const live = wait();
+  await nextTick();
+  h.core.onInboxClaimed(h.worker, message, 2);
+  const seq = append('turn/end', { turn: 2, reason: { kind: 'error' } });
+  for (const result of await Promise.all([live, wait()])) {
+    assert.deepEqual([result.event, result.target, result.turnEnd.turn, result.turnEnd.seq, result.turnEnd.kind],
+      ['turn_end', 'worker', 2, seq, 'error']);
+  }
+
+  const newer = wait({ sinceSeq: seq }), unrelated = wait({ messageId: 'unrelated' });
+  await nextTick();
+  append('turn/start', { turn: 3 });
+  h.core.onInboxClaimed(h.worker, message, 3);
+  append('user/message', message, 'append');
+  append('user/message', { id: 'unrelated' }, 'append');
+  const retry = wait();
+  // A pre-retry observation must not revive a failure once the live append has cleared its proof.
+  const stale = h.core.waitTurn({ sessionId: h.lead.id, messageId, sinceSeq: beforeSeq }, h.core.teamScope(h.worker), events.slice(0, seq + 1));
+  await nextTick();
+  const committed = append('turn/end', { turn: 3, reason: { kind: 'completed' } });
+  for (const result of await Promise.all([newer, unrelated, retry, stale, wait()])) {
+    assert.deepEqual([result.turnEnd.seq, result.turnEnd.kind], [committed, 'completed']);
+  }
+});
+
+test('member claim peeks require the exact marker and scope without consuming the one-shot proof', async t => {
+  const h = trackedTeam(t), receipt = await h.send('worker'), scope = h.core.teamScope(h.worker);
+  const message = h.messages.get(receipt.messageId);
+  const forged = structuredClone(message); forged.content[1].text += 'bad';
+  assert.equal(h.core.peekTeamOrigin(scope, forged), null);
+  assert.equal(h.core.peekTeamOrigin(h.core.teamScope(h.helper), message), null);
+  assert.equal(h.core.peekTeamOrigin(scope, { ...message, id: 'different' }), null);
+  const origin = h.core.peekTeamOrigin(scope, message);
+  assert.equal(origin.senderConversationId, teamPeer.conversationId);
+  assert.deepEqual(h.core.takeTeamOrigin(scope, message), origin);
+  assert.equal(h.core.peekTeamOrigin(scope, message), null);
+});
 
 test('concurrent member dispatches isolate wait counters, turn ends and ACKs at identical turns and sequences', async t => {
   const h = trackedTeam(t); h.lead.status = 'idle';

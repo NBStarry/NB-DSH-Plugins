@@ -523,30 +523,36 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     const d = !event.memberId && delegations.get(event.sessionId);
     if (d?.state === 'delivering' && matches(d) && ['sent', 'failed', 'dropped', 'cancelled'].includes(status)) clearDelegation(event.sessionId);
   }
-  function dispatchTurnEnd(event, notices) {
+  function dispatchTurnEnd(event, notices, claimedIds) {
     if (event.type !== 'turnEnd' || !Number.isSafeInteger(event.turn) || !Number.isSafeInteger(event.seq)) return;
     const sessionId = event.sessionId, memberId = event.memberId ?? undefined;
     const cancelled = ['aborted', 'interrupted', 'forked'].includes(event.reason) || !dispatchAuthorized(sessionId);
+    const failed = event.reason === 'error' || event.reason === 'blocked';
     const notice = row => notices.find(n => n.peer?.conversationId === row.peer.conversationId &&
       (row.peer.surface === undefined || n.peer.surface === row.peer.surface));
     const d = !memberId && delegations.get(sessionId);
     if (d?.activeTurn === event.turn) {
       const matched = notice(d);
       if (cancelled || !matched || !delegation(sessionId)) clearDelegation(sessionId);
-      else if (hasChildrenOrInbox(sessionId)) waitForChildren(d);
+      else if (!failed && hasChildrenOrInbox(sessionId)) waitForChildren(d);
       else {
         d.state = 'delivering'; d.activeTurn = undefined;
         d.turnEndSeq = event.seq; d.deliverySurface = matched.peer.surface;
       }
     }
     for (const row of dispatches.forAgent(memberId ?? sessionId)) {
-      if (row.sessionId !== sessionId || row.memberId !== memberId || row.turn !== event.turn ||
+      if (row.sessionId !== sessionId || row.memberId !== memberId ||
           row.finishedAt !== undefined || row.turnEndSeq !== undefined) continue;
+      const preStepMatched = (failed || event.reason === 'aborted') && row.turn === undefined &&
+        row.dispatchState === 'queued' && claimedIds?.has(row.messageId) &&
+        (row.beforeSeq === undefined || event.seq > row.beforeSeq);
+      if (row.turn !== event.turn && !preStepMatched) continue;
       if (cancelled || !pushMeta(row).pushEnabled) dispatches.update(row, 'cancelled');
       else {
         const matched = notice(row);
         if (!matched) dispatches.update(row, 'failed', 'DELIVERY_UNAVAILABLE');
         else {
+          row.turn ??= event.turn;
           row.turnEndSeq = event.seq; row.deliverySurface = matched.peer.surface;
           dispatches.update(row, 'delivering');
           const senders = row.pendingSenders ?? new Set();
@@ -554,7 +560,8 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
           for (const sender of senders) {
             if (isArchived(sender) || directDispatch(sender) || !queuedRelay(sessionId, sender)) senders.delete(sender);
           }
-          if (!memberId && !row.disarmed && store.getBinding(sessionId)?.conversationId === row.peer.conversationId &&
+          if (!memberId && !failed && !preStepMatched && !row.disarmed &&
+              store.getBinding(sessionId)?.conversationId === row.peer.conversationId &&
               (senders.size || hasChildrenOrInbox(sessionId))) {
             waitForChildren({ sessionId, peer: row.peer, surface: row.surface, sessionTitle: row.sessionTitle,
               requestId: matched.requestId ?? row.requestId, startedAt: row.sentAt, approvalWaits: 0, questionWaits: 0,
@@ -1423,7 +1430,12 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     const history = observedEvents ?? (scope.memberId ? memberEvents(live) : isOrdinaryLiveAgent(live, id) ? live.session.snapshotEvents?.() ?? [] : []);
     const admitted = events => {
       const i = events.findIndex(e => e.type === 'user/message' && e.surfaceOp === 'append' && e.seq > sinceSeq && e.data?.id === message);
-      return i < 0 ? null : { ended: events.find((e, n) => n > i && e.type === 'turn/end') };
+      if (i >= 0) return { ended: events.find((e, n) => n > i && e.type === 'turn/end') };
+      const failed = failedClaims.get(claimKey(id, message));
+      if (!failed || failed.seq <= sinceSeq || !exact(failed.scope, scope)) return null;
+      const ended = events.find(e => e.type === 'turn/end' && e.seq === failed.seq && e.data?.turn === failed.turn &&
+        ['error', 'blocked', 'aborted'].includes(e.data?.reason?.kind));
+      return ended ? { ended } : null;
     };
     const matching = message ? admitted(history) : null;
     // A pending request in a later turn cannot replace this send's terminal result.
@@ -1803,6 +1815,32 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     return { answered: true, ...scope, questionRequestId };
   }
 
+  // A claimed inbox message may be returned without a user/message ever being appended.
+  const inboxClaims = new Map(), failedClaims = new Map();
+  const claimKey = (id, messageId) => JSON.stringify([id, messageId]);
+  function onInboxClaimed(agent, message, turn) {
+    if (closed || !Number.isSafeInteger(turn) || turn < 0 || !validRequestId(message?.id) ||
+        (message.role !== undefined && message.role !== 'user')) return;
+    const scope = teamScope(agent);
+    if (!scope) return;
+    let current = inboxClaims.get(agent.id);
+    if (current && current.turn > turn) return;
+    if (!current || current.turn !== turn || !exact(scope, current.scope)) {
+      current = { scope, turn, ids: new Set() };
+      inboxClaims.set(agent.id, current);
+    }
+    current.ids.add(message.id);
+    const send = verifiedTeamSend(scope, message);
+    if (send?.dispatchSpec && !send.accepted) (current.markers ??= new Map()).set(message.id, message.content[1].text);
+  }
+  function clearClaims(id) {
+    for (const claims of [inboxClaims, failedClaims]) {
+      for (const [key, { scope }] of claims) {
+        if (!id || id === scope.sessionId || id === scope.memberId) claims.delete(key);
+      }
+    }
+  }
+
   function onSessionEvent(session, event) {
     const id = session?.id;
     const live = id && ctx.agents?.get?.(id);
@@ -1817,6 +1855,31 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     const scope = live?.session === session ? team.scope(live) : null;
     if (!scope && (!id || !store.isAuthorized(id) || isArchived(id))) return;
     const sessionId = scope?.sessionId ?? id;
+    if (scope) {
+      const claims = inboxClaims.get(id);
+      if (event?.type === 'user/message' && event.surfaceOp === 'append' && validRequestId(event.data?.id)) {
+        claims?.ids.delete(event.data.id);
+        claims?.markers?.delete(event.data.id);
+        failedClaims.delete(claimKey(id, event.data.id));
+      }
+      if (event?.type === 'turn/start' || event?.type === 'turn/end') inboxClaims.delete(id);
+      if (event?.type === 'turn/end' && claims && claims.turn === event.data?.turn && exact(claims.scope, scope) &&
+          Number.isSafeInteger(event.seq) && ['error', 'blocked', 'aborted'].includes(event.data?.reason?.kind)) {
+        for (const messageId of claims.ids) {
+          // A native send can fail before its receipt resolves. Leave its marker intact for returnClaims.
+          const send = memberSends.get(claims.markers?.get(messageId));
+          if (send?.dispatchSpec && !send.messageId && !send.abort.signal.aborted && send.at + REQUEST_ID_TTL_MS >= now() &&
+              event.seq > send.dispatchSpec.beforeSeq && !dispatches.get(sessionId, messageId)) {
+            send.messageId = messageId;
+            dispatches.add({ ...send.dispatchSpec, messageId });
+          }
+          const key = claimKey(id, messageId);
+          failedClaims.delete(key);
+          failedClaims.set(key, { scope, turn: claims.turn, seq: event.seq });
+          if (failedClaims.size > 64) failedClaims.delete(failedClaims.keys().next().value);
+        }
+      }
+    }
     if (event?.type === 'turn/end') {
       const turnEnd = {
         seq: event.seq,
@@ -1862,7 +1925,7 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
           selection.callerConversationId !== next.conversationId) selection.abort.abort();
     }
   }
-  function takeTeamOrigin(scope, data) {
+  function verifiedTeamSend(scope, data) {
     const src = data?.source, blocks = data?.content;
     if (!scope?.memberId || !checkTeamScope(scope) || !validRequestId(data?.id) || data.role !== 'user' ||
       src?.kind !== 'agent-message' || src.form !== 'relay' || src.senderSessionId !== scope.sessionId ||
@@ -1874,9 +1937,17 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     const leadName = team.leadName(scope);
     if (!leadName || (blocks[0].text !== 'Agent ' + leadName + ' sent a message: ' &&
         blocks[0].text !== 'Team message from ' + leadName + ':')) return null;
+    return x;
+  }
+  function peekTeamOrigin(scope, data) {
+    return verifiedTeamSend(scope, data)?.origin ?? null;
+  }
+  function takeTeamOrigin(scope, data) {
+    const x = verifiedTeamSend(scope, data);
+    if (!x) return null;
     x.consumed = true; x.messageId = data.id;
     if (x.dispatchSpec) dispatches.add({ ...x.dispatchSpec, messageId: data.id });
-    if (x.accepted) memberSends.delete(marker);
+    if (x.accepted) memberSends.delete(data.content[1].text);
     return x.origin;
   }
   function validateMemberSend({ text, requestId, replyTo, mode = 'steer' }) {
@@ -1942,11 +2013,13 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
     }
   }
   function releaseMembers(id, reason, opts) {
+    clearClaims(id);
     releaseInteractions(id, true);
     for (const set of waiters.values()) for (const w of [...set]) if (w.scope.memberId && (!id || w.scope.sessionId === id || w.scope.memberId === id)) w.cancel(reason);
     clearMemberSends(id, opts);
   }
   function release(id, includeRootWaiters, reason) {
+    clearClaims(id);
     releaseInteractions(id);
     for (const set of waiters.values()) for (const w of [...set]) {
       if ((w.scope.sessionId === id && (includeRootWaiters || w.scope.memberId)) || w.scope.memberId === id) w.cancel(reason);
@@ -2116,7 +2189,7 @@ export function createBridgeCore(ctx, store, { now = Date.now, onPending, onSett
 
   return {
     teamScope, teamHeader, checkTeamScope, resolveTeam: team.resolve, takeTeamOrigin, holdTeam, onTeamRosterChanged, onAgentCreated, onArchived, onAgentDisposed,
-    cancelIncompatibleTeamSends,
+    cancelIncompatibleTeamSends, onInboxClaimed, peekTeamOrigin,
     onSubagentStart, onSubagentEnd, isDescendantOf, clearDelegation, claimDelegationTurn, delegationPeer,
     dispatchAdmitted, dispatchTurnEnd, dispatchSettled, dispatchPolicy, dispatchDiscarded, waitState,
     inspectSessionEligibility,

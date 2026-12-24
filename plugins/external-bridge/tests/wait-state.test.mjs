@@ -328,17 +328,34 @@ function finish(f, turn, kind = 'completed') {
   f.agent1.status = 'idle';
 }
 
-async function delegate(t, { published = run, resident = published?.local, queued, allowApproval = true } = {}) {
+async function withRelay(t) {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now); // Advance the real queue's delivery slots and the core TTL together.
-  const f = await setup(t), lead = f.agent1, events = [];
+  const f = await setup(t);
+  f.agent1.inbox = { nextTurn: [], nextStep: [] };
+  async function receive(code = 'OK') {
+    now += 4000;
+    const workerId = 'cli-worker';
+    assert.ok((await queue(f)).queueLength, 'missing queued return notice');
+    const { leaseId } = await rpc(f, 'push_pull', { workerId, surface: 'cli' });
+    const job = await watch(t, sidecarTarget(f.endpointPath), leaseId, workerId);
+    assert.doesNotMatch(job.body, /PRIVATE_FIXTURE/);
+    const data = JSON.parse(job.body.split('\n').at(-1));
+    assert.equal(data.sessionId, alpha);
+    assert.deepEqual(await rpc(f, 'push_ack', { workerId, leaseId, code }), { accepted: true });
+    return { conversationId: job.conversationId, data };
+  }
+  return { f, receive, advance(ms) { now += ms; } };
+}
+
+async function delegate(t, { published = run, resident = published?.local, queued, allowApproval = true } = {}) {
+  const { f, receive, advance } = await withRelay(t), lead = f.agent1, events = [];
   const child = { id: run.id, status: 'running', options: { subagentDepth: 1 }, session: { id: run.id, firstLiveSeq: 0,
     header: { id: run.id, origin: 'subagent', parentSession: alpha, delegationDepth: 1 },
     get seq() { return events.length; }, snapshotEvents: () => events } };
   const service = { rootOf: a => a === child ? lead : a, namesOf: a => a === child ? { self: 'worker', parent: 'lead' } : { self: 'lead' } };
   f.ctx.get = key => key === 'subagents' ? service : undefined;
   f.ctx.agents.list = () => [...f.liveAgents.values()];
-  lead.inbox = { nextTurn: [], nextStep: [] };
   await post(f, '/sessions/authorize', { sessionId: alpha, authorized: true, allowApproval });
   const receipt = await send(f, { requestId: 'original', replyTo: peer });
   begin(f, 2, lead.steered[0]);
@@ -355,26 +372,144 @@ async function delegate(t, { published = run, resident = published?.local, queue
     conversations: [group(peer.conversationId, state, [waitRow(receipt, state)])],
   } : empty);
   async function deliver(turn, code = 'OK') {
-    now += 4000;
-    const workerId = 'delegation-worker';
-    assert.ok((await queue(f)).queueLength, 'missing queued return notice');
-    const { leaseId } = await rpc(f, 'push_pull', { workerId, surface: 'cli' });
-    const job = await watch(t, sidecarTarget(f.endpointPath), leaseId, workerId);
-    assert.equal(job.conversationId, peer.conversationId);
-    assert.doesNotMatch(job.body, /PRIVATE_FIXTURE/);
-    const data = JSON.parse(job.body.split('\n').at(-1));
-    assert.equal(data.sessionId, alpha);
+    const { conversationId, data } = await receive(code);
+    assert.equal(conversationId, peer.conversationId);
     if (typeof turn === 'number') {
       assert.equal(data.requestId, 'original'); assert.equal(data.turn, turn); assert.equal(data.assistant, answer + turn);
     } else { assert.equal(data.event, turn); assert.equal(data.target, 'worker'); }
-    assert.deepEqual(await rpc(f, 'push_ack', { workerId, leaseId, code }), { accepted: true });
   }
   await deliver(2);
   assert.equal((await getDispatch(f, receipt)).dispatchState, 'delivered');
   await check(published || resident || queued ? 'running' : null);
   assert.deepEqual(await waitState(f, 'ide'), empty);
-  return { f, lead, child, events, deliver, check, advance(ms) { now += ms; } };
+  return { f, lead, child, events, deliver, check, receive, advance };
 }
+
+function claim(f, message, turn = 2) {
+  emit(f, 'agent/inbox/claimed', { agent: f.agent1, message, turn });
+}
+function returnClaim(f, message, kind, turn = 2) {
+  f.agent1.inbox.nextTurn.unshift(message);
+  append(f, 'agent/inbox/spliced', { target: 'next-turn', start: 0, removedCount: 0, inserted: [message] });
+  const reason = kind === 'error' ? { kind, error: { message: 'MODEL_SWITCH_COMPACTION_FAILED' } } : { kind };
+  append(f, 'turn/end', { turn, reason });
+  f.agent1.status = 'idle';
+}
+
+for (const kind of ['error', 'blocked', 'aborted', 'completed', 'max-tokens']) test('root claim returned before commit: ' + kind, async t => {
+  const { f, receive } = await withRelay(t);
+  const untouched = kind === 'completed' || kind === 'max-tokens';
+  if (kind === 'aborted') await post(f, '/push/config', { defaultConversationId: 'Static-Fallback' });
+  const receipt = await send(f, { requestId: 'pre-step', replyTo: peer }), [message] = f.agent1.steered;
+  const state = async expected => assert.equal((await getDispatch(f, receipt)).dispatchState, expected);
+  begin(f, 2); claim(f, message);
+  await state('queued'); assert.equal((await queue(f)).queueLength, 0);
+  returnClaim(f, message, kind);
+  if (untouched) {
+    await state('queued'); assert.equal((await queue(f)).queueLength, 0);
+    assert.deepEqual(await waitState(f, 'cli'), { conversations: [group(peer.conversationId, 'queued', [waitRow(receipt, 'queued')])] });
+    return;
+  }
+  const cancelled = kind === 'aborted';
+  await state(cancelled ? 'cancelled' : 'delivering');
+  assert.deepEqual(await waitState(f, 'cli'), cancelled ? empty : {
+    conversations: [group(peer.conversationId, 'delivering', [waitRow(receipt, 'delivering')])],
+  });
+  const { conversationId, data } = await receive();
+  assert.equal(conversationId, peer.conversationId);
+  assert.deepEqual([data.event, data.reason, data.turn, data.requestId, data.assistant], ['turn/end', kind, 2, 'pre-step', '']);
+  if (kind === 'error') assert.equal(data.error, 'MODEL_SWITCH_COMPACTION_FAILED');
+  await state(cancelled ? 'cancelled' : 'delivered');
+  assert.deepEqual(await waitState(f, 'cli'), empty); assert.equal((await queue(f)).queueLength, 0);
+  if (kind !== 'error') return;
+  const retry = f.agent1.inbox.nextTurn.shift();
+  begin(f, 3); claim(f, retry, 3);
+  append(f, 'user/message', retry, 'append'); finish(f, 3);
+  const second = await receive();
+  assert.deepEqual([second.conversationId, second.data.requestId, second.data.assistant], [peer.conversationId, 'pre-step', answer + 3]);
+  await state('delivered'); assert.equal((await queue(f)).queueLength, 0);
+});
+
+for (const source of ['user', 'subagent-settled', 'bridge', 'bridge error']) {
+  test('mid-turn grant keeps the default silent on an uncommitted claim: ' + source, async t => {
+    const { f, receive } = await withRelay(t);
+    await authorize(f, alpha, false);
+    await post(f, '/push/config', { defaultConversationId: 'Static-Fallback' });
+    begin(f, 2);
+    const openTurnStartSeq = f.events.at(-1).seq;
+    f.ctx.agents.turnBoundaryOf = () => ({ openTurnStartSeq, lastTurn: 2 });
+    await post(f, '/sessions/authorize', { sessionId: alpha, authorized: true, allowApproval: true });
+    const receipt = source.startsWith('bridge') && await send(f, { requestId: 'mid-turn', replyTo: peer });
+    const message = receipt ? f.agent1.steered[0] : source === 'user' ? { role: 'user', id: 'web', source: { kind: 'user' } } : notice(run.id);
+    claim(f, message);
+    const ui = Promise.withResolvers();
+    const pending = f.listeners.get('approval/request')[0]({ agent: f.agent1, toolName: 'tool' }, () => ui.promise);
+    assert.equal((await queue(f)).queueLength, 0, 'no approval fallback');
+    ui.resolve('allowed-once'); await pending;
+    if (source === 'bridge error') {
+      returnClaim(f, message, 'error');
+      assert.equal((await getDispatch(f, receipt)).dispatchState, 'delivering');
+      const { conversationId, data } = await receive();
+      assert.deepEqual([conversationId, data.requestId, data.reason], [peer.conversationId, 'mid-turn', 'error']);
+      assert.equal((await getDispatch(f, receipt)).dispatchState, 'delivered');
+      assert.deepEqual(await waitState(f, 'cli'), empty);
+    } else {
+      finish(f, 2);
+      if (receipt) assert.equal((await getDispatch(f, receipt)).dispatchState, 'queued');
+    }
+    assert.equal((await queue(f)).queueLength, 0, 'no turn/end fallback');
+  });
+}
+
+test('root claims cannot route a pending approval or a different turn failure', async t => {
+  const { f } = await withRelay(t);
+  await post(f, '/sessions/authorize', { sessionId: alpha, authorized: true, allowApproval: true });
+  const receipt = await send(f, { replyTo: peer }), [message] = f.agent1.steered;
+  begin(f, 2); claim(f, message);
+  const ui = Promise.withResolvers();
+  const pending = f.listeners.get('approval/request')[0]({ agent: f.agent1, toolName: 'tool' }, () => ui.promise);
+  assert.equal((await queue(f)).queueLength, 0); ui.resolve('allowed-once'); await pending;
+  returnClaim(f, message, 'completed');
+  begin(f, 3); claim(f, message, 2);
+  append(f, 'turn/end', { turn: 3, reason: { kind: 'error' } });
+  assert.equal((await queue(f)).queueLength, 0); assert.equal((await getDispatch(f, receipt)).dispatchState, 'queued');
+});
+
+test('a failed second-step steer settles both dispatches and preserves the other committed caller', async t => {
+  const { f, receive } = await withRelay(t);
+  const first = await send(f, { requestId: 'step-one', replyTo: peer });
+  const [message] = f.agent1.steered;
+  begin(f, 2); claim(f, message); append(f, 'user/message', message, 'append');
+  // Before bindings, persisted messages in one turn could have different return peers.
+  append(f, 'user/message', { ...message, id: 'legacy', source: { ...message.source, senderConversationId: 'Other', requestId: 'old' } }, 'append');
+  append(f, 'assistant/message', { turn: 2, message: { content: [{ type: 'text', text: answer }] } }, 'append');
+  const second = await send(f, { requestId: 'step-two', replyTo: peer }), steer = f.agent1.steered[1];
+  const states = async () => Promise.all([first, second].map(async r => (await getDispatch(f, r)).dispatchState));
+  claim(f, steer); assert.deepEqual(await states(), ['running', 'queued']);
+  returnClaim(f, steer, 'error'); assert.deepEqual(await states(), ['delivering', 'delivering']);
+  assert.equal((await queue(f)).queueLength, 2);
+  const jobs = [await receive(), await receive()];
+  assert.deepEqual(jobs.map(j => [j.conversationId, j.data.requestId]).sort(), [[peer.conversationId, 'step-two'], ['Other', 'old']]);
+  assert.ok(jobs.every(j => j.data.reason === 'error' && j.data.assistant === answer));
+  assert.deepEqual(await states(), ['delivered', 'delivered']); assert.deepEqual(await waitState(f, 'cli'), empty);
+});
+
+test('a claimed manual message prevents uncommitted settlement from inheriting the Lead caller', async t => {
+  const { f } = await delegate(t, { published: remote });
+  const message = notice(remote.id);
+  begin(f, 3); claim(f, message, 3); claim(f, { id: 'web', role: 'user', source: { kind: 'user' } }, 3);
+  returnClaim(f, message, 'error', 3); assert.equal((await queue(f)).queueLength, 0);
+});
+
+for (const source of ['subagent-settled', 'agent-message']) test('delegation: returned ' + source + ' does not re-arm after failure', async t => {
+  const { f, check, receive } = await delegate(t, { published: remote });
+  const message = notice(remote.id, source);
+  begin(f, 3); claim(f, message, 3); finishRun(f, remote);
+  returnClaim(f, message, 'error', 3); await check('delivering');
+  const { conversationId, data } = await receive();
+  assert.deepEqual([conversationId, data.requestId, data.turn, data.error], [peer.conversationId, 'original', 3, 'MODEL_SWITCH_COMPACTION_FAILED']);
+  await check(null); assert.equal((await queue(f)).queueLength, 0);
+});
 
 test('delegation: child disposal precedes settlement; only the last inherited Lead ACK clears the wait', async t => {
   const { f, lead, deliver, check, child } = await delegate(t);

@@ -8,8 +8,12 @@ const LIVE_EVENTS = new Set(['turn/start', 'user/message', 'assistant/message', 
 const MAX_CALLERS = 8, MAX_RECENT_PEERS = 5;
 const sameScope = (a, b) => a && b && a.sessionId === b.sessionId && a.memberId === b.memberId && a.teamId === b.teamId && a.target === b.target;
 
-// Only a committed user message can add a return address. Inbox entries and RPC
-// acceptances do not belong to a turn until the driver admits them to history.
+// A claim can route a pre-step failure, never a successful reply or an interaction.
+const newTurn = number => ({ number, callers: new Map(), assistant: '',
+  claimed: new Map(), claimedLocal: false, claimedDelegation: null });
+const validCaller = source => source?.kind === MESSAGE_SOURCE_KIND && validConversationId(source.senderConversationId) &&
+  (source.senderSurface === undefined || isRelaySurface(source.senderSurface));
+
 export function createReversePush(ctx, store, core) {
   let queue, listening = false, edits = Promise.resolve();
   const holds = new Set(), sessions = new Map(), peers = new Map();
@@ -148,8 +152,8 @@ export function createReversePush(ctx, store, core) {
   }
 
   function addCaller(scope, turn, source, lastAt) {
-    const { kind, senderConversationId: conversationId, senderSurface: surface, senderTitle, requestId } = source ?? {};
-    if (kind !== MESSAGE_SOURCE_KIND || !validConversationId(conversationId) || (surface !== undefined && !isRelaySurface(surface))) return;
+    if (!validCaller(source)) return;
+    const { senderConversationId: conversationId, senderSurface: surface, senderTitle, requestId } = source;
     const old = turn.callers.get(conversationId);
     if (surface && old?.surface && old.surface !== surface) return;
     const peer = { conversationId, surface: surface ?? old?.surface, title: peerTitle(senderTitle) ?? old?.title, lastAt };
@@ -173,15 +177,62 @@ export function createReversePush(ctx, store, core) {
     return turn?.callers.size ? Array.from(turn.callers.values(), ({ conversationId, surface, requestId }) =>
       ({ ...event, peer: { conversationId, surface }, requestId })) : [event];
   }
-  function offer(event, turn) {
+  function offer(event, turn, claimedIds) {
     const recipients = notices(event, turn);
-    core.dispatchTurnEnd?.(event, recipients);
+    core.dispatchTurnEnd?.(event, recipients, claimedIds);
     for (const notice of recipients) {
       if (!queue?.enqueue(notice)) core.dispatchSettled?.(notice, 'dropped', 'DELIVERY_UNAVAILABLE');
     }
     // Even a dropped turn can reserve a recipient cursor, including seq 0 start with no floor.
     if (event.type === 'turnEnd' && event.memberId && queue?.hasCursor(event.memberId)) {
       memberParents.set(event.memberId, event.sessionId);
+    }
+  }
+
+  const delegated = (id, source) => source?.kind === 'subagent-settled' ||
+    (source?.kind === 'agent-message' && core.isDescendantOf?.(id, source.senderSessionId));
+
+  function inherit(id, turn, source) {
+    if (source.kind === 'subagent-settled') turn.suppressFallback = true;
+    const caller = core.claimDelegationTurn?.(id, turn.number, source.senderSessionId);
+    turn.inherited = validCaller(caller);
+    return caller;
+  }
+
+  function onClaimed(agent, message, number) {
+    if (!listening || !message || (message.role !== undefined && message.role !== 'user') ||
+        !Number.isSafeInteger(number) || number < 0 || !agent?.session ||
+        ctx.agents.get(agent.id) !== agent || agent.session.id !== agent.id) return;
+    const { id, session } = agent;
+    const member = session.header?.origin === 'subagent';
+    const scope = member ? core.teamScope(agent) : { sessionId: id };
+    if (!scope || (member ? scope.memberId !== id : !isOrdinaryLiveAgent(agent, id)) ||
+        !store.isAuthorized(scope.sessionId) || core.isArchived(scope.sessionId)) return;
+    const source = member ? core.peekTeamOrigin(scope, message) : message.source;
+    const local = !member && source?.kind === 'user';
+    const continuation = !member && delegated(id, source);
+    if (!local && !continuation && !(validCaller(source) && validRequestId(message.id))) return;
+
+    let state = sessions.get(id);
+    if (state && (state.session !== session || !sameScope(state.scope, scope))) return;
+    if (!state?.turn) {
+      // We missed turn/start: only an explicit bridge caller can receive this turn.
+      if (local || continuation || (!member && !state)) return;
+      const boundary = ctx.agents.turnBoundaryOf?.(session);
+      if (!Number.isSafeInteger(boundary?.openTurnStartSeq) || boundary.openTurnStartSeq < 0 ||
+          boundary.openTurnStartSeq >= session.seq || boundary.lastTurn !== number) return;
+      if (!state) state = attach(session, scope, session.seq);
+      if (!state) return;
+      state.turn = newTurn(number);
+      state.turn.suppressFallback = true;
+    }
+    const turn = state.turn;
+    if (turn.number !== number) return;
+    if (local) turn.claimedLocal = true;
+    else if (continuation) {
+      turn.claimedDelegation ??= { kind: source.kind, senderSessionId: source.senderSessionId, time: Date.now() };
+    } else if (turn.claimed.has(message.id) || turn.claimed.size < MAX_CALLERS * 2) {
+      turn.claimed.set(message.id, { source, time: Date.now() });
     }
   }
 
@@ -202,7 +253,7 @@ export function createReversePush(ctx, store, core) {
           if (!Number.isSafeInteger(boundary?.openTurnStartSeq) || boundary.openTurnStartSeq >= seq || !Number.isSafeInteger(boundary.lastTurn)) return;
           state = attach(session, scope, seq);
           if (!state) return;
-          state.turn = { number: boundary.lastTurn, callers: new Map(), assistant: '' };
+          state.turn = newTurn(boundary.lastTurn);
         } else return;
       }
     } else if (state?.session !== session || state.scope.memberId || !store.isAuthorized(id) || !isOrdinaryHeader(session.header, id) || core.isArchived(id) ||
@@ -210,34 +261,34 @@ export function createReversePush(ctx, store, core) {
     if (!state || seq <= state.seq) return;
     state.seq = seq;
     if (type === 'turn/start') {
-      state.turn = Number.isSafeInteger(data?.turn) && data.turn >= 0 ? { number: data.turn, callers: new Map(), assistant: '' } : null;
+      state.turn = Number.isSafeInteger(data?.turn) && data.turn >= 0 ? newTurn(data.turn) : null;
       return;
     }
     if (!state.turn && !scope && type === 'user/message' && event.surfaceOp === 'append' && seq === session.seq - 1 && data?.source?.kind === MESSAGE_SOURCE_KIND) {
       const boundary = ctx.agents.turnBoundaryOf?.(session);
       if (Number.isSafeInteger(boundary?.openTurnStartSeq) && boundary.openTurnStartSeq < seq && Number.isSafeInteger(boundary.lastTurn)) {
-        state.turn = { number: boundary.lastTurn, callers: new Map(), assistant: '' };
+        state.turn = newTurn(boundary.lastTurn);
       }
     }
     const turn = state.turn;
     if (!turn) return;
     if (type === 'user/message') {
       if (event.surfaceOp === 'append') {
+        turn.claimed.delete(data?.id);
         let source = scope ? core.takeTeamOrigin(scope, data) : data?.source;
         if (scope && !source) return;
         core.dispatchAdmitted?.(session, event, turn.number, scope || null, source);
         if (!scope && (source?.kind === MESSAGE_SOURCE_KIND || source?.kind === 'user')) {
+          turn.claimedDelegation = null;
           const disarmed = core.clearDelegation?.(id);
           if (source.kind === 'user' && (disarmed || turn.inherited)) turn.suppressFallback = true;
           // A fresh steer can supersede a settlement in the same turn, but not other direct callers.
           if (turn.inherited) {
             turn.callers.clear(); turn.assistant = ''; turn.inherited = false;
           }
-        } else if (!scope && !turn.callers.size && (source?.kind === 'subagent-settled' ||
-            (source?.kind === 'agent-message' && core.isDescendantOf?.(id, source.senderSessionId)))) {
-          if (source.kind === 'subagent-settled') turn.suppressFallback = true;
-          source = core.claimDelegationTurn?.(id, turn.number, source.senderSessionId);
-          turn.inherited = !!source;
+        } else if (!scope && delegated(id, source)) {
+          turn.claimedDelegation = null;
+          if (!turn.callers.size) source = inherit(id, turn, source);
         }
         addCaller(state.scope, turn, source, Number.isFinite(event.time) ? event.time : Date.now());
       }
@@ -251,9 +302,20 @@ export function createReversePush(ctx, store, core) {
       return;
     }
     state.turn = null;
-    offer({ ...state.scope, type: 'turnEnd', seq, turn: turn.number, assistant: turn.assistant,
-      reason: safeText(data.reason?.kind ?? 'completed', 64),
-      error: safeText(data.reason?.error?.message ?? data.reason?.reason?.reason ?? data.reason?.reason?.kind, 400) }, turn);
+    const reason = safeText(data.reason?.kind ?? 'completed', 64);
+    let claimedIds;
+    if (['error', 'blocked', 'aborted'].includes(reason)) {
+      if (turn.claimed.size) {
+        claimedIds = new Set(turn.claimed.keys());
+        for (const { source, time } of turn.claimed.values()) addCaller(state.scope, turn, source, time);
+      }
+      const continuation = turn.claimedDelegation;
+      if (!scope && !turn.callers.size && !turn.claimedLocal && continuation) {
+        addCaller(state.scope, turn, inherit(id, turn, continuation), continuation.time);
+      }
+    }
+    offer({ ...state.scope, type: 'turnEnd', seq, turn: turn.number, assistant: turn.assistant, reason,
+      error: safeText(data.reason?.error?.message ?? data.reason?.reason?.reason ?? data.reason?.reason?.kind, 400) }, turn, claimedIds);
   }
 
   function pending(e) {
@@ -373,7 +435,7 @@ export function createReversePush(ctx, store, core) {
     if (method === 'push_watch') return queue.watch(leaseId, signal, workerId);
     return queue.ack({ leaseId, code, workerId });
   }
-  return { start, onEvent, change, baseline, forget, archived, clearTeam, revalidateTeam, status, summary, describe, dispatchMeta, rpc, pending,
+  return { start, onEvent, onClaimed, change, baseline, forget, archived, clearTeam, revalidateTeam, status, summary, describe, dispatchMeta, rpc, pending,
     settled: e => queue?.cancel(item => item.type === e.type && item.sessionId === e.sessionId && item.id === e.id),
     detached({ id, session }) {
       if (sessions.get(id)?.session === session) sessions.delete(id);

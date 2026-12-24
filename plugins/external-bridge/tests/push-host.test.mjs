@@ -497,6 +497,67 @@ function memberEnd(child, turn = 1) {
   return child.append('turn/end', { turn, reason: { kind: 'completed' } });
 }
 
+function memberClaim(f, child, turn) {
+  for (const fn of f.listeners.get('agent/inbox/claimed')) fn({ agent: child.agent, message: child.message, turn });
+}
+
+test('a failed member claim delivers to the exact peer without consuming the returned message marker', async t => {
+  const f = await setup(t, 'sidecar'), worker = addTeam(f).children.get('worker');
+  const receipt = await memberSend(f, 'worker');
+  const state = async () => (await rpc(f, 'get_dispatch_status', { sessionId: id, messageId: receipt.messageId })).dispatchState;
+  worker.append('turn/start', { turn: 1 });
+  memberClaim(f, worker, 1);
+  worker.append('agent/inbox/spliced', { target: 'next-turn', start: 0, removedCount: 0, inserted: [worker.message] });
+  assert.equal(await state(), 'queued');
+  const failure = worker.append('turn/end', { turn: 1, reason: { kind: 'error', error: { message: 'before model step' } } });
+  assert.equal(await state(), 'delivering');
+  await withSidecars(t, f, 'cli');
+  const [first] = await waitForSent(f, 1);
+  assert.equal(await state(), 'delivered');
+  assert.deepEqual(await rpc(f, 'push_wait_state', { surface: 'cli' }), { conversations: [] });
+  assert.equal(payload(first).seq, failure.seq);
+  assert.equal(payload(first).error, 'before model step');
+
+  worker.append('turn/start', { turn: 2 });
+  memberClaim(f, worker, 2);
+  worker.append('user/message', worker.message, 'append');
+  memberEnd(worker, 2);
+  const calls = await waitForSent(f, 2);
+  assert.deepEqual(calls.map(call => {
+    const notice = payload(call);
+    assert.doesNotMatch(call.args[4], /External bridge dispatch|SYNTHETIC_MEMBER_PROMPT|PRIVATE_CHILD_THOUGHT/);
+    return [call.args[3], call.surface, notice.sessionId, notice.target, notice.requestId, notice.turn, notice.reason, notice.assistant];
+  }), [
+    ['AGY-Dispatch', 'cli', id, 'worker', 'rq-worker', 1, 'error', ''],
+    ['AGY-Dispatch', 'cli', id, 'worker', 'rq-worker', 2, 'completed', 'SYNTHETIC_MEMBER_RESULT'],
+  ]);
+});
+
+test('mid-turn member failure before native receipt settles on failure, never at claim time', async t => {
+  const f = await setup(t, 'sidecar');
+  await auth(f, false);
+  const { teams, children } = addTeam(f), worker = children.get('worker');
+  worker.append('turn/start', { turn: 1 });
+  f.ctx.agents.turnBoundaryOf = () => ({ lastTurn: 1, openTurnStartSeq: 0 });
+  await auth(f);
+  const send = teams.sendMessage;
+  let duringClaim;
+  teams.sendMessage = async (...args) => {
+    const messageId = await send(...args);
+    memberClaim(f, worker, 1);
+    duringClaim = await rpc(f, 'push_wait_state', { surface: 'cli' });
+    worker.append('turn/end', { turn: 1, reason: { kind: 'blocked' } });
+    return messageId;
+  };
+  const receipt = await memberSend(f, 'worker');
+  assert.deepEqual(duringClaim, { conversations: [] });
+  assert.equal(receipt.dispatchState, 'delivering');
+  await withSidecars(t, f, 'cli');
+  const [call] = await waitForSent(f, 1);
+  assert.deepEqual([call.args[3], payload(call).target, payload(call).reason], ['AGY-Dispatch', 'worker', 'blocked']);
+  assert.equal((await rpc(f, 'get_dispatch_status', { sessionId: id, messageId: receipt.messageId })).dispatchState, 'delivered');
+});
+
 test('Team reverse push: existing sidecar delivers exact member approval, question and terminal scopes', async t => {
   const f = await setup(t, 'sidecar');
   const { children, lead } = addTeam(f);

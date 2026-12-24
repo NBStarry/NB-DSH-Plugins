@@ -503,6 +503,10 @@ export function apply(ctx, config = {}) {
   ctx.on('subagent/start', info => core.onSubagentStart(info));
   ctx.on('subagent/end', info => core.onSubagentEnd(info));
   ctx.on('agent/created', ({ agent }) => { core.onAgentCreated(agent); push.baseline(agent.id, agent.session); });
+  ctx.on('agent/inbox/claimed', ({ agent, message, turn }) => {
+    try { core.onInboxClaimed(agent, message, turn); push.onClaimed(agent, message, turn); }
+    catch { /* never disrupt the agent loop */ }
+  });
   ctx.on('agent/inbox/discarded', ({ agent, message }) => core.dispatchDiscarded(agent, message));
   ctx.on('agent/disposed', ({ agent }) => { core.onAgentDisposed(agent); push.detached(agent); });
   ctx.on('domain/changed', change => {
