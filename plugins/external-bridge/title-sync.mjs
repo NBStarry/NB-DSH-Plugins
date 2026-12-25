@@ -5,6 +5,7 @@ import { access, lstat, open, realpath, rename, unlink } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path';
 import { isRelaySurface, validConversationId } from './push-transport.js';
 import { peerTitle } from './push-content.js';
+import { READ_FLAGS } from './store.js';
 
 export const WAIT_PREFIX = '⏳[DSH] ';
 export const INPUT_PREFIX = '⚠️[DSH] ';
@@ -14,7 +15,7 @@ const prefixFor = state => ['waiting_approval', 'waiting_question'].includes(sta
 const MAX_RECORDS = 128, MAX_TITLE = 1024, MAX_RECORD_BYTES = 1024 * 1024;
 const text = value => typeof value === 'string' && value.length <= MAX_TITLE && !value.includes('\0');
 const invalid = () => new Error('Title sync state unavailable.');
-const ownerOnly = stat => stat.uid === process.getuid?.() && (stat.mode & 0o077) === 0;
+const ownerOnly = stat => process.platform === 'win32' || (stat.uid === process.getuid?.() && (stat.mode & 0o077) === 0);
 
 const record = value => value && typeof value === 'object' && !Array.isArray(value);
 const CONVERSATION_LIMIT = 60;
@@ -153,14 +154,16 @@ export function createMemoryTitleJournal() {
 export async function openTitleJournal(directory, surface) {
   if (!isRelaySurface(surface) || typeof directory !== 'string' || !isAbsolute(directory) || /[\u0000-\u001f\u007f]/.test(directory)) throw invalid();
   const canonical = await realpath(directory), root = await lstat(directory);
-  if (!root.isDirectory() || root.uid !== process.getuid?.() || (root.mode & 0o022) !== 0 || (root.mode & 0o300) !== 0o300) throw invalid();
+  if (!root.isDirectory() || (process.platform !== 'win32' &&
+      (root.uid !== process.getuid?.() || (root.mode & 0o022) !== 0 || (root.mode & 0o300) !== 0o300))) throw invalid();
   // Reject read-only mounts or denied directory access before returning a disk journal.
   try { await access(canonical, constants.W_OK | constants.X_OK); } catch { throw invalid(); }
   const base = join(canonical, `.dsh-bridge-title-sync-${surface}.json`);
   const rows = new Map();
   let file;
   try {
-    file = await open(base, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    if (process.platform === 'win32' && !(await lstat(base)).isFile()) throw invalid();
+    file = await open(base, READ_FLAGS);
     const stat = await file.stat();
     if (!stat.isFile() || !ownerOnly(stat) || stat.nlink !== 1 || stat.size > MAX_RECORD_BYTES) throw invalid();
     const raw = Buffer.alloc(MAX_RECORD_BYTES + 1);

@@ -1,7 +1,7 @@
 /**
  * Persistent state, revocable bridge token, and in-memory audit store for
  * @local/dsh-external-bridge. All mutations are serialized through one mutex
- * and written atomically with owner-only permissions (0700 dir, 0600 files).
+ * and written atomically (POSIX: 0700 dir, 0600 files; Windows: inherited ACLs).
  */
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs';
@@ -11,6 +11,8 @@ import { peerTitle } from './push-content.js';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
+export const READ_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0);
+const windows = process.platform === 'win32';
 const STATE_FILE = 'state.json';
 const TOKEN_FILE = 'bridge.token';
 const ENDPOINT_FILE = 'endpoint.json';
@@ -41,8 +43,15 @@ function createMutex() {
 export async function ensurePrivateDir(dir) {
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const stat = await lstat(dir);
-  if (!stat.isDirectory() || (process.getuid && stat.uid !== process.getuid())) throw new Error('Unsafe bridge storage directory');
+  if (!stat.isDirectory() || (!windows && process.getuid && stat.uid !== process.getuid())) throw new Error('Unsafe bridge storage directory');
+  if (windows) return;
   if ((stat.mode & 0o777) !== 0o700) await chmod(dir, 0o700);
+}
+
+function hasTokenFile(path) {
+  if (!windows) return existsSync(path);
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  return stat?.isFile() && stat.nlink === 1 && stat.size >= 32 && stat.size <= 256;
 }
 
 export async function writeAtomicPrivate(file, data) {
@@ -59,7 +68,8 @@ export async function writeAtomicPrivate(file, data) {
 }
 
 const PUSH_DEFAULTS = Object.freeze({
-  enabled: false, mode: 'direct', defaultConversationId: '', agentapiPath: '~/.gemini/antigravity/bin/agentapi',
+  enabled: false, mode: 'direct', defaultConversationId: '',
+  agentapiPath: windows ? '~/.gemini/antigravity/bin/agentapi.bat' : '~/.gemini/antigravity/bin/agentapi',
   events: Object.freeze({ turnEnd: true, approvalRequest: true, questionRequest: true }),
 });
 const INHERIT = Object.freeze({ mode: 'inherit', conversationId: '' });
@@ -181,11 +191,12 @@ export function createBridgeStore({ directory = defaultBridgeDir(), logger } = {
   let fd;
   try {
     const dirStat = lstatSync(directory);
-    const own = stat => !process.getuid || stat.uid === process.getuid();
-    if (!dirStat.isDirectory() || !own(dirStat) || (dirStat.mode & 0o077)) throw invalid('storage directory');
-    fd = openSync(statePath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const privateMode = (stat, mask) => windows || ((!process.getuid || stat.uid === process.getuid()) && !(stat.mode & mask));
+    if (!dirStat.isDirectory() || !privateMode(dirStat, 0o077)) throw invalid('storage directory');
+    if (windows && !lstatSync(statePath).isFile()) throw invalid('private state');
+    fd = openSync(statePath, READ_FLAGS);
     const stat = fstatSync(fd);
-    if (!stat.isFile() || !own(stat) || (stat.mode & 0o177) || stat.size > 512 * 1024) throw invalid('private state');
+    if (!stat.isFile() || !privateMode(stat, 0o177) || stat.size > 512 * 1024) throw invalid('private state');
     state = normalizeState(JSON.parse(readFileSync(fd, 'utf8')));
   } catch (error) {
     if (error.code !== 'ENOENT') logger?.warn?.('external-bridge: state unreadable; bridge and push are disabled');
@@ -276,7 +287,7 @@ export function createBridgeStore({ directory = defaultBridgeDir(), logger } = {
     async setEnabled(enabled) {
       return mutex(async () => {
         const want = Boolean(enabled);
-        if (want && (!state.tokenHash || !existsSync(tokenPath))) {
+        if (want && (!state.tokenHash || !hasTokenFile(tokenPath))) {
           await rotateTokenUnlocked();
         }
         const next = { ...state, enabled: want };

@@ -2,15 +2,15 @@
 /**
  * Zero-dependency Stdio MCP Server for @local/dsh-external-bridge.
  *
- * Connects to the DSH Host plugin over its private local Unix Domain Socket
- * using the revocable 0600 bridge token. Exposes explicit, authorized session and Team tools and NEVER
+ * Connects to the DSH Host plugin over a local Unix socket or Windows named pipe
+ * using the revocable bridge token. Exposes explicit, authorized session and Team tools and NEVER
  * exposes session creation.
  *
  * Configuration (environment variables):
  *   DSH_BRIDGE_ENDPOINT    Path to endpoint.json (default:
  *                          $DSH_HOME/storages/dsh-external-bridge/endpoint.json)
  *   DSH_HOME               Optional DSH home directory (default: ~/.dsh)
- *   DSH_BRIDGE_SOCKET      Explicit Unix socket path override
+ *   DSH_BRIDGE_SOCKET      Explicit Unix socket or Windows named pipe path override
  *   DSH_BRIDGE_TOKEN       Explicit token override
  *   DSH_BRIDGE_TOKEN_FILE  Explicit token file path override
  */
@@ -23,6 +23,7 @@ import { fileURLToPath } from 'node:url';
 
 import { RELAY_SURFACES, validConversationId } from './push-transport.js';
 import { peerTitle } from './push-content.js';
+import { isWindowsPipePath } from './socket-server.js';
 
 const SERVER_INFO = { name: 'dsh-external-bridge', version: '0.5.0' };
 const SUPPORTED_PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
@@ -289,6 +290,9 @@ export function callBridgeRpc(method, params = {}, { target, env = process.env, 
     let conn;
     try {
       conn = target ?? resolveConnectionTarget(env);
+      if (process.platform === 'win32' && !isWindowsPipePath(conn.socketPath)) {
+        throw new Error('Bridge requires a local Windows named pipe');
+      }
     } catch (error) {
       reject(error);
       return;
@@ -517,10 +521,11 @@ function startStdio() {
 
 function isInvokedAsMain() {
   if (!process.argv[1]) return false;
+  const samePath = (a, b) => process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
   try {
-    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(resolve(process.argv[1]));
+    return samePath(realpathSync(fileURLToPath(import.meta.url)), realpathSync(resolve(process.argv[1])));
   } catch {
-    return fileURLToPath(import.meta.url) === resolve(process.argv[1]);
+    return samePath(fileURLToPath(import.meta.url), resolve(process.argv[1]));
   }
 }
 

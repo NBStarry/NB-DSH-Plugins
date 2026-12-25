@@ -1,18 +1,26 @@
 /**
- * Private local Unix Domain Socket HTTP RPC server for @local/dsh-external-bridge.
- * Never binds TCP. Uses 0700 parent dir + 0600 socket + Bearer token auth.
+ * Local HTTP RPC over a Windows named pipe or a Unix socket (0700 dir, 0600 socket).
+ * Never binds TCP. Both transports require Bearer token auth.
  */
 import { createHash } from 'node:crypto';
 import http from 'node:http';
 import net from 'node:net';
 import { chmod, lstat, mkdir, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 const MAX_BODY_BYTES = 256 * 1024;
 const MAX_UNIX_PATH_BYTES = 100; // macOS sun_path limit is 104 bytes including NUL
 
-export function resolveSocketPath(homeDir) {
+export function isWindowsPipePath(path) {
+  return typeof path === 'string' && /^\\\\[.?]\\pipe\\(?!\.{1,2}$)[^\\/\x00-\x1f\x7f-\x9f]+$/i.test(path);
+}
+
+export function resolveSocketPath(homeDir, platform = process.platform) {
+  if (platform === 'win32') {
+    const digest = createHash('sha256').update(resolve(homeDir).toLowerCase()).digest('hex').slice(0, 16);
+    return `\\\\.\\pipe\\dsh-ext-bridge-${digest}`;
+  }
   const preferred = join(homeDir, 'run', 'ext-bridge.sock');
   if (Buffer.byteLength(preferred, 'utf8') <= MAX_UNIX_PATH_BYTES) {
     return preferred;
@@ -39,6 +47,13 @@ function isLiveUnixSocket(socketPath) {
 }
 
 async function prepareSocketPath(socketPath) {
+  if (process.platform === 'win32') {
+    if (!isWindowsPipePath(socketPath)) throw new Error('Bridge requires a local Windows named pipe');
+    if (await isLiveUnixSocket(socketPath)) {
+      throw new Error('Another external-bridge listener is already active on this pipe');
+    }
+    return;
+  }
   const dir = dirname(socketPath);
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const dirStat = await lstat(dir);
@@ -176,7 +191,7 @@ export async function startSocketServer({ socketPath, verifyToken, dispatchRpc, 
     server.once('listening', onListening);
     server.listen(socketPath);
   });
-  try { await chmod(socketPath, 0o600); }
+  try { if (process.platform !== 'win32') await chmod(socketPath, 0o600); }
   catch (error) {
     await new Promise(resolve => { server.close(resolve); for (const sock of sockets) sock.destroy(); });
     throw error;
@@ -195,7 +210,7 @@ export async function startSocketServer({ socketPath, verifyToken, dispatchRpc, 
         server.close(() => resolve());
         for (const sock of sockets) sock.destroy();
       });
-      await unlink(socketPath).catch(() => {});
+      if (process.platform !== 'win32') await unlink(socketPath).catch(() => {});
     })();
     return stopping;
   };

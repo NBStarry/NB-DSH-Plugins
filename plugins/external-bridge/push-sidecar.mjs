@@ -1,20 +1,28 @@
 import http from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { constants, closeSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs';
 import { lstat, open } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join } from 'node:path';
+import { posix, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as pause } from 'node:timers/promises';
 import { callBridgeRpc } from './mcp-server.mjs';
 import { classifyPushError, deliverAgentapi, isRelaySurface } from './push-transport.js';
+import { isWindowsPipePath } from './socket-server.js';
+import { READ_FLAGS } from './store.js';
 import { conversationTitles, createMemoryTitleJournal, createTitleSync, openTitleJournal, safeProjectName, validProjectId } from './title-sync.mjs';
 
+const windows = process.platform === 'win32';
+const { dirname, join } = windows ? win32 : posix;
+const drivePath = path => /^[A-Za-z]:[\\/]/.test(path);
+const isAbsolute = windows ? drivePath : posix.isAbsolute;
 const unavailable = () => new Error('Private bridge endpoint unavailable.');
 function privateOwner(stat) {
+  if (windows) return true;
   return typeof process.getuid === 'function' && stat.uid === process.getuid() && (stat.mode & 0o077) === 0;
 }
 function privateFile(path, maxBytes) {
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  if (windows && !lstatSync(path).isFile()) throw unavailable();
+  const fd = openSync(path, READ_FLAGS);
   try {
     const stat = fstatSync(fd);
     if (!stat.isFile() || !privateOwner(stat) || stat.size > maxBytes) throw unavailable();
@@ -25,10 +33,10 @@ function privateFile(path, maxBytes) {
 export function createProjectNameReader(env) {
   const appDir = env.ANTIGRAVITY_APP_DATA_DIR;
   const configDir = env.ANTIGRAVITY_CONFIG_DIR ?? (typeof appDir === 'string' && isAbsolute(appDir) ? join(dirname(appDir), 'config') : undefined);
-  const uid = process.getuid?.(), maxBytes = 64 * 1024, cache = new Map();
+  const uid = windows ? undefined : process.getuid?.(), maxBytes = 64 * 1024, cache = new Map();
   if (typeof configDir !== 'string' || !isAbsolute(configDir) || configDir.includes('\0')) return async () => undefined;
   const projects = join(configDir, 'projects');
-  const ownerWritable = stat => (uid === undefined || stat.uid === uid) && (stat.mode & 0o022) === 0;
+  const ownerWritable = stat => windows || ((uid === undefined || stat.uid === uid) && (stat.mode & 0o022) === 0);
   return async (id, signal) => {
     if (!validProjectId(id) || signal?.aborted) return;
     let file;
@@ -37,7 +45,9 @@ export function createProjectNameReader(env) {
         const stat = await lstat(dir);
         if (signal?.aborted || !stat.isDirectory() || !ownerWritable(stat)) return;
       }
-      file = await open(join(projects, `${id}.json`), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      const path = join(projects, `${id}.json`);
+      if (windows && !(await lstat(path)).isFile()) return;
+      file = await open(path, READ_FLAGS);
       const stat = await file.stat();
       if (signal?.aborted || !stat.isFile() || !ownerWritable(stat) || stat.size > maxBytes) return;
       const stamp = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
@@ -75,13 +85,19 @@ export function sidecarTarget(endpointPath) {
       if (!stat.isDirectory() || !privateOwner(stat)) throw unavailable();
     };
     privateDir(endpointPath);
-    const { socketPath, tokenPath } = JSON.parse(privateFile(endpointPath, 8192));
-    if (!isAbsolute(socketPath) || tokenPath !== join(dirname(endpointPath), 'bridge.token')) throw unavailable();
-    privateDir(socketPath);
-    const socket = lstatSync(socketPath);
-    if (!socket.isSocket() || !privateOwner(socket)) throw unavailable();
-    const token = privateFile(tokenPath, 256).trim();
+    const { socketPath, tokenPath, pid, startedAt } = JSON.parse(privateFile(endpointPath, 8192));
+    const expected = join(dirname(endpointPath), 'bridge.token');
+    if (windows) {
+      if (!isWindowsPipePath(socketPath) || win32.normalize(tokenPath).toLowerCase() !== expected.toLowerCase()) throw unavailable();
+    } else {
+      if (!isAbsolute(socketPath) || tokenPath !== expected) throw unavailable();
+      privateDir(socketPath);
+      const socket = lstatSync(socketPath);
+      if (!socket.isSocket() || !privateOwner(socket)) throw unavailable();
+    }
+    const token = privateFile(expected, 256).trim();
     if (!/^[A-Za-z0-9_-]{32,256}$/.test(token)) throw unavailable();
+    if (windows) return { socketPath, token, stamp: `${pid ?? ''}:${startedAt ?? ''}` };
     return { socketPath, token };
   } catch { throw unavailable(); }
 }
@@ -121,17 +137,23 @@ function watchLease(target, leaseId, workerId, lifecycle) {
 
 const workerId = randomUUID();
 
-export function relayOptions(argv = [], env = {}) {
+export function relayOptions(argv = [], env = {}, platform = process.platform) {
   let surface;
   if (argv.length === 2 && argv[0] === '--surface') surface = argv[1];
   else if (argv.length === 1 && argv[0].startsWith('--surface=')) surface = argv[0].slice(10);
   else if (argv.length) throw new Error('Invalid --surface option.');
   const dataDir = env.ANTIGRAVITY_APP_DATA_DIR;
-  const name = dataDir && basename(dataDir);
+  const win = platform === 'win32';
+  const name = dataDir && (win ? win32.basename(dataDir).toLowerCase() : posix.basename(dataDir));
   surface ??= env.DSH_BRIDGE_SURFACE ?? (name === 'antigravity-cli' ? 'cli' : name === 'antigravity-ide' ? 'ide' : 'app');
   if (!isRelaySurface(surface)) throw new Error('Invalid --surface option.');
-  const agentapiPath = env.DSH_BRIDGE_AGENTAPI_PATH ??
-    (dataDir && isAbsolute(dataDir) ? join(dataDir, 'bin', 'agentapi') : undefined);
+  let agentapiPath = env.DSH_BRIDGE_AGENTAPI_PATH ?? undefined;
+  if (agentapiPath === undefined && dataDir) {
+    if (win && drivePath(dataDir)) {
+      const exe = win32.join(dataDir, 'bin', 'agentapi.exe');
+      agentapiPath = existsSync(exe) ? exe : win32.join(dataDir, 'bin', 'agentapi.bat');
+    } else if (!win && posix.isAbsolute(dataDir)) agentapiPath = posix.join(dataDir, 'bin', 'agentapi');
+  }
   return { surface, agentapiPath };
 }
 
@@ -189,6 +211,12 @@ function startTitles(endpoint, surface, env, signal) {
   return () => void tick(true);
 }
 
+function hostStamp(target) {
+  if (windows) return [target.stamp];
+  const { dev, ino, birthtimeMs } = lstatSync(target.socketPath);
+  return [dev, ino, birthtimeMs];
+}
+
 export function startConversationSync({ endpoint, surface, env, signal, intervalMs = 15_000 }) {
   if (!isRelaySurface(surface) || signal.aborted) return;
   let client;
@@ -203,10 +231,9 @@ export function startConversationSync({ endpoint, surface, env, signal, interval
       if (!conversations.length) return; // An empty page cannot clear another surface's candidates.
       requestSignal.throwIfAborted();
       const target = sidecarTarget(endpoint);
-      const { dev, ino, birthtimeMs } = lstatSync(target.socketPath);
       const ordered = [...conversations].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
       // A restarted Host has an empty in-memory cache, even if its socket path stayed the same.
-      const key = JSON.stringify([target.socketPath, dev, ino, birthtimeMs, ordered]);
+      const key = JSON.stringify([target.socketPath, ...hostStamp(target), ordered]);
       if (key === lastKey) return;
       await callBridgeRpc('agy_conversations_sync', { conversations }, { target, signal: requestSignal, timeoutMs: 3000 });
       lastKey = key;
@@ -235,6 +262,7 @@ async function main() {
   }
 }
 
-if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
+const entryPath = path => windows ? realpathSync(path).toLowerCase() : realpathSync(path);
+if (process.argv[1] && entryPath(process.argv[1]) === entryPath(fileURLToPath(import.meta.url))) {
   main().catch(() => { process.stderr.write('Invalid sidecar configuration: check DSH_BRIDGE_ENDPOINT and surface.\n'); process.exitCode = 1; });
 }

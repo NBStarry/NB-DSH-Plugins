@@ -1,15 +1,16 @@
 import { randomUUID } from 'node:crypto';
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs';
+import { closeSync, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { ensurePrivateDir, writeAtomicPrivate } from './store.js';
+import { ensurePrivateDir, READ_FLAGS, writeAtomicPrivate } from './store.js';
 import { classifyPushError, PUSH_ERRORS, validConversationId, RELAY_SURFACES, isRelaySurface } from './push-transport.js';
 
 const MAX_SESSIONS = 1024, MAX_PENDING = 512;
 const ERRORS = { ...PUSH_ERRORS, LEASE_UNUSED: 'Lease expired before the worker opened its watch.', CURSOR_UNAVAILABLE: 'Push cursor unavailable', CURSOR_FULL: 'Push cursor capacity reached', QUEUE_FULL: 'Push queue is full' };
 const error = code => Object.assign(new Error(code), { code });
 const validId = id => typeof id === 'string' && id.length > 0 && id.length <= 256 && !/[\x00-\x1f\x7f]/u.test(id);
-const privateToOwner = (stat, allowed) => stat.uid === process.getuid?.() && ((stat.mode & 0o7777) & ~allowed) === 0;
+const privateToOwner = (stat, allowed) => process.platform === 'win32' ||
+  (stat.uid === process.getuid?.() && ((stat.mode & 0o7777) & ~allowed) === 0);
 const validSeq = n => Number.isSafeInteger(n) && n >= 0;
 const validType = t => t === 'turnEnd' || t === 'approvalRequest' || t === 'questionRequest';
 
@@ -20,7 +21,8 @@ function loadCursors(path, floors, turns, pending) {
   try {
     const dir = lstatSync(dirname(path));
     if (!dir.isDirectory() || !privateToOwner(dir, 0o700)) throw error('CURSOR_UNAVAILABLE');
-    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    if (process.platform === 'win32' && !lstatSync(path).isFile()) throw error('CURSOR_UNAVAILABLE');
+    fd = openSync(path, READ_FLAGS);
     const stat = fstatSync(fd);
     if (!stat.isFile() || !privateToOwner(stat, 0o600) || stat.size > 4 * 1024 * 1024) throw error('CURSOR_UNAVAILABLE');
     const data = JSON.parse(readFileSync(fd, 'utf8'));
