@@ -10,6 +10,7 @@ import { isRelaySurface, validAgentapiPath, validConversationId } from './push-t
 import { peerTitle } from './push-content.js';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 
 export const READ_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0);
 const windows = process.platform === 'win32';
@@ -54,13 +55,24 @@ function hasTokenFile(path) {
   return stat?.isFile() && stat.nlink === 1 && stat.size >= 32 && stat.size <= 256;
 }
 
+// A Windows reader can briefly prevent atomic replacement of the destination.
+export async function renamePrivate(tmp, file) {
+  for (let attempt = 1; ; attempt++) {
+    try { return await rename(tmp, file); }
+    catch (error) {
+      if (!windows || attempt >= 5 || (error.code !== 'EPERM' && error.code !== 'EBUSY')) throw error;
+      await delay(20 * attempt);
+    }
+  }
+}
+
 export async function writeAtomicPrivate(file, data) {
   const tmp = `${file}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`;
   const handle = await open(tmp, 'wx', 0o600);
   try {
     try { await handle.writeFile(data); await handle.sync(); }
     finally { await handle.close(); }
-    await rename(tmp, file);
+    await renamePrivate(tmp, file);
   } catch (error) {
     await rm(tmp, { force: true });
     throw error;

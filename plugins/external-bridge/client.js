@@ -66,12 +66,15 @@ window.__ModuleLoader__.load({
         allowApproval: '允许外部代为审批工具调用与交互提问',
         scopeHint: '仅授权会话对外部可见；外部可默认 steer 发指令、读取输出、中止失控回合及处理审批，但不能新建会话。',
         globalEnable: '启用私有 Unix Socket 桥接',
+        pipeEnable: '启用本机命名管道桥接',
         globalEnableHint: '仅监听本机私有 Unix 套接字（0700 目录 / 0600 套接字），不开放任何 TCP 端口。关闭或卸载立即断开。',
+        pipeEnableHint: '仅监听本机 Windows 命名管道，不开放 TCP 端口。关闭或卸载后立即断开。',
         enableBridge: '开启桥接',
         disableBridge: '关闭桥接',
         statusListening: '已监听',
         statusStopped: '已停止',
         socketLabel: '私有套接字路径',
+        pipeLabel: '本机命名管道路径',
         endpointLabel: 'Endpoint 文件路径',
         tokenLabel: '当前桥接 Token',
         tokenSet: '已配置',
@@ -96,6 +99,7 @@ window.__ModuleLoader__.load({
         sidecar: '伴随进程（sidecar）',
         transportHint: '直连需要 DSH 继承 AGY 环境。独立启动的桌面端请选择 sidecar，并在目标 AGY 环境中启动它。',
         agentapiPath: 'agentapi 可执行文件路径（以 / 或 ~/ 开头）',
+        windowsAgentapiPath: 'agentapi 路径（如 C:\\Tools\\agentapi.bat 或 ~/bin/agentapi.exe）',
         defaultConversationId: '默认静态 AGY 目标 ID（可选）',
         eventsLabel: '推送事件',
         turnEnd: '回合结束',
@@ -145,6 +149,7 @@ window.__ModuleLoader__.load({
         tokenUnset: '尚未生成（开启桥接后自动生成）',
         rotateToken: '轮换 Token',
         rotateHint: '轮换后立即写入 0600 独立文件，旧 Token 立刻失效，MCP 无需重启。',
+        windowsRotateHint: '轮换后立即更新 Token 文件，旧 Token 立刻失效，MCP 无需重启。',
         mcpTitle: 'Antigravity MCP 配置（mcp_config.json）',
         mcpHint: '不含明文密钥；复制到 ~/.gemini/config/mcp_config.json 即可让 Antigravity 接入。',
         copy: '复制配置',
@@ -222,12 +227,15 @@ window.__ModuleLoader__.load({
         allowApproval: 'Allow external agent to decide tool approvals & questions',
         scopeHint: 'Only authorized sessions are visible. External MCP defaults to steer, may cancel runaway turns and resolve approvals, and can never create new sessions.',
         globalEnable: 'Enable private Unix socket bridge',
+        pipeEnable: 'Enable Windows named pipe bridge',
         globalEnableHint: 'Listens only on a private local Unix socket (0700 dir / 0600 socket) with no TCP ports. Disabling closes immediately.',
+        pipeEnableHint: 'Listens only on a local Windows named pipe, with no TCP ports. Disabling or unloading disconnects clients immediately.',
         enableBridge: 'Enable bridge',
         disableBridge: 'Disable bridge',
         statusListening: 'Listening',
         statusStopped: 'Stopped',
         socketLabel: 'Private socket path',
+        pipeLabel: 'Local named pipe path',
         endpointLabel: 'Endpoint file path',
         tokenLabel: 'Bridge token',
         tokenSet: 'Configured',
@@ -252,6 +260,7 @@ window.__ModuleLoader__.load({
         sidecar: 'Sidecar',
         transportHint: 'Direct requires DSH to inherit the AGY environment. For a standalone desktop, choose sidecar and start it in the target AGY environment.',
         agentapiPath: 'agentapi executable path (starting with / or ~/)',
+        windowsAgentapiPath: 'agentapi path (e.g. C:\\Tools\\agentapi.bat or ~/bin/agentapi.exe)',
         defaultConversationId: 'Default static AGY destination ID (optional)',
         eventsLabel: 'Events to send',
         turnEnd: 'Turn ended',
@@ -301,6 +310,7 @@ window.__ModuleLoader__.load({
         tokenUnset: 'Not generated yet (created on enable)',
         rotateToken: 'Rotate token',
         rotateHint: 'Writes a new 0600 token file immediately; old tokens stop working at once.',
+        windowsRotateHint: 'Replaces the token file and invalidates the old token immediately. No MCP restart is needed.',
         mcpTitle: 'Antigravity MCP config (mcp_config.json)',
         mcpHint: 'Contains no plaintext secret; add to ~/.gemini/config/mcp_config.json.',
         copy: 'Copy config',
@@ -1105,7 +1115,7 @@ window.__ModuleLoader__.load({
 
     const pushEvents = ['turnEnd', 'approvalRequest', 'questionRequest'];
 
-    function PushForm({ t, settings, sessionId, busy, post }) {
+    function PushForm({ t, settings, sessionId, busy, post, namedPipe }) {
       const [draft, setDraft] = React.useState(null);
       const [notice, setNotice] = React.useState('');
       // Overlay only edited fields: polling still updates everything else.
@@ -1125,7 +1135,8 @@ window.__ModuleLoader__.load({
         setNotice(ok ? 'pushSaved' : 'pushFailed');
       }
       function field(key, control) {
-        return h('label', { className: 'eb-field' }, t(key), control);
+        const label = namedPipe && key === 'agentapiPath' ? 'windowsAgentapiPath' : key;
+        return h('label', { className: 'eb-field' }, t(label), control);
       }
       function text(key, extra = {}) {
         return field(key, h('input', { type: 'text', name: key, spellCheck: false, autoComplete: 'off',
@@ -1273,6 +1284,7 @@ window.__ModuleLoader__.load({
       };
 
       const tokenText = t(data?.tokenConfigured ? 'tokenSet' : 'tokenUnset');
+      const namedPipe = /^\\\\[.?]\\pipe\\/i.test(data?.socketPath);
 
       return h('div', { className: 'eb-root' },
         h('div', { className: 'eb-row' },
@@ -1290,8 +1302,8 @@ window.__ModuleLoader__.load({
           h('section', { className: 'eb-card' },
             h('div', { className: 'eb-row' },
               h('div', null,
-                h('h3', { className: 'eb-title' }, t('globalEnable')),
-                h('p', { className: 'eb-muted' }, t('globalEnableHint'))),
+                h('h3', { className: 'eb-title' }, t(namedPipe ? 'pipeEnable' : 'globalEnable')),
+                h('p', { className: 'eb-muted' }, t(namedPipe ? 'pipeEnableHint' : 'globalEnableHint'))),
               h('button', {
                 type: 'button',
                 className: `eb-btn ${data.enabled ? 'eb-btn-danger' : 'eb-btn-primary'}`,
@@ -1300,7 +1312,7 @@ window.__ModuleLoader__.load({
               }, t(data.enabled ? 'disableBridge' : 'enableBridge'))),
             data.serverError && h('p', { className: 'eb-alert', role: 'alert' }, data.serverError),
             h('div', null,
-              h('p', { className: 'eb-muted' }, t('socketLabel')),
+              h('p', { className: 'eb-muted' }, t(namedPipe ? 'pipeLabel' : 'socketLabel')),
               h('pre', { className: 'eb-code' }, data.socketPath)),
             h('div', null,
               h('p', { className: 'eb-muted' }, t('endpointLabel')),
@@ -1308,14 +1320,14 @@ window.__ModuleLoader__.load({
             h('div', { className: 'eb-row' },
               h('div', null,
                 h('p', { className: 'eb-muted' }, `${t('tokenLabel')}: ${tokenText}`),
-                h('p', { className: 'eb-muted' }, t('rotateHint'))),
+                h('p', { className: 'eb-muted' }, t(namedPipe ? 'windowsRotateHint' : 'rotateHint'))),
               h('button', { type: 'button', className: 'eb-btn', disabled: busy, onClick: () => post('/token/rotate') }, t('rotateToken')))),
 
           h(ConfigSnippet, { t, title: 'mcpTitle', hint: 'mcpHint', snippet: data.mcpConfigSnippet }),
           data.push && h('section', { className: 'eb-card' },
             h('h3', { className: 'eb-title' }, t('pushTitle')),
             h('p', { className: 'eb-muted' }, t('pushHint')),
-            h(PushForm, { t, settings: data.push, busy, post })),
+            h(PushForm, { t, settings: data.push, busy, post, namedPipe })),
           data.sidecarConfigSnippet && h(ConfigSnippet, { t, title: 'sidecarTitle', hint: 'sidecarHint', snippet: data.sidecarConfigSnippet }),
           data.pushStatus && h(PushStatus, { t, status: data.pushStatus, push: data.push }),
 

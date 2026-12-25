@@ -4,6 +4,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
+import timers from 'node:timers/promises';
 
 // The test runner isolates this module. Keep native paths but simulate Windows metadata.
 const temp = tmpdir(), platform = Object.getOwnPropertyDescriptor(process, 'platform'), uid = process.getuid;
@@ -101,4 +102,36 @@ test('Windows replaces unsafe token targets and removes temporary files after a 
   const before = readdirSync(directory);
   await assert.rejects(writeAtomicPrivate(target, 'test'));
   assert.deepEqual(readdirSync(directory), before);
+});
+
+test('Windows retries only transient rename failures and never commits a failed replacement', async t => {
+  const directory = fixture(t), path = join(directory, state);
+  const titles = await openTitleJournal(directory, 'app');
+  const rename = fs.promises.rename, delays = [];
+  let failures = ['EPERM', 'EBUSY'];
+  t.mock.method(timers, 'setTimeout', async ms => { delays.push(ms); });
+  const replace = t.mock.method(fs.promises, 'rename', async (from, to) => {
+    const code = failures.shift();
+    if (code) throw Object.assign(new Error(code), { code });
+    return rename(from, to);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  writeFileSync(path, 'old');
+  await writeAtomicPrivate(path, 'new');
+  assert.equal(fs.readFileSync(path, 'utf8'), 'new');
+  assert.deepEqual(delays.splice(0), [20, 40]);
+  failures = ['EBUSY'];
+  await titles.change('demo', { original: null, applied: WAIT_PREFIX + 'Demo', phase: 'owned' });
+  assert.deepEqual(delays.splice(0), [20]);
+  failures = Array(5).fill('EPERM');
+  await assert.rejects(titles.change('demo', null), { code: 'EPERM' });
+  assert.deepEqual(delays.splice(0), [20, 40, 60, 80]);
+  assert.ok(titles.rows.has('demo') && (await openTitleJournal(directory, 'app')).rows.has('demo'));
+  failures = ['EACCES'];
+  await assert.rejects(writeAtomicPrivate(path, 'lost'), { code: 'EACCES' });
+  assert.equal(replace.mock.callCount(), 3 + 2 + 5 + 1);
+  assert.deepEqual(delays, []);
+  assert.equal(fs.readFileSync(path, 'utf8'), 'new');
+  assert.deepEqual(readdirSync(directory).sort(), [journal, state]);
 });

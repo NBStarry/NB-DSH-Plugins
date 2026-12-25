@@ -160,7 +160,7 @@ export function relayOptions(argv = [], env = {}, platform = process.platform) {
 export async function processOne(target, signal, { surface = 'app', agentapiPath } = {}) {
   const rpc = (method, params) => callBridgeRpc(method, params, { target, signal, timeoutMs: 30_000 });
   const { leaseId } = await rpc('push_pull', { surface, workerId });
-  if (leaseId === null) return false;
+  if (leaseId === null) return null; // Idle, distinct from an interrupted watch or rejected ACK.
   if (typeof leaseId !== 'string' || !leaseId || leaseId.length > 256) throw unavailable();
   const watch = watchLease(target, leaseId, workerId, signal);
   try {
@@ -255,10 +255,21 @@ async function main() {
   process.once('SIGINT', stop); process.once('SIGTERM', stop); process.once('SIGHUP', stop); process.once('exit', stop);
   const refreshTitles = startTitles(endpoint, options.surface, process.env, lifecycle.signal);
   startConversationSync({ endpoint, surface: options.surface, env: process.env, signal: lifecycle.signal });
-  while (!lifecycle.signal.aborted) {
-    try { if (await processOne(sidecarTarget(endpoint), lifecycle.signal, options)) { refreshTitles(); continue; } }
-    catch { /* Reopen the endpoint after restart/rotation; never replay a leased job. */ }
-    await pause(1000, undefined, { signal: lifecycle.signal }).catch(() => {});
+  await runRelay(endpoint, lifecycle.signal, options, refreshTitles);
+}
+
+export async function runRelay(endpoint, signal, options, refreshTitles) {
+  const backoffMs = 1000;
+  while (!signal.aborted) {
+    try {
+      const target = sidecarTarget(endpoint);
+      const started = performance.now();
+      const accepted = await processOne(target, signal, options);
+      if (accepted) { refreshTitles(); continue; }
+      // An idle long poll has already waited. Re-register the relay immediately.
+      if (accepted === null && performance.now() - started >= backoffMs) continue;
+    } catch { /* Reopen the endpoint after restart/rotation; never replay a leased job. */ }
+    await pause(backoffMs, undefined, { signal }).catch(() => {});
   }
 }
 

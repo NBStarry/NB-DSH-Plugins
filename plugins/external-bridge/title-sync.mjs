@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import http from 'node:http';
 import { constants } from 'node:fs';
-import { access, lstat, open, realpath, rename, unlink } from 'node:fs/promises';
+import { access, lstat, open, realpath, unlink } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { isRelaySurface, validConversationId } from './push-transport.js';
 import { peerTitle } from './push-content.js';
-import { READ_FLAGS } from './store.js';
+import { READ_FLAGS, renamePrivate } from './store.js';
 
 export const WAIT_PREFIX = '⏳[DSH] ';
 export const INPUT_PREFIX = '⚠️[DSH] ';
@@ -188,7 +188,7 @@ export async function openTitleJournal(directory, surface) {
     try {
       try { await handle.writeFile(serialized, 'utf8'); await handle.sync(); }
       finally { await handle.close(); }
-      await rename(temp, base);
+      await renamePrivate(temp, base);
     } finally { await unlink(temp).catch(() => {}); }
     if (entry) rows.set(id, entry); else rows.delete(id);
   }

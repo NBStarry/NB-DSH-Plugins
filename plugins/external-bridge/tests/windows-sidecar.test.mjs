@@ -4,12 +4,12 @@ import fs from 'node:fs';
 import http from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
 import { afterEach, test } from 'node:test';
-import { setImmediate } from 'node:timers/promises';
+import timers, { setImmediate } from 'node:timers/promises';
 
 // Load just this test worker's sidecar with Windows path and permission semantics.
 const platform = Object.getOwnPropertyDescriptor(process, 'platform');
 Object.defineProperty(process, 'platform', { value: 'win32' });
-const { createProjectNameReader, relayOptions, sidecarTarget, startConversationSync } =
+const { createProjectNameReader, relayOptions, runRelay, sidecarTarget, startConversationSync } =
   await import('../push-sidecar.mjs').finally(() => Object.defineProperty(process, 'platform', platform));
 afterEach(t => { t.mock.restoreAll(); syncBuiltinESMExports(); });
 
@@ -84,6 +84,33 @@ test('Windows relay prefers explicit paths, then exe, then bat, and infers the a
   assert.equal(relayOptions([], env, 'win32').agentapiPath, env.DSH_BRIDGE_AGENTAPI_PATH);
   assert.equal(relayOptions([], { ANTIGRAVITY_APP_DATA_DIR: 'relative' }, 'win32').agentapiPath, undefined);
   assert.equal(fs.existsSync.mock.callCount(), 2);
+});
+
+test('idle pulls re-register immediately; fast nulls and even slow errors back off without refreshing titles', async t => {
+  fixture(t);
+  const controller = new AbortController(), refreshTitles = t.mock.fn();
+  const elapsed = [25_000, 1000, 999, 0, 25_000, 1000], methods = [], pauses = [];
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  t.mock.method(timers, 'setTimeout', async ms => {
+    pauses.push([methods.length, ms]);
+    if (pauses.length > elapsed.length) controller.abort();
+  });
+  syncBuiltinESMExports();
+  t.mock.method(http, 'request', (_, callback) => Object.assign(new EventEmitter(), { end(body) {
+    methods.push(JSON.parse(body).method);
+    now += elapsed[methods.length - 1];
+    if (methods.length === 5) return this.emit('error', new Error('connection reset'));
+    if (methods.length === elapsed.length) controller.abort();
+    const res = new EventEmitter();
+    callback(res);
+    res.emit('data', Buffer.from(JSON.stringify({ ok: true, result: { leaseId: null } })));
+    res.emit('end');
+  } }));
+  await runRelay(endpoint, controller.signal, { surface: 'app' }, refreshTitles);
+  assert.deepEqual(methods, Array(elapsed.length).fill('push_pull'));
+  assert.deepEqual(pauses, [[3, 1000], [4, 1000], [5, 1000]]);
+  assert.equal(refreshTitles.mock.callCount(), 0);
 });
 
 test('Windows discovery deduplicates by host instance and resends after restart on the same pipe', async t => {

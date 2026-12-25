@@ -1,7 +1,7 @@
 /**
  * DSH Host entrypoint for @local/dsh-external-bridge.
  * Exposes owner-authenticated UI control routes on ctx.connection.fetch,
- * manages the private Unix socket bridge lifecycle, and hooks approval/question
+ * manages the private bridge lifecycle, and hooks approval/question
  * waterfalls and session events for explicitly authorized sessions.
  */
 import { fileURLToPath } from 'node:url';
@@ -176,7 +176,7 @@ export function apply(ctx, config = {}) {
         await push.start();
         await store.writeEndpoint({ socketPath: starting.socketPath });
         server = starting;
-        ctx.logger?.info?.(`external-bridge: private Unix socket listening at ${server.socketPath}`);
+        ctx.logger?.info?.(`external-bridge: private bridge listening at ${server.socketPath}`);
       } catch (error) {
         await push.stop();
         if (starting) {
@@ -185,7 +185,7 @@ export function apply(ctx, config = {}) {
         }
         server = null;
         serverError = String(error?.message ?? error);
-        ctx.logger?.warn?.(`external-bridge: failed to start Unix socket: ${serverError}`);
+        ctx.logger?.warn?.(`external-bridge: failed to start private bridge: ${serverError}`);
       }
     });
   }

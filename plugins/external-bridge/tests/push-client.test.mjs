@@ -726,6 +726,22 @@ test('native user bubble strips only the exact first text envelope with matching
 });
 
 for (const lang of ['en', 'zh']) {
+  test(`bridge settings follow the Host socket path, not the browser platform (${lang})`, async () => {
+    const f = fixture(lang), d = f.dictionaries[lang];
+    f.respond({ ...status, socketPath: '/tmp/bridge.sock' });
+    f.panel(); const unmount = f.mount(); await settle();
+    const labels = () => [words(f.panel()), words(f.render(formComponent(f.panel()), []))].join('\n');
+    for (const copy of [d.globalEnable, d.globalEnableHint, d.socketLabel, d.rotateHint, d.agentapiPath]) assert.ok(labels().includes(copy));
+    for (const socketPath of ['\\\\.\\pipe\\test', '\\\\?\\PIPE\\test']) {
+      f.respond({ ...status, socketPath }); f.tick(); await settle();
+      const text = labels();
+      assert.match(text, lang === 'en' ? /named pipe/i : /命名管道/);
+      assert.ok(text.includes('C:\\') && text.includes('agentapi.bat') && text.includes('~/'));
+      assert.doesNotMatch(text, /Unix|0700|0600/);
+      assert.ok(!text.includes(d.agentapiPath));
+    }
+    unmount();
+  });
   test(`sender badge, recent peers and relay connectivity (${lang})`, async () => {
     const f = fixture(lang), d = f.dictionaries[lang];
     const badge = (matched) => f.slots['conversation.chat.user.before']({ matched });
