@@ -190,6 +190,14 @@ export function apply(ctx, config = {}) {
     });
   }
 
+  function localWebBaseUrl(web = ctx.get?.('webServer')) {
+    const { protocol, host, port } = web ?? {};
+    if ((protocol !== 'http:' && protocol !== 'https:') || !Number.isInteger(port) || port < 1 || port > 65535) return null;
+    const name = typeof host === 'string' && host.toLowerCase();
+    if (!['127.0.0.1', 'localhost', '::1'].includes(name)) return null;
+    return new URL(`${protocol}//${name === '::1' ? '[::1]' : name}:${port}`).origin;
+  }
+
   function buildUiStatus() {
     // Authorization, bindings and runtime state may all have changed while reading titles.
     const snap = store.snapshot();
@@ -223,6 +231,7 @@ export function apply(ctx, config = {}) {
       ok: true,
       enabled: snap.enabled,
       listening: server !== null,
+      localWebBaseUrl: localWebBaseUrl(),
       socketPath: server?.socketPath ?? socketPath,
       endpointPath: snap.endpointPath,
       tokenConfigured: snap.tokenConfigured,
@@ -266,6 +275,36 @@ export function apply(ctx, config = {}) {
     } catch (error) {
       return jsonResponse(500, { ok: false, error: String(error?.message ?? error) });
     }
+  };
+
+  const localWebLoginRoute = async (request, peer) => {
+    if (request.method !== 'POST') return jsonResponse(405, { ok: false, error: 'Method not allowed' });
+    if (peer.interactions !== undefined && peer.interactions !== 'answer') {
+      return jsonResponse(403, { ok: false, error: 'Writable owner access required' });
+    }
+    try {
+      const web = ctx.get?.('webServer') ?? null;
+      const base = localWebBaseUrl(web);
+      if (!base) return jsonResponse(404, { ok: false, error: 'Local loopback web server unavailable' });
+      const entries = [];
+      ctx.emit?.(web, 'webserver/entry-url', base, entries);
+      if (!entries.length && typeof ctx.connection?.authenticatedUrl === 'function') {
+        const url = await ctx.connection.authenticatedUrl(base);
+        if (url) entries.push({ url });
+      }
+      if (!entries.length) ctx.emit?.('webserver/entry-url', base, entries);
+      const links = entries.filter(entry => typeof entry?.url === 'string' && entry.url);
+      const url = (links.find(entry => entry.label === 'dsh web') ?? links[0])?.url;
+      if (url) {
+        const parsed = new URL(url);
+        const tokens = parsed.searchParams.getAll('token');
+        if (parsed.origin === base && parsed.protocol === web.protocol && !parsed.username && !parsed.password &&
+            tokens.length === 1 && tokens[0].trim() && !peer.signal?.aborted && !request.signal.aborted) {
+          return jsonResponse(200, { ok: true, url });
+        }
+      }
+    } catch { /* Provider and URL errors can contain the login credential. */ }
+    return jsonResponse(503, { ok: false, error: 'Local web login link unavailable' });
   };
 
   const sessionStateRoute = async (request) => {
@@ -456,7 +495,7 @@ export function apply(ctx, config = {}) {
       if (admission?.peer?.principal?.kind !== 'owner' || admission.peer.signal?.aborted) {
         return jsonResponse(admission?.rejection ?? 403, { ok: false, error: 'Owner access required' });
       }
-      return route(request);
+      return route(request, admission.peer);
     };
   }
 
@@ -474,6 +513,9 @@ export function apply(ctx, config = {}) {
     ctx.effect(() => ctx.connection.fetch.register({
       path: `${API_PREFIX}/status`, methods: ['GET'], requestBody: 'buffered', fetch: ownerOnly(statusRoute),
     }), 'external-bridge: status route');
+    ctx.effect(() => ctx.connection.fetch.register({
+      path: `${API_PREFIX}/local-web-login`, methods: ['POST'], requestBody: 'buffered', fetch: ownerOnly(localWebLoginRoute),
+    }), 'external-bridge: local web login route');
     ctx.effect(() => ctx.connection.fetch.register({
       path: `${API_PREFIX}/session`, methods: ['GET'], requestBody: 'buffered', fetch: ownerOnly(sessionStateRoute),
     }), 'external-bridge: session route');

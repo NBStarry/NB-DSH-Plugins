@@ -154,6 +154,12 @@ window.__ModuleLoader__.load({
         mcpHint: '不含明文密钥；复制到 ~/.gemini/config/mcp_config.json 即可让 Antigravity 接入。',
         copy: '复制配置',
         copied: '已复制',
+        webLogin: '本机 Web 浏览器登录',
+        webLoginHint: '在 Antigravity 内置浏览器（+ → 浏览器）中粘贴并打开一次，之后即可直接打开 agy-dsh 聚焦链接。会话 Cookie 默认有效期为 30 天。',
+        webLoginWarning: '链接包含本机登录凭据，请勿分享。',
+        webLoginCopy: '复制本机登录链接',
+        webLoginCopying: '正在复制…',
+        webLoginFailed: '无法复制登录链接。请检查本机 Web 服务和剪贴板权限后重试。',
         sessionsTitle: '已显式授权的会话',
         sessionsEmpty: '暂无已授权会话。请在目标会话顶栏点击「外部控制」进行逐会话授权。',
         revokeAll: '一键撤销全部授权',
@@ -315,6 +321,12 @@ window.__ModuleLoader__.load({
         mcpHint: 'Contains no plaintext secret; add to ~/.gemini/config/mcp_config.json.',
         copy: 'Copy config',
         copied: 'Copied',
+        webLogin: 'Local Web browser login',
+        webLoginHint: 'Open the copied link once in Antigravity’s built-in browser (+ → Browser). Then agy-dsh focus links open directly. The session cookie lasts 30 days by default.',
+        webLoginWarning: 'This link contains local login credentials. Do not share it.',
+        webLoginCopy: 'Copy local login link',
+        webLoginCopying: 'Copying…',
+        webLoginFailed: 'Could not copy the login link. Check the local Web server and clipboard permissions, then try again.',
         sessionsTitle: 'Explicitly authorized sessions',
         sessionsEmpty: 'No authorized sessions yet. Open a session and click "External" in its header to authorize it.',
         revokeAll: 'Revoke all sessions',
@@ -1196,10 +1208,11 @@ window.__ModuleLoader__.load({
             `${time(e.at)} · ${e.sessionId} · ${t(e.type)} · ${t(e.status)}`))));
     }
 
-    function ConfigSnippet({ t, title, hint, snippet }) {
+    function ConfigSnippet({ t, title, hint, snippet, pendingLogin }) {
       const [feedback, setFeedback] = React.useState('');
       const text = typeof snippet === 'string' ? snippet : JSON.stringify(snippet, null, 2);
       async function copy() {
+        pendingLogin.current?.abort(); // A late login link must not replace the copied configuration.
         try {
           await navigator.clipboard.writeText(text);
           setFeedback('copied');
@@ -1213,6 +1226,44 @@ window.__ModuleLoader__.load({
         h('pre', { className: 'eb-code' }, text), feedback && h('p', { role: 'status', className: 'eb-muted' }, t(feedback)));
     }
 
+    function isLocalWebOrigin(base) {
+      if (typeof base !== 'string') return false;
+      try {
+        const url = new URL(base);
+        return url.origin === base && ['http:', 'https:'].includes(url.protocol) && url.port !== '0' &&
+          ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
+      } catch { return false; }
+    }
+
+    function LocalWebLogin({ t, base, pendingLogin }) {
+      const [feedback, setFeedback] = React.useState('');
+      const copying = feedback === 'webLoginCopying';
+      React.useLayoutEffect(() => () => pendingLogin.current?.abort(), [pendingLogin, base]);
+      async function copy() {
+        const request = new AbortController();
+        pendingLogin.current?.abort();
+        pendingLogin.current = request;
+        setFeedback('webLoginCopying');
+        try {
+          // The regular settings post() saves the entire response in React state.
+          const { url } = await apiFetch('/local-web-login', { method: 'POST', signal: request.signal });
+          request.signal.throwIfAborted();
+          const link = new URL(url);
+          if (link.origin !== base || !link.searchParams.get('token')?.trim()) throw new Error();
+          await navigator.clipboard.writeText(url);
+          setFeedback('copied');
+        } catch { setFeedback(request.signal.aborted ? '' : 'webLoginFailed'); }
+        finally { if (pendingLogin.current === request) pendingLogin.current = null; }
+      }
+      return h('section', { className: 'eb-card' },
+        h('div', { className: 'eb-row' },
+          h('div', null, h('h3', { className: 'eb-title' }, t('webLogin')), h('code', { className: 'eb-muted' }, base)),
+          h('button', { type: 'button', className: 'eb-btn', disabled: copying, onClick: copy },
+            t(copying ? 'webLoginCopying' : 'webLoginCopy'))),
+        h('p', { className: 'eb-muted' }, t('webLoginHint'), ' ', h('strong', null, t('webLoginWarning'))),
+        feedback && !copying && h('p', { role: 'status', className: feedback === 'copied' ? 'eb-muted' : 'eb-alert' }, t(feedback)));
+    }
+
     function SettingsPanel({ ctx, t, focus }) {
       React.useSyncExternalStore((fn) => ctx.locale.subscribe(fn), () => ctx.locale.getSnapshot());
       const [data, setData] = React.useState(null);
@@ -1221,6 +1272,7 @@ window.__ModuleLoader__.load({
       const requestSeq = React.useRef(0);
       const aliveRef = React.useRef(true);
       const busyRef = React.useRef(false);
+      const pendingLogin = React.useRef(null);
 
       const refreshAfterWrite = React.useRef(false);
       const load = React.useCallback(async () => {
@@ -1323,12 +1375,13 @@ window.__ModuleLoader__.load({
                 h('p', { className: 'eb-muted' }, t(namedPipe ? 'windowsRotateHint' : 'rotateHint'))),
               h('button', { type: 'button', className: 'eb-btn', disabled: busy, onClick: () => post('/token/rotate') }, t('rotateToken')))),
 
-          h(ConfigSnippet, { t, title: 'mcpTitle', hint: 'mcpHint', snippet: data.mcpConfigSnippet }),
+          isLocalWebOrigin(data.localWebBaseUrl) && h(LocalWebLogin, { t, base: data.localWebBaseUrl, key: data.localWebBaseUrl, pendingLogin }),
+          h(ConfigSnippet, { t, title: 'mcpTitle', hint: 'mcpHint', snippet: data.mcpConfigSnippet, pendingLogin }),
           data.push && h('section', { className: 'eb-card' },
             h('h3', { className: 'eb-title' }, t('pushTitle')),
             h('p', { className: 'eb-muted' }, t('pushHint')),
             h(PushForm, { t, settings: data.push, busy, post, namedPipe })),
-          data.sidecarConfigSnippet && h(ConfigSnippet, { t, title: 'sidecarTitle', hint: 'sidecarHint', snippet: data.sidecarConfigSnippet }),
+          data.sidecarConfigSnippet && h(ConfigSnippet, { t, title: 'sidecarTitle', hint: 'sidecarHint', snippet: data.sidecarConfigSnippet, pendingLogin }),
           data.pushStatus && h(PushStatus, { t, status: data.pushStatus, push: data.push }),
 
           h('section', { className: 'eb-card' },
